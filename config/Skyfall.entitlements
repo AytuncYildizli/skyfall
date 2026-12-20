@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Skyfall is signed with the hardened runtime. Each entitlement below
+	     re-enables exactly one thing the agent app needs; anything not listed
+	     is denied. (The comment must not contain a double hyphen: AMFI's
+	     XML parser rejects the sequence inside a plist comment.)
+
+	     com.apple.security.device.audio-input
+	         The microphone. Voice requests are transcribed by the local
+	         sherpa-onnx stack (Silero VAD + Parakeet); audio never leaves
+	         the Mac. AVCaptureDevice.requestAccess needs this under the
+	         hardened runtime.
+
+	     Deliberately NOT granted:
+	       - com.apple.security.cs.disable-library-validation
+	         The bundled runtime dylibs (Contents/Frameworks) are re-signed
+	         with the app's own Developer ID by scripts/sign_app.sh, so the
+	         hardened runtime accepts them without an exception.
+	       - Anything for Accessibility / Screen Recording: those are TCC
+	         permissions requested at runtime (AXIsProcessTrustedWithOptions,
+	         CGRequestScreenCaptureAccess), not entitlements. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

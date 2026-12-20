@@ -1,0 +1,57 @@
+# Safari window on a 1440×900 point screen (fixture for tests and eval_cascade.sh).
+# One element per line: role|label|x|y|w|h. Ids (e0, e1, …) are assigned in order.
+
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Safari|30|0|46|24
+AXMenuBarItem|File|82|0|30|24
+AXMenuBarItem|Edit|118|0|30|24
+AXMenuBarItem|View|154|0|34|24
+AXMenuBarItem|History|194|0|48|24
+AXMenuBarItem|Bookmarks|248|0|66|24
+AXMenuBarItem|Window|320|0|54|24
+AXMenuBarItem|Help|380|0|34|24
+
+# Menu extras
+AXMenuBarItem|Wi-Fi|1286|0|22|24
+AXMenuBarItem|Battery|1314|0|26|24
+AXMenuBarItem|Control Center|1346|0|22|24
+AXMenuBarItem|Clock|1374|0|54|24
+
+# Window controls and toolbar
+AXButton|close button|20|36|14|14
+AXButton|minimize button|42|36|14|14
+AXButton|full screen button|64|36|14|14
+AXButton|Show Sidebar|142|62|22|32
+AXButton|Back|120|62|18|32
+AXButton|Forward|168|62|18|32
+AXButton|Privacy Report|1254|62|22|32
+AXTextField|Search Google or enter address|190|58|1061|41
+AXButton|Reload this page|1280|62|22|32
+AXButton|Share|1306|62|22|32
+AXButton|New Tab|1332|62|24|32
+AXButton|Show Tab Overview|1360|62|24|32
+
+# Tabs
+AXRadioButton|Local test page (tab)|96|30|150|26
+AXRadioButton|Inbox - Mail (tab)|250|30|160|26
+
+# Page
+AXTextField|Search the web|200|286|461|65
+AXButton|Search|680|286|141|65
+AXLink|News|228|428|30|16
+AXLink|Weather|228|468|44|16
+AXLink|Maps|228|508|28|16
+AXButton|Extensions|1390|62|22|32
+AXButton|Downloads|1414|62|18|32
+
+# Dock
+AXButton|Finder|476|856|48|48
+AXButton|Safari|532|856|48|48
+AXButton|Mail|588|856|48|48
+AXButton|Messages|644|856|48|48
+AXButton|Calendar|700|856|48|48
+AXButton|Notes|756|856|48|48
+AXButton|Terminal|812|856|48|48
+AXButton|System Settings|868|856|48|48
+AXButton|Trash|924|856|48|48

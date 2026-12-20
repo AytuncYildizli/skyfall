@@ -1,0 +1,10 @@
+{
+  "machine": {
+    "machine": "Apple M4 Pro",
+    "os": "Version 27.2.1 (Build 26B131)",
+    "cores": 14,
+    "date": "2026-12-20"
+  },
+  "kind": "echo",
+  "skipped": "no microphone permission (notDetermined)"
+}

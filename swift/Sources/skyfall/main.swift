@@ -1,0 +1,244 @@
+import ArgumentParser
+import Foundation
+import SkyfallCore
+import SkyfallLiteRT
+
+// ---------------------------------------------------------------------------
+// skyfall — Local-only screen agent (preview mode)
+// ---------------------------------------------------------------------------
+
+@main
+struct Skyfall: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "skyfall",
+        abstract: "Local-only screen agent (preview mode)",
+        subcommands: [
+            Doctor.self, Plan.self, AxDump.self, Act.self, Bench.self,
+        ]
+    )
+}
+
+// ---------------------------------------------------------------------------
+// skyfall doctor
+// ---------------------------------------------------------------------------
+
+struct Doctor: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "doctor",
+        abstract: "Check that the local LiteRT-LM server is reachable"
+    )
+
+    @Option(name: .long, help: "Local server base URL.")
+    var endpoint = DEFAULT_ENDPOINT
+
+    func run() async throws {
+        try await doctor(endpoint: endpoint)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// skyfall plan
+// ---------------------------------------------------------------------------
+
+struct Plan: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "plan",
+        abstract: "Capture the screen and stream a proposed plan from the local server"
+    )
+
+    @Argument(help: "The task to plan for.")
+    var task: String
+
+    @Option(name: .long, help: "Image to plan against instead of a fresh capture.")
+    var image: String?
+
+    @Option(name: .long, help: "Local server base URL.")
+    var endpoint = DEFAULT_ENDPOINT
+
+    @Option(name: .long, help: "Model name in the local server's registry.")
+    var model = DEFAULT_SERVER_MODEL
+
+    func run() async throws {
+        try await plan(
+            task: task,
+            providedImage: image.map { URL(fileURLWithPath: $0) },
+            endpoint: endpoint,
+            model: model
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// skyfall ax-dump
+// ---------------------------------------------------------------------------
+
+struct AxDump: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "ax-dump",
+        abstract: "Print the accessibility tree (live walk, or a tree file)"
+    )
+
+    @Option(name: .long, help: "Tree file to parse instead of a live AX walk.")
+    var treeFile: String?
+
+    func run() throws {
+        try axDump(treeFile: treeFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// skyfall act
+// ---------------------------------------------------------------------------
+
+struct Act: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "act",
+        abstract: "Run the decision cascade for one task (or a batch)"
+    )
+
+    @Argument(help: "The task; omit with --tasks-file.")
+    var task: String?
+
+    @Option(name: .long, help: "File of tasks, one per line (# comments allowed).")
+    var tasksFile: String?
+
+    @Option(name: .long, help: "Tree file instead of a live AX walk.")
+    var treeFile: String?
+
+    @Option(name: .long, help: "Image to ground against instead of a fresh capture.")
+    var image: String?
+
+    @Option(name: .long, help: "Minimum model self-score (P) to accept a pick.")
+    var threshold: Double = 0.9
+
+    @Flag(name: .long, help: "Skip the vision grounding fallback.")
+    var noVision = false
+
+    @Flag(name: .long, help: "Print the decision JSON to stdout.")
+    var json = false
+
+    @Option(name: .long, help: "Score only the N elements sharing the most words with the task.")
+    var shortlist: Int?
+
+    @Option(name: .long, help: "Path to liblitert-lm.dylib (FFI backend).")
+    var litertLib: String?
+
+    @Option(name: .long, help: "Directory of the Core AI dispatch library (FFI backend).")
+    var dispatchDir: String?
+
+    @Option(name: .long, help: "Model file.")
+    var model: String?
+
+    @Option(name: .long, help: "Frontmost app (name or bundle id) for the keymap and the router prompt.")
+    var front: String?
+
+    @Flag(name: .long, help: "Skip the shuffled-tree consistency check and the grounding check.")
+    var noSafetyCheck = false
+
+    @Option(name: .long, help: "Minimum router score (P) to accept a route.")
+    var routeThreshold: Double = ROUTE_THRESHOLD
+
+    func run() throws {
+        try act(
+            task: task,
+            tasksFile: tasksFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+            treeFile: treeFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+            image: image.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+            threshold: threshold,
+            noVision: noVision,
+            json: json,
+            shortlist: shortlist,
+            litertLib: litertLib.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+            dispatchDir: dispatchDir.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+            model: model.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+            front: front,
+            noSafetyCheck: noSafetyCheck,
+            routeThreshold: routeThreshold
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// skyfall bench
+// ---------------------------------------------------------------------------
+
+struct Bench: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "bench",
+        abstract: "Everyday and speed benchmarks against the decision cascade",
+        subcommands: [BenchEveryday.self, BenchSpeed.self]
+    )
+}
+
+struct BenchEveryday: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "everyday",
+        abstract: "Run the everyday cases through the cascade and classify each first action"
+    )
+
+    @Option(name: .long, help: "Cases file (JSON), relative to the repo root or absolute.")
+    var cases = "bench/everyday/cases.json"
+
+    @Option(name: .long, help: "Minimum model self-score (P) to accept a pick.")
+    var threshold: Double = 0.9
+
+    @Option(name: .long, help: "Write the JSON results here.")
+    var out: String?
+
+    @Flag(name: .long, help: "Print the JSON results to stdout instead of the table.")
+    var json = false
+
+    func run() throws {
+        try benchEveryday(
+            EverydayArgs(
+                cases: cases, threshold: threshold,
+                out: out.map { URL(fileURLWithPath: $0) }, json: json
+            )
+        )
+    }
+}
+
+struct BenchSpeed: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "speed",
+        abstract: "Measure the cascade the way the baseline harness measures it"
+    )
+
+    @Option(name: .long, help: "Runs per scenario.")
+    var runs: Int = 30
+
+    @Option(name: .long, help: "Seed, recorded with the results (timings are real, not simulated).")
+    var seed: UInt64 = 1
+
+    @Option(name: .long, help: "Label for the default output path.")
+    var label = "speed"
+
+    @Option(name: .long, help: "Output path (default: bench/results/speed-<label>.json).")
+    var out: String?
+
+    @Option(name: .long, help: "Tree file for the search scenario.")
+    var tree: String?
+
+    @Option(name: .long, help: "Tree file for the click scenario.")
+    var treeNoSearch: String?
+
+    @Option(name: .long, help: "Screenshot the click scenario grounds against.")
+    var image = "tests/fixtures/bench-ui.png"
+
+    @Option(name: .long, help: "Minimum model self-score (P) to accept a pick.")
+    var threshold: Double = 0.9
+
+    func run() throws {
+        try benchSpeed(
+            SpeedArgs(
+                runs: runs, seed: seed, label: label,
+                out: out.map { URL(fileURLWithPath: $0) },
+                tree: tree.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+                treeNoSearch: treeNoSearch.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
+                image: resolveRelative(image) ?? URL(fileURLWithPath: image),
+                threshold: threshold
+            )
+        )
+    }
+}
+

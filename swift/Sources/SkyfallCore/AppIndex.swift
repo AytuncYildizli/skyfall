@@ -1,0 +1,220 @@
+import AppKit
+import Foundation
+
+// ---------------------------------------------------------------------------
+// AppIndex: name -> installed/running app
+//
+// Scans the standard application directories for Info.plist identifiers and
+// display names, merges running applications, and resolves the app names in
+// "open ..." requests. Built-in aliases cover the common spoken forms
+// ("email" -> Mail) that no installed app carries.
+// ---------------------------------------------------------------------------
+
+public enum AppResolution: Equatable {
+    case found(AppRef)
+    /// Several apps match; the cascade asks instead of guessing.
+    case ambiguous([AppRef])
+    case none
+}
+
+public struct AppIndex: Sendable {
+    /// The process-wide index, built once on first use.
+    public static let shared = AppIndex()
+
+    public private(set) var apps: [AppRef]
+
+    /// Default scan directories.
+    public static let defaultScanDirs: [URL] = [
+        URL(fileURLWithPath: "/Applications"),
+        URL(fileURLWithPath: "/System/Applications"),
+        URL(fileURLWithPath: "/System/Applications/Utilities"),
+        URL(fileURLWithPath: "/Applications/Utilities"),
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+    ]
+
+    /// Built-in spoken-name aliases: query -> app name to resolve.
+    public static let aliases: [String: String] = [
+        "email": "mail",
+        "e-mail": "mail",
+        "email app": "mail",
+        "mail app": "mail",
+    ]
+
+    /// Build the index. `scanDirs`/`running` exist for tests; `nil` uses the
+    /// defaults (scan directories + NSWorkspace running applications).
+    public init(scanDirs: [URL]? = nil, running: [AppRef]? = nil) {
+        var byBundle: [String: AppRef] = [:]
+        let dirs = scanDirs ?? AppIndex.defaultScanDirs
+        if let cached = AppIndex.loadCached(dirs: dirs) {
+            for app in cached where byBundle[app.bundleId] == nil {
+                byBundle[app.bundleId] = app
+            }
+        } else {
+            for dir in dirs {
+                guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+                    continue
+                }
+                for entry in entries where entry.pathExtension == "app" {
+                    guard let app = AppIndex.readAppBundle(entry) else { continue }
+                    if byBundle[app.bundleId] == nil {
+                        byBundle[app.bundleId] = app
+                    }
+                }
+            }
+            AppIndex.saveCached(apps: Array(byBundle.values), dirs: dirs)
+        }
+        let runningApps = running ?? AppIndex.runningApplications()
+        for app in runningApps where byBundle[app.bundleId] == nil {
+            byBundle[app.bundleId] = app
+        }
+        apps = byBundle.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private static func readAppBundle(_ url: URL) -> AppRef? {
+        let plistURL = url.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        guard let bundleId = plist["CFBundleIdentifier"] as? String, !bundleId.isEmpty else { return nil }
+        let name = (plist["CFBundleDisplayName"] as? String)
+            ?? (plist["CFBundleName"] as? String)
+            ?? url.deletingPathExtension().lastPathComponent
+        return AppRef(bundleId: bundleId, name: name, url: url.path)
+    }
+
+    /// The disk cache: a scan that survives the restart, so the first
+    /// request after launch doesn't pay for a full directory walk.
+    private static var cacheURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Caches/Skyfall/apps.json")
+    }
+
+    /// Load the cache when every scan directory's modification date still
+    /// matches the one recorded at scan time; `nil` when stale or missing.
+    private static func loadCached(dirs: [URL]) -> [AppRef]? {
+        guard let text = try? String(contentsOf: cacheURL, encoding: .utf8),
+              let json = JSON.parseOptional(text),
+              let recorded = json.get("dirs")?.arrayValue,
+              let appsValue = json.get("apps")?.arrayValue
+        else { return nil }
+        var mtimes: [String: Double] = [:]
+        for entry in recorded {
+            guard let path = entry.get("path")?.stringValue else { continue }
+            mtimes[path] = entry.get("mtime")?.doubleValue
+        }
+        guard mtimes.count == dirs.count else { return nil }
+        for dir in dirs {
+            let values = try? dir.resourceValues(forKeys: [.contentModificationDateKey])
+            guard let saved = mtimes[dir.path],
+                  let modified = values?.contentModificationDate,
+                  saved == modified.timeIntervalSince1970
+            else { return nil }
+        }
+        var result: [AppRef] = []
+        for entry in appsValue {
+            guard let bundleId = entry.get("bundle_id")?.stringValue,
+                  let name = entry.get("name")?.stringValue
+            else { continue }
+            result.append(AppRef(bundleId: bundleId, name: name, url: entry.get("url")?.stringValue))
+        }
+        return result
+    }
+
+    /// Write the scan to the disk cache for the next launch.
+    private static func saveCached(apps: [AppRef], dirs: [URL]) {
+        var dirEntries: [JSONValue] = []
+        for dir in dirs {
+            let values = try? dir.resourceValues(forKeys: [.contentModificationDateKey])
+            let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+            dirEntries.append(.object([("path", .string(dir.path)), ("mtime", .number(mtime))]))
+        }
+        let appEntries: [JSONValue] = apps.map { app in
+            .object([
+                ("bundle_id", .string(app.bundleId)),
+                ("name", .string(app.name)),
+                ("url", app.url.map { JSONValue.string($0) } ?? .null),
+            ])
+        }
+        let text = JSON.stringify(.object([("dirs", .array(dirEntries)), ("apps", .array(appEntries))]))
+        let directory = cacheURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? text.write(to: cacheURL, atomically: true, encoding: .utf8)
+    }
+
+    /// Warm the index on a background thread before the first request pays
+    /// for it (`act`, the benches).
+    public static func prewarm() {
+        DispatchQueue.global(qos: .utility).async { _ = AppIndex.shared }
+    }
+    private static func runningApplications() -> [AppRef] {
+        var result: [AppRef] = []
+        var seen: Set<String> = []
+        for application in NSWorkspace.shared.runningApplications {
+            guard let bundleId = application.bundleIdentifier, !seen.contains(bundleId) else { continue }
+            seen.insert(bundleId)
+            let name = application.localizedName ?? URL(fileURLWithPath: application.bundleURL?.path ?? "")
+                .deletingPathExtension().lastPathComponent
+            result.append(AppRef(bundleId: bundleId, name: name, url: application.bundleURL?.path))
+        }
+        return result
+    }
+
+    /// Resolve a spoken app name or bundle id: exact match on name or bundle
+    /// id, then word-prefix match ("settings" -> System Settings, "map" ->
+    /// Maps), then aliases.
+    public func resolve(_ raw: String) -> AppResolution {
+        var query = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        for prefix in ["my ", "the ", "an ", "a "] where query.hasPrefix(prefix) {
+            query = String(query.dropFirst(prefix.count))
+        }
+        query = query.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return .none }
+        let queryWords = query.split(separator: " ").map(String.init)
+        if let alias = AppIndex.aliases[query], !alias.isEmpty {
+            // Aliases resolve through the normal exact-match path.
+            return resolve(alias)
+        }
+        // A bundle id names the app exactly ("--front com.apple.Safari").
+        for app in apps where app.bundleId.lowercased() == query {
+            return .found(app)
+        }
+        var exact: [AppRef] = []
+        var partial: [AppRef] = []
+        for app in apps {
+            let nameWords = app.name.lowercased().split(separator: " ").map(String.init)
+            if nameWords == queryWords {
+                exact.append(app)
+            } else if queryWords.count == 1, let queryWord = queryWords.first, queryWord.count >= 3 {
+                for nameWord in nameWords where nameWord.count >= 3 {
+                    if nameWord.hasPrefix(queryWord) || queryWord.hasPrefix(nameWord) {
+                        partial.append(app)
+                        break
+                    }
+                }
+            } else if queryWords.count > 1, nameWords.count >= queryWords.count {
+                // Every query word must be a prefix of some name word.
+                var matched = true
+                for queryWord in queryWords {
+                    var any = false
+                    for nameWord in nameWords where nameWord.count >= 3 && nameWord.hasPrefix(queryWord) {
+                        any = true
+                        break
+                    }
+                    if !any { matched = false; break }
+                }
+                if matched { partial.append(app) }
+            }
+        }
+        let best = exact.isEmpty ? partial : exact
+        switch best.count {
+        case 0: return .none
+        case 1: return .found(best[0])
+        default: return .ambiguous(best)
+        }
+    }
+
+    /// Resolve by bundle id (frontmost-app keymap lookup).
+    public func app(bundleId: String) -> AppRef? {
+        apps.first { $0.bundleId == bundleId }
+    }
+}

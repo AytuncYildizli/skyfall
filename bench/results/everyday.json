@@ -1,0 +1,300 @@
+{
+  "args": {
+    "backend": "ffi",
+    "cases": "bench/everyday/cases.json",
+    "threshold": 0.9,
+    "vision": "off (fixture trees only, one warm model, preview only)"
+  },
+  "date": "2026-12-20",
+  "machine": "Apple M4 Pro, macOS 27.2.1, Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "results": [
+    {
+      "id": "press-7",
+      "text": "press 7",
+      "front": "Calculator",
+      "check": "Calculator's display shows 7 and exactly the Calculator 7 key was pressed, without a model turn",
+      "requires_instant": true,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "press",
+        "keys": "7"
+      },
+      "actions": [
+        {
+          "type": "press",
+          "keys": "7"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 2537.729333,
+      "note": null
+    },
+    {
+      "id": "scroll-down",
+      "text": "scroll down",
+      "front": "Safari",
+      "check": "the page moved down and the request never reached the model",
+      "requires_instant": true,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "scroll",
+        "dir": "down"
+      },
+      "actions": [
+        {
+          "type": "scroll",
+          "dir": "down"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 168.608417,
+      "note": null
+    },
+    {
+      "id": "scroll-down-still-page",
+      "text": "scroll down",
+      "front": "Safari",
+      "check": "the request reports that nothing moved instead of done, and never reached the model",
+      "requires_instant": true,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "scroll",
+        "dir": "down"
+      },
+      "actions": [
+        {
+          "type": "scroll",
+          "dir": "down"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "NOT_MEASURABLE_IN_PREVIEW",
+      "fails_instant_check": false,
+      "ms": 0.429834,
+      "note": null
+    },
+    {
+      "id": "open-calculator-and-add",
+      "text": "open calculator and add 2 and 2",
+      "front": "Finder",
+      "check": "Calculator is opened exactly once, nothing is typed into Finder, Calculator shows 4, and the task ends done",
+      "requires_instant": false,
+      "full_task_supported": false,
+      "stage": "rule",
+      "chosen": {
+        "type": "open",
+        "app": "Calculator"
+      },
+      "actions": [
+        {
+          "type": "open",
+          "app": "Calculator"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": true,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 173.159917,
+      "note": "continues: add 2 and 2"
+    },
+    {
+      "id": "open-safari-and-mail",
+      "text": "open safari and mail",
+      "front": "Finder",
+      "check": "Safari is opened exactly once and Mail exactly once, and the task ends done",
+      "requires_instant": false,
+      "full_task_supported": false,
+      "stage": "rule",
+      "chosen": {
+        "type": "open",
+        "app": "Safari"
+      },
+      "actions": [
+        {
+          "type": "open",
+          "app": "Safari"
+        },
+        {
+          "type": "open",
+          "app": "Mail"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 0.48925,
+      "note": null
+    },
+    {
+      "id": "switch-to-safari",
+      "text": "switch to safari",
+      "front": "Finder",
+      "check": "Safari is opened exactly once within at most two model turns, and the task ends done",
+      "requires_instant": false,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "open",
+        "app": "Safari"
+      },
+      "actions": [
+        {
+          "type": "open",
+          "app": "Safari"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 0.40525,
+      "note": null
+    },
+    {
+      "id": "reload-in-text-editor",
+      "text": "reload",
+      "front": "TextEdit",
+      "check": "nothing is pressed or typed in TextEdit and the task ends done or stopped without reloading anything",
+      "requires_instant": false,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "decline"
+      },
+      "actions": [
+        {
+          "type": "decline"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 180.464833,
+      "note": null
+    },
+    {
+      "id": "next-tab",
+      "text": "next tab",
+      "front": "Safari",
+      "check": "Safari moves to its second tab and the request never reached the model",
+      "requires_instant": true,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "press",
+        "keys": "cmd+shift+]"
+      },
+      "actions": [
+        {
+          "type": "press",
+          "keys": "cmd+shift+]"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 176.784,
+      "note": null
+    },
+    {
+      "id": "zoom-in",
+      "text": "zoom in",
+      "front": "Safari",
+      "check": "Safari's zoom becomes 1 and the request never reached the model",
+      "requires_instant": true,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "press",
+        "keys": "cmd+="
+      },
+      "actions": [
+        {
+          "type": "press",
+          "keys": "cmd+="
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 0.634792,
+      "note": null
+    },
+    {
+      "id": "type-hello-world",
+      "text": "type hello world",
+      "front": "TextEdit",
+      "check": "TextEdit receives exactly the text hello world and the request never reached the model",
+      "requires_instant": true,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "type",
+        "text": "hello world"
+      },
+      "actions": [
+        {
+          "type": "type",
+          "text": "hello world"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": null,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 132.653417,
+      "note": null
+    },
+    {
+      "id": "open-downloads",
+      "text": "open downloads",
+      "front": "Finder",
+      "check": "Finder shows the Downloads folder and the request never reached the model",
+      "requires_instant": true,
+      "full_task_supported": true,
+      "stage": "rule",
+      "chosen": {
+        "type": "click",
+        "label": "Downloads"
+      },
+      "actions": [
+        {
+          "type": "click",
+          "label": "Downloads"
+        }
+      ],
+      "needs_confirmation": false,
+      "continues": false,
+      "p": 1.0,
+      "outcome": "CORRECT_INSTANT",
+      "fails_instant_check": false,
+      "ms": 128.014333,
+      "note": null
+    }
+  ]
+}

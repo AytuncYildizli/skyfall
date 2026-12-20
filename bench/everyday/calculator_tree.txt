@@ -1,0 +1,48 @@
+# Calculator frontmost, 1440x900 points. Menu bar, window controls, display,
+# keys, and the Dock row.
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Calculator|30|0|72|24
+AXMenuBarItem|File|108|0|30|24
+AXMenuBarItem|Edit|144|0|30|24
+AXMenuBarItem|View|180|0|34|24
+AXMenuBarItem|Help|220|0|34|24
+AXMenuBarItem|Wi-Fi|1286|0|22|24
+AXMenuBarItem|Battery|1314|0|26|24
+AXMenuBarItem|Control Center|1346|0|22|24
+AXMenuBarItem|Clock|1374|0|54|24
+# Window controls
+AXButton|close button|605|98|14|14
+AXButton|minimize button|627|98|14|14
+AXButton|full screen button|649|98|14|14
+# Display
+AXStaticText|0|611|120|226|54
+# Keys
+AXButton|AC|611|186|52|36
+AXButton|±|669|186|52|36
+AXButton|%|727|186|52|36
+AXButton|÷|785|186|52|36
+AXButton|7|611|228|52|36
+AXButton|8|669|228|52|36
+AXButton|9|727|228|52|36
+AXButton|×|785|228|52|36
+AXButton|4|611|270|52|36
+AXButton|5|669|270|52|36
+AXButton|6|727|270|52|36
+AXButton|−|785|270|52|36
+AXButton|1|611|312|52|36
+AXButton|2|669|312|52|36
+AXButton|3|727|312|52|36
+AXButton|+|785|312|52|36
+AXButton|0|611|354|110|36
+AXButton|.|727|354|52|36
+AXButton|=|785|354|52|36
+# Dock
+AXButton|Finder|476|856|48|48
+AXButton|Safari|532|856|48|48
+AXButton|Mail|588|856|48|48
+AXButton|Calculator|644|856|48|48
+AXButton|TextEdit|700|856|48|48
+AXButton|Notes|756|856|48|48
+AXButton|System Settings|812|856|48|48
+AXButton|Trash|868|856|48|48

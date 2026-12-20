@@ -1,0 +1,67 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "skyfall",
+    platforms: [.macOS(.v26)],
+    products: [
+        .executable(name: "skyfall", targets: ["skyfall"]),
+        .library(name: "SkyfallVoice", targets: ["SkyfallVoice"]),
+        .executable(name: "skyfall-voice-bench", targets: ["skyfall-voice-bench"]),
+        // Round 7: the overlay GUI. SkyfallSession is the UI-independent
+        // session layer (event stream + Real/Demo drivers); SkyfallApp is the
+        // agent app (panels, views, menu bar extra).
+        .library(name: "SkyfallSession", targets: ["SkyfallSession"]),
+        .executable(name: "SkyfallApp", targets: ["SkyfallApp"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0")
+    ],
+    targets: [
+        .target(name: "SkyfallLiteRT"),
+        .target(name: "SkyfallCore", dependencies: ["SkyfallLiteRT"]),
+        // Pinned sherpa-onnx c-api.h (v2.0.4) as an imported C target: the
+        // real structs for SkyfallVoice's dlopen'd function table.
+        // Header-only; the dylib itself is loaded at runtime.
+        .target(name: "CSherpaOnnx", publicHeadersPath: "include"),
+        // sizeof/offsetof probe for the layout unit tests (see
+        // SherpaStructTests).
+        .target(name: "SherpaLayoutProbe", dependencies: ["CSherpaOnnx"]),
+        .executableTarget(
+            name: "skyfall",
+            dependencies: [
+                "SkyfallCore",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
+        ),
+        // Round 6 voice spike: measurement-only targets. The default
+        // `swift build` of the existing targets is unaffected;
+        // skyfall-voice-bench dlopen's sherpa-onnx at runtime like
+        // SkyfallLiteRT does.
+        .target(name: "SkyfallVoice", dependencies: ["SkyfallCore", "CSherpaOnnx"]),
+        .executableTarget(
+            name: "skyfall-voice-bench",
+            dependencies: [
+                "SkyfallVoice",
+                "SkyfallCore",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
+        ),
+        // Round 9: first-run onboarding (model download manager,
+        // permissions, prepare step).
+        .target(
+            name: "SkyfallOnboarding",
+            dependencies: ["SkyfallCore", "SkyfallSession"]
+        ),
+        // Round 7: the session layer and the agent app.
+        .target(name: "SkyfallSession", dependencies: ["SkyfallCore", "SkyfallVoice"]),
+        .executableTarget(name: "SkyfallApp", dependencies: ["SkyfallSession", "SkyfallOnboarding"]),
+        .testTarget(name: "SkyfallCoreTests", dependencies: ["SkyfallCore"]),
+        .testTarget(name: "SkyfallVoiceTests", dependencies: ["SkyfallVoice", "SherpaLayoutProbe"]),
+        .testTarget(name: "SkyfallSessionTests", dependencies: ["SkyfallSession"]),
+    .testTarget(
+        name: "SkyfallOnboardingTests",
+        dependencies: ["SkyfallOnboarding"]
+    ),
+    ]
+)

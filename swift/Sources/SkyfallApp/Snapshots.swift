@@ -1,0 +1,338 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import SwiftUI
+import SkyfallCore
+import SkyfallOnboarding
+import SkyfallSession
+
+// ---------------------------------------------------------------------------
+// Snapshot harness — ImageRenderer renders the views (no screen recording
+// needed) into bench/gui/. One PNG per state, named by state.
+//
+// SkyfallApp --snapshots [dir]   (default: <repo>/bench/gui)
+// SkyfallApp --onboarding-snapshots [dir]
+//                                 (default: <repo>/bench/gui; writes
+//                                 onboarding/<step>-<appearance>.png)
+// ---------------------------------------------------------------------------
+
+@MainActor
+enum Snapshots {
+    @MainActor
+    static func renderAll(to dir: URL) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let demo = DemoSession.mockSnapshot(elapsed: 28)
+
+        try render(barAndCard(demo), to: dir, name: "demo-light")
+        try render(barAndCard(demo), to: dir, name: "demo-dark", dark: true)
+
+        // Idle: the collapsed orb.
+        try render(SkyfallOrbView(state: .micMuted).frame(width: 80, height: 80), to: dir, name: "idle-orb")
+
+        // Listening: the mic is live, the bar is expanded, no request yet.
+        var listening = SessionSnapshot()
+        listening.state = .listening
+        listening.micEnabled = true
+        listening.inputLevel = 0.42
+        listening.target = DemoSession.demoTarget()
+        try render(SkyfallBarView(snapshot: listening), to: dir, name: "listening")
+
+        // Model decision: the local model picked an element.
+        let modelAction = ProposedAction(
+            kind: .click, label: "Weather forecast",
+            point: CGPoint(x: 960, y: 540), p: 0.97,
+            needsConfirmation: false, stage: .model
+        )
+        var modelSnapshot = DemoSession.mockSnapshot(elapsed: 12)
+        modelSnapshot.progress = 0.6
+        modelSnapshot.steps = [
+            Step(title: "Understand", status: .completed),
+            Step(title: "Find target", status: .current, detail: "model"),
+        ]
+        modelSnapshot.proposedAction = modelAction
+        try render(barAndCard(modelSnapshot), to: dir, name: "model-decision")
+
+        // The pointer preview for that decision: ring + label, on the
+        // click-through panel's canvas.
+        try render(
+            PointerPreviewView(action: modelAction, canvasPoint: CGPoint(x: 320, y: 120))
+                .frame(width: 760, height: 240),
+            to: dir, name: "model-decision-pointer"
+        )
+
+        // Vision fallback: the model missed, grounding proposed the point.
+        let visionAction = ProposedAction(
+            kind: .click, label: "weather forecast",
+            point: CGPoint(x: 960, y: 540), p: nil,
+            needsConfirmation: false, stage: .vision, visionTarget: "weather forecast"
+        )
+        var visionSnapshot = DemoSession.mockSnapshot(elapsed: 9)
+        visionSnapshot.progress = 0.8
+        visionSnapshot.steps = [
+            Step(title: "Understand", status: .completed),
+            Step(title: "Find target", status: .current, detail: "vision"),
+        ]
+        visionSnapshot.proposedAction = visionAction
+        try render(barAndCard(visionSnapshot), to: dir, name: "vision-fallback")
+
+        // The new action vocabulary: the pointer-borne kinds (keycap, type
+        // bubble, scroll arrow, open icon) and the card-borne bodies (answer,
+        // decline, ask).
+        func pointerSnapshot(
+            _ action: ProposedAction, steps: [Step], name: String
+        ) throws {
+            try render(
+                PointerPreviewView(action: action, canvasPoint: CGPoint(x: 320, y: 120))
+                    .frame(width: 760, height: 240),
+                to: dir, name: name
+            )
+        }
+        func cardSnapshot(
+            _ action: ProposedAction, steps: [Step], name: String
+        ) throws {
+            var snapshot = DemoSession.mockSnapshot(elapsed: 10)
+            snapshot.progress = 0.75
+            snapshot.steps = steps
+            snapshot.proposedAction = action
+            try render(barAndCard(snapshot), to: dir, name: name)
+        }
+
+        let pressAction = ProposedAction(
+            kind: .key, label: "⌘R", p: nil, needsConfirmation: false,
+            stage: .rule, keys: "⌘R"
+        )
+        try pointerSnapshot(
+            pressAction,
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "rule"),
+                Step(title: "⌘R", status: .current),
+            ],
+            name: "press-pointer"
+        )
+
+        let typeAction = ProposedAction(
+            kind: .type, label: "Address", point: CGPoint(x: 320, y: 120), p: nil,
+            needsConfirmation: false, stage: .rule, text: "pizza"
+        )
+        try pointerSnapshot(
+            typeAction,
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "rule"),
+                Step(title: "Type \"pizza\"", status: .current),
+            ],
+            name: "type-pointer"
+        )
+
+        let scrollAction = ProposedAction(
+            kind: .scroll, point: CGPoint(x: 320, y: 120), p: nil,
+            needsConfirmation: false, stage: .rule,
+            direction: .down, amount: 3
+        )
+        try pointerSnapshot(
+            scrollAction,
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "rule"),
+                Step(title: "Scroll down", status: .current),
+            ],
+            name: "scroll-pointer"
+        )
+
+        let openAction = ProposedAction(
+            kind: .open, label: "Calculator", p: nil,
+            needsConfirmation: false, stage: .rule, app: "Calculator"
+        )
+        try pointerSnapshot(
+            openAction,
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "rule"),
+                Step(title: "Open Calculator", status: .current),
+            ],
+            name: "open-pointer"
+        )
+
+        try cardSnapshot(
+            ProposedAction(
+                kind: .answer, p: nil, needsConfirmation: false, stage: .model,
+                text: "The page shows a search for pizza."
+            ),
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "model"),
+                Step(title: "Answer", status: .current),
+            ],
+            name: "answer-card"
+        )
+
+        try cardSnapshot(
+            ProposedAction(
+                kind: .decline, p: nil, needsConfirmation: false, stage: .rule,
+                text: "TextEdit has nothing to reload."
+            ),
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "rule"),
+                Step(title: "Decline", status: .current),
+            ],
+            name: "decline-card"
+        )
+
+        try cardSnapshot(
+            ProposedAction(
+                kind: .ask, p: nil, needsConfirmation: false, stage: .model,
+                question: "Did you mean Search the web? Reply yes or no."
+            ),
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "model"),
+                Step(title: "Ask", status: .current),
+            ],
+            name: "ask-card"
+        )
+
+        // Needs confirmation: the proposed action waits for an explicit yes.
+        var confirmSnapshot = demo
+        var confirmAction = demo.proposedAction!
+        confirmAction.needsConfirmation = true
+        confirmSnapshot.proposedAction = confirmAction
+        confirmSnapshot.confirming = true
+        try render(barAndCard(confirmSnapshot), to: dir, name: "needs-confirmation")
+
+        // Error: inline in the status line, red, never a modal alert.
+        var errorSnapshot = DemoSession.mockSnapshot(elapsed: 6)
+        errorSnapshot.steps = [
+            Step(title: "Understand", status: .completed),
+            Step(title: "Find target", status: .current, detail: "vision"),
+        ]
+        errorSnapshot.proposedAction = nil
+        errorSnapshot.statusText = "Screen capture failed"
+        errorSnapshot.statusIsError = true
+        try render(barAndCard(errorSnapshot), to: dir, name: "error")
+
+        // Reduce Transparency: solid window background instead of material.
+        try render(
+            barAndCard(demo).environment(\.skyfallReduceTransparency, true),
+            to: dir, name: "reduce-transparency"
+        )
+
+        // The 1440-wide composite: card above bar.
+        try render(
+            barAndCard(demo).frame(width: 1440, alignment: .center),
+            to: dir, name: "composite-1440"
+        )
+    }
+
+    /// Onboarding: every step in Light and Dark, each on its own scratch
+    /// defaults suite so the record never touches the real one. The steps
+    /// before the rendered one are marked complete (the rail shows them
+    /// done); the permissions step renders the satisfied-with-optional-mic
+    /// snapshot.
+    @MainActor
+    static func renderOnboarding(to dir: URL) throws {
+        let onboarding = dir.appendingPathComponent("onboarding")
+        try FileManager.default.createDirectory(at: onboarding, withIntermediateDirectories: true)
+        let permissions = PermissionSnapshot(
+            accessibility: true, screenRecording: true, microphone: false
+        )
+        for dark in [false, true] {
+            for step in OnboardingStep.allCases {
+                let stepName: String
+                switch step {
+                case .welcome: stepName = "welcome"
+                case .download: stepName = "download"
+                case .prepare: stepName = "prepare"
+                case .permissions: stepName = "permissions"
+                case .tryIt: stepName = "try-it"
+                case .done: stepName = "done"
+                }
+                let suite = "skyfall.onboarding.snapshot.\(step.rawValue)"
+                let defaults = UserDefaults(suiteName: suite)!
+                defaults.removePersistentDomain(forName: suite)
+                let state = OnboardingState(defaults: defaults)
+                for prior in OnboardingStep.allCases where prior.rawValue < step.rawValue {
+                    state.markComplete(prior)
+                }
+                let controller = try OnboardingController(state: state)
+                let view = OnboardingRootView(
+                    state: state, controller: controller,
+                    startingStep: step, initialPermissions: permissions
+                )
+                try render(
+                    view.frame(width: 680, height: 560),
+                    to: onboarding,
+                    name: "\(stepName)-\(dark ? "dark" : "light")",
+                    dark: dark
+                )
+            }
+        }
+    }
+
+    /// Card above bar, the live stacking (the card anchors above the bar).
+    private static func barAndCard(_ snapshot: SessionSnapshot) -> some View {
+        VStack(spacing: 18) {
+            SkyfallCardView(snapshot: snapshot)
+            SkyfallBarView(snapshot: snapshot)
+        }
+    }
+
+    @MainActor
+    private static func render(
+        _ view: some View, to dir: URL, name: String,
+        dark: Bool = false, scale: CGFloat = 2
+    ) throws {
+        var content = AnyView(view.environment(\.skyfallSnapshotSurface, true))
+        if dark {
+            content = AnyView(content.environment(\.colorScheme, .dark))
+        }
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = scale
+        renderer.isOpaque = false
+        guard let cgImage = renderer.cgImage else {
+            throw SnapshotsError.renderFailed(name)
+        }
+        // Over a desktop-like backdrop: ImageRenderer has no desktop, so the
+        // snapshot would otherwise float on transparency.
+        let composited = backdropComposited(under: cgImage) ?? cgImage
+        let rep = NSBitmapImageRep(cgImage: composited)
+        guard let data = rep.representation(using: .png, properties: [:]) else {
+            throw SnapshotsError.renderFailed(name)
+        }
+        let url = dir.appendingPathComponent("\(name).png")
+        try data.write(to: url)
+        print("wrote \(url.path) (\(composited.width)×\(composited.height))")
+    }
+
+    /// A soft desktop-like gradient (grey-blue sky above, hill green below)
+    /// composited under the rendered view, so the translucent snapshot fills
+    /// read as frosted glass over a desktop, like the running app.
+    private static func backdropComposited(under image: CGImage) -> CGImage? {
+        let width = image.width, height = image.height
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        let colors = [
+            CGColor(colorSpace: space, components: [0.66, 0.70, 0.77, 1])!,
+            CGColor(colorSpace: space, components: [0.81, 0.83, 0.86, 1])!,
+            CGColor(colorSpace: space, components: [0.47, 0.56, 0.40, 1])!,
+        ] as CFArray
+        guard let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 0.55, 1]) else { return nil }
+        // CG origin is bottom-left.
+        context.drawLinearGradient(
+            gradient,
+            start: CGPoint(x: 0, y: CGFloat(height)), end: CGPoint(x: 0, y: 0),
+            options: []
+        )
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+}
+
+enum SnapshotsError: Error {
+    case renderFailed(String)
+}

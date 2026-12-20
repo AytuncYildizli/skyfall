@@ -1,0 +1,55 @@
+# The models Skyfall downloads during onboarding (config/models.lock).
+#
+# Parsed by swift/Sources/SkyfallOnboarding/ModelsLock.swift: section headers
+# (`[model]`, `[voice]`), then one `key: value` block per artifact. Required
+# keys: id, name, dest, url, sha256, bytes, license, license_url; optional:
+# archive (a tar.bz2 whose single top-level directory is extracted into
+# `dest`), gated (Hugging Face token required). `dest` is relative to the
+# model root (~/Library/Application Support/Skyfall/models).
+#
+# The model SHA-256 equals the locally verified copy:
+#   shasum -a 256 models/gemma-4-E2B-it_coreai_4k.litertlm
+
+[model]
+id: gemma-4-E2B-it_coreai_4k
+name: Gemma 4 E2B (Core AI, 4k context)
+dest: gemma-4-E2B-it_coreai_4k.litertlm
+url: https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_coreai_4k.litertlm
+sha256: b2fd0e7f8e1c13ff99b4046b1d6184595e8ad607c71ad8dba1b46f08c858293e
+bytes: 3193123456
+license: Gemma Terms of Use
+license_url: https://ai.google.dev/gemma/terms
+gated: false
+
+[voice]
+id: sherpa-onnx-runtime
+name: sherpa-onnx runtime (macOS arm64, shared)
+dest: voice/sherpa-onnx
+url: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared.tar.bz2
+sha256: c90764fa60b1a9df34e67e2770a41d1f55e7e412c0f8a38cf43415b5ab8e028e
+bytes: 32212661
+license: Apache-2.0
+license_url: https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/LICENSE
+gated: false
+archive: sherpa-onnx-v2.0.4-osx-arm64-shared.tar.bz2
+
+id: parakeet-tdt-0.6b-v3-int8
+name: Parakeet TDT 0.6B v3 (int8)
+dest: voice
+url: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2
+sha256: a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1
+bytes: 488251891
+license: CC-BY-4.0 (model weights), Apache-2.0 (packaging)
+license_url: https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/LICENSE
+gated: false
+archive: sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2
+
+id: silero-vad-v5
+name: Silero VAD v5
+dest: voice/silero_vad_v5.onnx
+url: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx
+sha256: 6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396
+bytes: 2313101
+license: MIT
+license_url: https://github.com/snakers4/silero-vad/blob/master/LICENSE
+gated: false

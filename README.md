@@ -1,0 +1,259 @@
+# Skyfall
+
+A local-first computer-use agent for macOS, in Swift. Skyfall lives in the menu
+bar: you point it at a window or a page, say or type a request, and it walks the
+frontmost app's accessibility tree, understands it with models installed on
+this Mac, and proposes the next action. Planning and screen understanding run
+on the Apple Neural Engine through LiteRT-LM's Core AI path — Gemma 4 E2B for
+routing and element selection, vision grounding for controls the tree does not
+expose — and speech runs through sherpa-onnx (Parakeet TDT, Silero VAD) or
+Apple's own SpeechAnalyzer.
+
+![Skyfall's overlay bar and answer card](docs/images/composite-1440.png)
+
+## Goals
+
+- Run planning and screen understanding through models installed on this Mac;
+  reject hosted inference.
+- Keep screen frames, prompts, transcripts and action logs on the Mac.
+- Never call a hosted model API or accept a non-loopback inference endpoint.
+- Start in preview mode: show proposed actions without injecting mouse or
+  keyboard events; live input is a separate explicit switch.
+- Keep a global stop shortcut, and confirm irreversible actions.
+
+Model downloads may use the internet. Once downloaded, inference is local, and
+Skyfall itself never sends model inputs to a hosted service.
+
+## The app
+
+`scripts/build_app.sh --release` assembles `build/Skyfall.app`: a menu-bar
+extra with two non-activating panels (a status bar above the Dock, an answer
+card above it), a settings window (model threshold, microphone, global
+shortcuts), and an onboarding window that walks a first-time user through:
+
+1. **Welcome** — what the agent is and what stays on the Mac.
+2. **Permissions** — Accessibility (tree walk) and Screen Recording (capture).
+3. **Download** — the Gemma 4 E2B Core AI model (~3.2 GB) and the optional
+   voice stack, from the URLs and SHA-256 hashes pinned in `config/models.lock`,
+   with resume, checksum verification and disk-space checks.
+4. **Prepare** — first-run device compilation (~25 s cold, cached after).
+5. **Try it** — one request against the live screen.
+6. **Done** — the menu bar is live.
+
+![Onboarding: welcome](bench/gui/onboarding/welcome-light.png)
+![Onboarding: permissions](bench/gui/onboarding/permissions-dark.png)
+
+The bar and the card never take focus: showing, updating and clicking keeps
+the user's frontmost app frontmost, and Skyfall never appears in its own screen
+captures. A typed request field becomes key only while the user is typing.
+
+![Light](docs/images/demo-light.png)
+![Dark](docs/images/demo-dark.png)
+
+![Listening](docs/images/listening.png)
+![Answer card](docs/images/answer-card.png)
+
+## Local models
+
+- **Planning and vision:** Gemma 4 E2B, Core AI 4k context
+  (`gemma-4-E2B-it_coreai_4k.litertlm`), downloaded by onboarding into
+  `~/Library/Application Support/Skyfall/models/` and verified against
+  `config/models.lock`. For development from the repository, the same file is
+  expected at `models/` (gitignored) plus the runtime dylibs in
+  `.venv-litert/`.
+- **Runtime libraries:** `scripts/fetch_runtime.sh` downloads the pinned PyPI
+  wheels (LiteRT-LM + Apple Core AI dispatch) and the sherpa-onnx 2.0.4
+  macOS arm64 tarball, extracts the dylibs the bundle ships into
+  `build/runtime/`, and pins their SHA-256 in `config/runtime.lock`.
+- **Voice (optional):** Parakeet TDT 0.6B v3 int8 + Silero VAD v5, also
+  pinned in `config/models.lock`; the bundle ships the sherpa-onnx c-api dylib.
+
+The first model run compiles the decode graph for the device (~25 s). With a
+warm engine the model loads in ~2–3 s from the persistent cache under
+`models/litert-cache/`; without it every process recompiles into a ~1 GB
+`$TMPDIR` folder.
+
+## Building and running
+
+Requirements: macOS 26, a Swift 6.x toolchain (Xcode 26+), **Accessibility**
+permission for your terminal (live tree walk) and **Screen Recording** for
+capture. `swift-argument-parser` is the only third-party package dependency.
+
+```sh
+cd swift
+swift build -c release            # -> swift/.build/release/skyfall
+swift test                        # unit tests; real-model tests skip
+SKYFALL_REAL_MODEL=1 swift test   # + the three real-model tests
+
+../scripts/build_app.sh --release # -> build/Skyfall.app
+open build/Skyfall.app
+```
+
+The release chain — runtime fetch, icon, bundle, Developer ID signing,
+notarization, DMG — is documented step by step in [docs/RELEASING.md](docs/RELEASING.md).
+
+The CLI:
+
+```sh
+skyfall ax-dump [--tree-file PATH]        # live accessibility tree
+skyfall act "<task>" [--tree-file] [--image] [--threshold] [--no-vision]
+                                          # one task, preview mode
+skyfall act --tasks-file tasks.txt --json # one warm model for a batch
+skyfall bench everyday [--json] [--out PATH]
+skyfall bench speed --runs N --seed 1
+```
+
+## Decision cascade
+
+`skyfall act "<task>"` resolves one task in preview mode through an instant
+layer, a router, and the route's turn:
+
+1. **Instant layer (no model).** The task is normalized (lowercased,
+   punctuation stripped, leading verbs and filler words removed; a quoted
+   string wins if present) and matched against the phrase grammar
+   (`close tab`, `new tab`, `reload`, `go back`, `scroll down`, `press 7`,
+   `type "…"`, destructive `delete …` phrasings), then the per-front-app
+   keystrokes in `keymap.json`, then the app index for `open …` requests.
+   Compound tasks ("open calculator and add 2 and 2") split into segments and
+   the first segment answers. A label equal to the remaining phrase still
+   picks its element with P = 1.0.
+2. **Router (one short model call).** The cascade builds a screen summary
+   (app name plus a capped element list) and the model scores eight routes —
+   click, press, type, scroll, open, answer, decline, ask. The best route
+   wins at P ≥ `--route-threshold` (default 0.8); below it the task asks the
+   user instead of guessing.
+3. **The route's turn.** The click route decides an element against the AX
+   tree — the prefix is prefilled once per screen, then every element id plus
+   `none` is scored in a single call, accepted at P ≥ `--threshold`
+   (default 0.9) — with two safety checks (a shuffled-tree consistency
+   re-score and target grounding) and vision grounding for targets the tree
+   does not contain (`--no-vision` stops there). Press, type, scroll and open
+   carry their arguments from the grammar or the route; answer asks the model
+   for the text; decline and ask end the cascade.
+
+Vision is grounding for the click route, not a fallback for "the tree has no
+element": a miss on the tree routes to ask/decline like any other route
+answer.
+
+Irreversible words in the task or label (`delete`, `submit`, `empty trash`, …)
+set `needs_confirmation`; the cascade reports it and never auto-acts,
+regardless of confidence.
+
+The model starts only when the instant layer misses, serves a whole batch of
+tasks while warm, and shuts its engine down when the run ends.
+
+## Model backend (in-process LiteRT-LM)
+
+No Python, no HTTP, no subprocess on the hot path:
+
+- **`SkyfallLiteRT`** dlopens `liblitert-lm.dylib` at runtime
+  (`--litert-lib` / `SKYFALL_LITERT_LIB` override) and declares the
+  `litert_lm_*` symbols Skyfall uses. The Apple Core AI dispatch library
+  (`libLiteRtDispatch_AppleCoreAI.dylib`, needed for the NPU) is located the
+  same way: `--dispatch-dir`, `SKYFALL_DISPATCH_LIB_DIR`, else the copy
+  `scripts/fetch_runtime.sh` installed.
+- **`SkyfallCore`'s `FfiModel`** owns the engine on a dedicated inference
+  thread (the handles are not `Send`), addressed through request/response
+  channels. Ids A–Z then a–z without `n`, `none` as the null target; a base
+  session cached by the element-list hash, then clone → prefill the task
+  suffix → score every candidate in one call → softmax. `--shortlist N`
+  scores only the N elements whose labels share the most words with the task.
+- **Engine cache.** The runtime is pointed at a stable `litert-cache/` next to
+  the model file; without it every process paid the full ~25 s compile. The
+  folder is removed again on a clean engine close, including Ctrl-C.
+
+## Voice
+
+`bench/voice/` measures the speech path: 30 spoken commands (the everyday
+requests, the 17-task eval set and three barge-in stop words) × 3 macOS voices
+× 2 speech rates × 3 noise beds (clean, pink, hum) = 540 fixtures, synthesized
+locally with `say`(1) (`scripts/make_voice_wavs.sh` regenerates them).
+Four candidates are timed against them — Apple SpeechAnalyzer behind a Silero
+VAD gate, and sherpa-onnx running Whisper base, Moonshine tiny and Parakeet
+TDT 0.6B v3 int8 — in `bench/voice/RESULTS.md`, with every binary's SHA-256 in
+`bench/voice/ASSETS.md`. Parakeet behind the VAD gate is the recommendation:
+sub-300 ms end-of-speech-to-transcript medians inside the 300 ms threshold.
+
+## Benchmarks
+
+Measurement only, preview mode, fixture AX trees under `bench/`:
+
+- **`skyfall bench everyday`** runs the ten everyday requests plus the
+  still-page case (`bench/everyday/cases.json`) through one warm model and
+  classifies the first proposed action: `CORRECT_INSTANT` (rule hit),
+  `CORRECT_MODEL`, `WRONG`, `WOULD_USE_VISION`, `DECLINED` or
+  `NOT_MEASURABLE_IN_PREVIEW`.
+- **`skyfall bench speed`** times the cascade with real clocks across the five
+  scenarios: `search` and `answer` (model routes), `click` (vision grounding),
+  `scroll` and `find` (instant layer), plus five fresh processes for the first
+  request after launch.
+- **`scripts/bench_compare.py`** renders [bench/results/RESULTS.md](bench/results/RESULTS.md)
+  from those JSONs plus the baseline's published speed JSONs (a cloud-model
+  desktop agent), with the clock and scenario differences spelled out.
+
+Recorded 2026-12-20, Apple M4 Pro, release build, 30 runs per scenario:
+
+| scenario | action p50 / p95 | stage | ok |
+|---|---:|---|---:|
+| search | 365 / 438 ms | type route | 30/30 |
+| click | 1250 / 1293 ms | vision grounding | 30/30 |
+| scroll | 0 / 1 ms | instant layer | 30/30 |
+| find | 0 / 1 ms | instant layer | 30/30 |
+| answer | 6673 / 6779 ms | answer route | 30/30 |
+
+Everyday totals (11 cases): CORRECT_INSTANT 10 · NOT_MEASURABLE_IN_PREVIEW 1.
+
+A 17-task evaluation (`scripts/eval_cascade.sh`, against
+`tests/fixtures/safari_tree.txt`) reproduces the full cascade table: correct
+picks, fallthroughs, abstentions, the confirmation check and per-stage
+latency. [docs/parity-final.md](docs/parity-final.md) records the final
+acceptance run of the Swift port against the Rust reference implementation
+before the legacy code left the repository: identical stage, element, click
+point and `needs_confirmation` on every compared task, max |Δp| 0.00e+00.
+
+## Repository layout
+
+```
+config/          app.env (bundle identity, pins), models.lock, runtime.lock
+scripts/         build, sign, notarize, dmg, icon, runtime fetch, benches
+swift/
+  Sources/
+    SkyfallCore/       AX walk, cascade, grammar, router, safety, model backend
+    SkyfallLiteRT/     dlopen bindings to liblitert-lm.dylib
+    SkyfallVoice/      sherpa-onnx bindings, VAD, voice fixtures + manifest
+    SkyfallSession/    the session layer: events, snapshots, drivers
+    SkyfallOnboarding/ download manager, models.lock parsing, onboarding UI
+    SkyfallApp/        the menu-bar app: bar, card, settings, onboarding
+    skyfall/           the CLI
+  Tests/               core, session, voice suites
+bench/           everyday/speed fixtures + results, voice fixtures + RESULTS
+tests/fixtures/  safari tree + bench image for the eval and the tests
+docs/            RELEASING.md, parity-final.md, images/
+assets/          app icon source + .icns
+```
+
+## Tests
+
+`swift test` runs the core, session, voice and onboarding suites (download
+manager against a local test server, onboarding state machine, cascade and
+grammar). Three tests load the real model and skip unless
+`SKYFALL_REAL_MODEL=1`.
+
+## Scripts
+
+| Script | Purpose |
+|---|---|
+| `build_app.sh` | `swift build -c release` + assemble `build/Skyfall.app` |
+| `fetch_runtime.sh` | pinned runtime dylibs → `build/runtime/` + `runtime.lock` |
+| `sign_app.sh` / `make_dmg.sh` / `notarize.sh` / `make_icon.sh` | the release chain (docs/RELEASING.md) |
+| `eval_cascade.sh` | the 17-task evaluation, one warm batch |
+| `bench_compare.py` | renders `bench/results/RESULTS.md` |
+| `make_voice_wavs.sh` | regenerates the 540 voice fixtures |
+| `memguard.sh` | runs a command under a resident-memory limit (tree-aware) |
+| `lint_names.sh` | lint committed files for names and personal paths |
+
+## Status
+
+Everything is preview-only for now: the cascade proposes an element and a
+click point and the overlay shows them; live mouse/keyboard injection is a
+separate, not-yet-enabled switch.

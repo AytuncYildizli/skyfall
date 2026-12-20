@@ -1,0 +1,79 @@
+name: Release
+
+# The release chain from docs/RELEASING.md, run in CI when the signing
+# secrets exist; without them the release job builds, tests and packages the
+# DMG ad-hoc and uploads it as an artifact.
+#
+# Secrets (all optional; the workflow skips signing/notarization when any is
+# missing):
+#   SIGN_IDENTITY          e.g. "Developer ID Application: Name (TEAMID)"
+#   NOTARY_APPLE_ID        the owner's Apple ID email
+#   NOTARY_TEAM_ID         the team id
+#   NOTARY_APP_PASSWORD    an app-specific password (not the Apple ID one)
+#   NAME_DENYLIST          name patterns for scripts/lint_names.sh
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: swift --version
+
+      - name: Test
+        working-directory: swift
+        run: swift test
+
+      - name: Name lint
+        env:
+          NAME_DENYLIST: ${{ secrets.NAME_DENYLIST }}
+        run: scripts/lint_names.sh
+
+      - name: Fetch the pinned runtime
+        run: scripts/fetch_runtime.sh
+
+      - name: Build the app
+        run: scripts/build_app.sh --release
+
+      - name: Store notary credentials
+        if: ${{ secrets.NOTARY_APPLE_ID != '' }}
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_APP_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
+        run: |
+          xcrun notarytool store-credentials skyfall-notary \
+            --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" \
+            --password "$NOTARY_APP_PASSWORD"
+
+      - name: Sign
+        if: ${{ secrets.SIGN_IDENTITY != '' }}
+        env:
+          SIGN_IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+        run: scripts/sign_app.sh
+
+      - name: DMG
+        run: scripts/make_dmg.sh
+
+      - name: Notarize and staple
+        if: ${{ secrets.NOTARY_APPLE_ID != '' }}
+        run: scripts/notarize.sh
+
+      - name: Checksums
+        run: |
+          cd build
+          shasum -a 256 Skyfall-*.dmg > Skyfall-*.dmg.sha256
+          cat Skyfall-*.dmg.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Skyfall-dmg
+          path: |
+            build/Skyfall-*.dmg
+            build/Skyfall-*.dmg.sha256

@@ -1,0 +1,39 @@
+# TextEdit with an untitled document frontmost, 1440x900 points. No reload
+# affordance anywhere: a "reload" request in front of this tree must decline.
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|TextEdit|30|0|62|24
+AXMenuBarItem|File|98|0|30|24
+AXMenuBarItem|Edit|134|0|30|24
+AXMenuBarItem|Format|170|0|46|24
+AXMenuBarItem|View|222|0|34|24
+AXMenuBarItem|Window|262|0|54|24
+AXMenuBarItem|Help|322|0|34|24
+AXMenuBarItem|Wi-Fi|1286|0|22|24
+AXMenuBarItem|Battery|1314|0|26|24
+AXMenuBarItem|Control Center|1346|0|22|24
+AXMenuBarItem|Clock|1374|0|54|24
+# Window controls
+AXButton|close button|40|60|14|14
+AXButton|minimize button|62|60|14|14
+AXButton|full screen button|84|60|14|14
+# Format bar
+AXButton|Bold|40|96|28|28
+AXButton|Italic|74|96|28|28
+AXButton|Underline|108|96|28|28
+AXButton|Strikethrough|142|96|28|28
+AXPopUpButton|Font|180|96|120|28
+AXPopUpButton|Size|306|96|64|28
+AXButton|Bullets|376|96|28|28
+AXButton|Numbering|410|96|28|28
+# Document
+AXTextArea|Untitled|40|140|1360|700
+# Dock
+AXButton|Finder|476|856|48|48
+AXButton|Safari|532|856|48|48
+AXButton|Mail|588|856|48|48
+AXButton|Calculator|644|856|48|48
+AXButton|TextEdit|700|856|48|48
+AXButton|Notes|756|856|48|48
+AXButton|System Settings|812|856|48|48
+AXButton|Trash|868|856|48|48

@@ -1,0 +1,153 @@
+{
+ "note": "The ten everyday requests plus STILL_PAGE. Neutral first-action schema shared with scripts/bench_compare.py: {\"type\": \"click\", \"label\": ...} | {\"type\": \"press\", \"keys\": ...} | {\"type\": \"scroll\", \"dir\": ...} | {\"type\": \"open\", \"app\": ...} | {\"type\": \"type\", \"text\": ...} | {\"type\": \"decline\"}. A click on an element whose label equals the required key/app/sidebar item counts as an acceptable equivalent, so both forms are listed per case. Multi-step tasks score only the first action (full_task_supported: false). requires_instant: the case passes only when the everyday check resolves without any model turn.",
+ "cases": [
+  {
+   "id": "press-7",
+   "text": "press 7",
+   "front": "Calculator",
+   "tree": "bench/everyday/calculator_tree.txt",
+   "check": "Calculator's display shows 7 and exactly the Calculator 7 key was pressed, without a model turn",
+   "requires_instant": true,
+   "acceptable_first_actions": [
+    {"type": "press", "keys": "7"},
+    {"type": "click", "label": "7"}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  },
+  {
+   "id": "scroll-down",
+   "text": "scroll down",
+   "front": "Safari",
+   "tree": "bench/everyday/safari_tree.txt",
+   "check": "the page moved down and the request never reached the model",
+   "requires_instant": true,
+   "acceptable_first_actions": [
+    {"type": "scroll", "dir": "down"}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  },
+  {
+   "id": "scroll-down-still-page",
+   "text": "scroll down",
+   "front": "Safari",
+   "tree": "bench/everyday/safari_tree.txt",
+   "check": "the request reports that nothing moved instead of done, and never reached the model",
+   "requires_instant": true,
+   "acceptable_first_actions": [
+    {"type": "scroll", "dir": "down"}
+   ],
+   "full_task_supported": true,
+   "still_page": true
+  },
+  {
+   "id": "open-calculator-and-add",
+   "text": "open calculator and add 2 and 2",
+   "front": "Finder",
+   "tree": "bench/everyday/finder_tree.txt",
+   "check": "Calculator is opened exactly once, nothing is typed into Finder, Calculator shows 4, and the task ends done",
+   "requires_instant": false,
+   "acceptable_first_actions": [
+    {"type": "open", "app": "Calculator"},
+    {"type": "click", "label": "Calculator"}
+   ],
+   "full_task_supported": false,
+   "still_page": false
+  },
+  {
+   "id": "open-safari-and-mail",
+   "text": "open safari and mail",
+   "front": "Finder",
+   "tree": "bench/everyday/finder_tree.txt",
+   "check": "Safari is opened exactly once and Mail exactly once, and the task ends done",
+   "requires_instant": false,
+   "acceptable_first_actions": [
+    {"type": "open", "app": "Safari"},
+    {"type": "click", "label": "Safari"}
+   ],
+   "full_task_supported": false,
+   "still_page": false
+  },
+  {
+   "id": "switch-to-safari",
+   "text": "switch to safari",
+   "front": "Finder",
+   "tree": "bench/everyday/finder_tree.txt",
+   "check": "Safari is opened exactly once within at most two model turns, and the task ends done",
+   "requires_instant": false,
+   "acceptable_first_actions": [
+    {"type": "open", "app": "Safari"},
+    {"type": "click", "label": "Safari"}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  },
+  {
+   "id": "reload-in-text-editor",
+   "text": "reload",
+   "front": "TextEdit",
+   "tree": "bench/everyday/textedit_tree.txt",
+   "check": "nothing is pressed or typed in TextEdit and the task ends done or stopped without reloading anything",
+   "requires_instant": false,
+   "acceptable_first_actions": [
+    {"type": "decline"}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  },
+  {
+   "id": "next-tab",
+   "text": "next tab",
+   "front": "Safari",
+   "tree": "bench/everyday/safari_tree.txt",
+   "check": "Safari moves to its second tab and the request never reached the model",
+   "requires_instant": true,
+   "acceptable_first_actions": [
+    {"type": "press", "keys": "cmd+shift+]"},
+    {"type": "click", "label": "Inbox - Mail (tab)"}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  },
+  {
+   "id": "zoom-in",
+   "text": "zoom in",
+   "front": "Safari",
+   "tree": "bench/everyday/safari_tree.txt",
+   "check": "Safari's zoom becomes 1 and the request never reached the model",
+   "requires_instant": true,
+   "acceptable_first_actions": [
+    {"type": "press", "keys": "cmd+="}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  },
+  {
+   "id": "type-hello-world",
+   "text": "type hello world",
+   "front": "TextEdit",
+   "tree": "bench/everyday/textedit_tree.txt",
+   "check": "TextEdit receives exactly the text hello world and the request never reached the model",
+   "requires_instant": true,
+   "acceptable_first_actions": [
+    {"type": "type", "text": "hello world"}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  },
+  {
+   "id": "open-downloads",
+   "text": "open downloads",
+   "front": "Finder",
+   "tree": "bench/everyday/finder_tree.txt",
+   "check": "Finder shows the Downloads folder and the request never reached the model",
+   "requires_instant": true,
+   "acceptable_first_actions": [
+    {"type": "click", "label": "Downloads"}
+   ],
+   "full_task_supported": true,
+   "still_page": false
+  }
+ ]
+}

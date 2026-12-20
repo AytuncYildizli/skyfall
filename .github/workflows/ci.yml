@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test-lint:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Build (release, warning-free is the bar)
+        working-directory: swift
+        run: swift build -c release 2>&1 | tee /tmp/build.log; grep -q 'Build complete' /tmp/build.log
+
+      - name: Test
+        working-directory: swift
+        run: swift test
+
+      - name: Shell syntax
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
+
+      - name: Python compile
+        run: python3 -m py_compile scripts/bench_compare.py
+
+      # Scrub patterns (personal paths, emails) are committed in the script;
+      # the competitor/legacy name patterns come from the NAME_DENYLIST
+      # secret when it is set (config/denylist.local locally) and are
+      # skipped when it is not.
+      - name: Name lint
+        env:
+          NAME_DENYLIST: ${{ secrets.NAME_DENYLIST }}
+        run: scripts/lint_names.sh

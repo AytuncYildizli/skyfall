@@ -1,0 +1,27 @@
+/target/
+/build/
+/build/runtime/
+/.venv-litert/
+/models/
+/litert-config.json
+/.build/
+/swift/.build/
+.DS_Store
+*.log
+
+# Local-only lint input (CI reads the same patterns from the NAME_DENYLIST
+# secret) and the locally measured baseline JSONs (scripts/bench_compare.py
+# --baseline-*).
+/config/denylist.local
+/build/baseline/
+
+# Live-desktop GUI captures: the README shows the ImageRenderer snapshots in
+# docs/images/ and bench/gui/onboarding/ instead (both neutral backgrounds).
+/bench/gui/live-*.png
+/bench/gui/compare.png
+
+# Voice fixtures: 50 MB of synthesized speech, regenerated locally with
+# scripts/make_voice_wavs.sh; the raw per-run JSONL stays out too.
+/bench/voice/wavs/
+/bench/voice/echo-reply.wav
+*.jsonl

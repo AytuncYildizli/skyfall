@@ -1,0 +1,102 @@
+import Foundation
+
+// ---------------------------------------------------------------------------
+// SessionSnapshot — the current value of every event, for first render and
+// tests. The UI renders the stream through this: events fold into the
+// snapshot, the snapshot is what the views read.
+// ---------------------------------------------------------------------------
+
+public struct SessionSnapshot: Sendable {
+    // Session state.
+    public var state: SessionState = .micMuted
+    /// False when the microphone is off (menu/settings toggle or permission).
+    public var micEnabled: Bool = false
+    /// Latest `inputLevel` value.
+    public var inputLevel: Double = 0
+    /// Latest partial transcript (live speech).
+    public var transcript: String = ""
+    /// Last final transcript.
+    public var lastTranscript: String = ""
+
+    // Request lifecycle.
+    /// The current (or just-finished) request; nil when nothing has run.
+    public var request: RequestInfo?
+    public var steps: [Step] = []
+    public var progress: Double?
+    public var statusText: String?
+    /// True when `statusText` is an error message (red).
+    public var statusIsError: Bool = false
+    public var target: TargetInfo?
+    public var proposedAction: ProposedAction?
+    /// A confirmation is pending on the proposed action.
+    public var confirming: Bool = false
+    public var response: ResponseStatus?
+    public var responseDoneAt: Date?
+    public var errorMessage: String?
+
+    public init() {}
+
+    /// How long ago the request started, in seconds (nil when idle).
+    public func elapsedSeconds(now: Date = Date()) -> TimeInterval? {
+        guard let request else { return nil }
+        return request.elapsed(until: responseDoneAt ?? now)
+    }
+
+    /// True while a request or confirmation is on screen: the bar is expanded
+    /// and the card visible. A finished request stays visible for `linger`
+    /// seconds after `responseDone` so the card can hide smoothly.
+    public func isActive(now: Date = Date(), linger: TimeInterval = 4) -> Bool {
+        if request == nil { return false }
+        if confirming { return true }
+        guard let responseDoneAt else { return true }
+        return now.timeIntervalSince(responseDoneAt) < linger
+    }
+
+    /// Fold one event in. The single place events mutate state, shared by the
+    /// live session and the snapshot tests.
+    public mutating func apply(_ event: SessionEvent) {
+        switch event {
+        case let .state(state):
+            self.state = state
+        case let .inputLevel(level):
+            inputLevel = level
+        case let .transcriptPartial(text):
+            transcript = text
+        case let .transcriptFinal(text):
+            lastTranscript = text
+            transcript = ""
+        case let .requestStarted(id, text):
+            request = RequestInfo(id: id, text: text)
+            steps = []
+            progress = nil
+            statusText = nil
+            statusIsError = false
+            proposedAction = nil
+            confirming = false
+            response = nil
+            responseDoneAt = nil
+            errorMessage = nil
+        case let .stepsUpdated(steps):
+            self.steps = steps
+        case let .progress(progress):
+            self.progress = progress
+        case let .statusText(text):
+            statusText = text
+            statusIsError = false
+        case let .target(target):
+            self.target = target
+        case let .proposedAction(action):
+            proposedAction = action
+        case .confirmRequest:
+            confirming = true
+        case let .responseDone(status):
+            response = status
+            responseDoneAt = Date()
+            confirming = false
+        case let .error(message):
+            errorMessage = message
+            statusText = message
+            statusIsError = true
+        }
+    }
+}

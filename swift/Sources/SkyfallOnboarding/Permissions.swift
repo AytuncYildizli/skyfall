@@ -1,0 +1,96 @@
+import AVFoundation
+import ApplicationServices
+import AppKit
+import Foundation
+import SkyfallCore
+
+// ---------------------------------------------------------------------------
+// Permissions — the three grants Skyfall needs, checked live so the step's
+// checkmarks update as the user flips them in System Settings.
+//
+//   Accessibility    required (control the machine)
+//   Screen Recording required (see the screen)
+//   Microphone       optional (voice requests)
+//
+// Screen Recording needs a relaunch to take effect; the step offers one.
+// ---------------------------------------------------------------------------
+
+public struct PermissionSnapshot: Sendable {
+    public var accessibility: Bool
+    public var screenRecording: Bool
+    public var microphone: Bool
+
+    /// The grants that block finishing: accessibility and screen recording.
+    public var isSatisfied: Bool { accessibility && screenRecording }
+
+    public init(accessibility: Bool, screenRecording: Bool, microphone: Bool) {
+        self.accessibility = accessibility
+        self.screenRecording = screenRecording
+        self.microphone = microphone
+    }
+}
+
+public final class Permissions: @unchecked Sendable {
+    // MARK: Checks
+
+    public func snapshot() -> PermissionSnapshot {
+        PermissionSnapshot(
+            accessibility: AXIsProcessTrusted(),
+            screenRecording: CGPreflightScreenCaptureAccess(),
+            microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        )
+    }
+
+    // MARK: Requests
+
+    /// Prompt for accessibility (the system pane's + / toggle).
+    public func requestAccessibility() {
+        // The literal is the C constant kAXTrustedCheckOptionPrompt; importing
+        // it as a var would trip Swift 6's shared-mutable-state check.
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    /// Prompt for screen recording; the grant only applies after a relaunch.
+    @discardableResult
+    public func requestScreenRecording() -> Bool {
+        CGRequestScreenCaptureAccess()
+    }
+
+    /// Prompt for the microphone (AVCaptureDevice's own dialog).
+    public func requestMicrophone() async -> Bool {
+        await AVCaptureDevice.requestAccess(for: .audio)
+    }
+
+    // MARK: Panes
+
+    public func openAccessibilitySettings() {
+        openPane("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+    }
+
+    public func openScreenRecordingSettings() {
+        openPane("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    }
+
+    public func openMicrophoneSettings() {
+        openPane("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+    }
+
+    private func openPane(_ url: String) {
+        NSWorkspace.shared.open(URL(string: url)!)
+    }
+
+    // MARK: Relaunch
+
+    /// Relaunch Skyfall (screen recording grants apply on the next launch):
+    /// open the bundle, then terminate.
+    public func relaunch() {
+        NSWorkspace.shared.open(
+            [Bundle.main.bundleURL],
+            withApplicationAt: Bundle.main.bundleURL,
+            configuration: NSWorkspace.OpenConfiguration(),
+            completionHandler: nil
+        )
+        NSApp.terminate(nil)
+    }
+}

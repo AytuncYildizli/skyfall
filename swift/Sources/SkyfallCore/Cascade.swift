@@ -1,0 +1,1370 @@
+import AppKit
+import Foundation
+import SkyfallLiteRT
+
+// ---------------------------------------------------------------------------
+// Cascade
+// ---------------------------------------------------------------------------
+
+/// Maximum width (pixels) captured screenshots are downscaled to.
+public let VISION_MAX_WIDTH: UInt32 = 1440
+
+public enum Stage: String, Sendable {
+    case rule
+    case model
+    case vision
+    case none
+
+    public init(json: JSONValue) {
+        self = Stage(rawValue: json.stringValue ?? "none") ?? .none
+    }
+}
+
+public struct Timings {
+    public var loadMs: Double?
+    public var axWalkMs: Double?
+    public var ruleMs: Double?
+    public var prepareMs: Double?
+    public var decideMs: Double?
+    public var captureMs: Double?
+    public var groundMs: Double?
+    /// The router call (prepare + route score).
+    public var routeMs: Double?
+    /// The consistency-check decide against the shuffled tree.
+    public var safetyMs: Double?
+    /// The verification conversation (does the click perform the request?).
+    public var verifyMs: Double?
+    /// The vision answer conversation, to the first token.
+    public var answerMs: Double?
+    public var totalMs: Double = 0.0
+
+    public init() {}
+
+    public var jsonValue: JSONValue {
+        func opt(_ value: Double?) -> JSONValue {
+            value.map { JSONValue.number($0) } ?? .null
+        }
+        return .object([
+            ("load_ms", opt(loadMs)),
+            ("ax_walk_ms", opt(axWalkMs)),
+            ("rule_ms", opt(ruleMs)),
+            ("prepare_ms", opt(prepareMs)),
+            ("decide_ms", opt(decideMs)),
+            ("capture_ms", opt(captureMs)),
+            ("ground_ms", opt(groundMs)),
+            ("route_ms", opt(routeMs)),
+            ("safety_ms", opt(safetyMs)),
+            ("verify_ms", opt(verifyMs)),
+            ("answer_ms", opt(answerMs)),
+            ("total_ms", .number(totalMs)),
+        ])
+    }
+}
+
+public struct Click {
+    public var x: Double
+    public var y: Double
+
+    public var jsonValue: JSONValue {
+        .object([("x", .number(x)), ("y", .number(y))])
+    }
+}
+
+public struct VisionInfo {
+    public var image: URL
+    public var target: String
+    /// Grid coordinates (0–1000, y first) as returned by the model.
+    public var y: Int64
+    public var x: Int64
+    public var raw: String
+    /// The surface the grid was mapped onto, in points (or image pixels).
+    public var displayWidth: Double
+    public var displayHeight: Double
+
+    public var jsonValue: JSONValue {
+        .object([
+            ("image", .string(image.path)),
+            ("target", .string(target)),
+            ("y", .int(Int(y))),
+            ("x", .int(Int(x))),
+            ("raw", .string(raw)),
+            ("display_width", .number(displayWidth)),
+            ("display_height", .number(displayHeight)),
+        ])
+    }
+}
+
+public struct Decision {
+    public var task: String
+    public var stage: Stage
+    public var element: Element?
+    public var click: Click?
+    public var p: Double?
+    public var needsConfirmation: Bool
+    public var timings: Timings
+    public var vision: VisionInfo?
+    /// Why the cascade fell through a stage (for preview output).
+    public var note: String?
+    /// The ordered action plan; empty for a session-control decline.
+    public var actions: [PlannedAction] = []
+    /// The route the model router chose, when the model stage routed.
+    public var route: String? = nil
+    /// The request keeps going after the last step ("...and add 2 and 2").
+    public var continues: Bool = false
+
+    /// Derived-`Serialize` field order, like the Rust struct.
+    public var jsonValue: JSONValue {
+        .object([
+            ("task", .string(task)),
+            ("stage", .string(stage.rawValue)),
+            ("element", element.map { $0.jsonValue } ?? .null),
+            ("click", click?.jsonValue ?? .null),
+            ("p", p.map { JSONValue.number($0) } ?? .null),
+            ("needs_confirmation", .bool(needsConfirmation)),
+            ("timings", timings.jsonValue),
+            ("vision", vision?.jsonValue ?? .null),
+            ("note", note.map { JSONValue.string($0) } ?? .null),
+            ("actions", .array(actions.map { $0.jsonValue })),
+            ("route", route.map { JSONValue.string($0) } ?? .null),
+            ("continues", .bool(continues)),
+        ])
+    }
+}
+
+public struct ActArgs {
+    public var task: String
+    public var treeFile: URL?
+    public var image: URL?
+    public var threshold: Double
+    public var noVision: Bool
+    /// Score only the N elements sharing the most words with the task (+ none).
+    public var shortlist: Int?
+    public var model: URL
+    public var litertLib: URL?
+    public var dispatchDir: URL?
+    /// The frontmost app for the keymap and the router prompt (name or bundle).
+    public var front: String?
+    /// Skip the shuffled-tree consistency check and the grounding check.
+    public var noSafetyCheck: Bool
+    /// Minimum router score (P) to accept a route.
+    public var routeThreshold: Double
+
+    public init(
+        task: String, treeFile: URL?, image: URL?, threshold: Double, noVision: Bool,
+        shortlist: Int?, model: URL,
+        litertLib: URL?, dispatchDir: URL?, front: String? = nil, noSafetyCheck: Bool = false,
+        routeThreshold: Double = ROUTE_THRESHOLD
+    ) {
+        self.task = task
+        self.treeFile = treeFile
+        self.image = image
+        self.threshold = threshold
+        self.noVision = noVision
+        self.shortlist = shortlist
+        self.model = model
+        self.litertLib = litertLib
+        self.dispatchDir = dispatchDir
+        self.front = front
+        self.noSafetyCheck = noSafetyCheck
+        self.routeThreshold = routeThreshold
+    }
+}
+
+/// The frontmost app as the instant layer and the router see it.
+public struct FrontAppInfo {
+    public var name: String
+    public var bundleId: String?
+
+    public init(name: String, bundleId: String?) {
+        self.name = name
+        self.bundleId = bundleId
+    }
+}
+
+/// Resolve the frontmost app: `--front` wins, then the live AX walk's app.
+public func frontAppInfo(args: ActArgs, live: (name: String, pid: Int32)?) -> FrontAppInfo? {
+    if let front = args.front {
+        let trimmed = front.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        if let app = AppIndex.shared.resolve(trimmed).singleApp {
+            return FrontAppInfo(name: app.name, bundleId: app.bundleId)
+        }
+        return FrontAppInfo(name: trimmed, bundleId: nil)
+    }
+    if let live {
+        return FrontAppInfo(
+            name: live.name,
+            bundleId: NSRunningApplication(processIdentifier: live.pid)?.bundleIdentifier
+        )
+    }
+    return nil
+}
+
+// ---------------------------------------------------------------------------
+// The instant layer: grammar + keymap + app index, no model
+// ---------------------------------------------------------------------------
+
+/// The steps an instant-layer hit proposes, and whether the request keeps
+/// going after them.
+struct InstantPlan {
+    var steps: [PlannedAction]
+    var continues: Bool
+    var note: String?
+    /// Overrides the first-action confirmation check: a plan carrying ⌘Q
+    /// confirms by design even when the first step is the open ("true"); a
+    /// close-window plan presses ⌘W without confirming ("false"). `nil`
+    /// keeps the first-action check.
+    var confirmation: Bool? = nil
+}
+
+/// One command -> its steps. Keymap commands decline when the frontmost app
+/// has no entry; session control produces no step at all; a quit produces the
+/// open + ⌘Q pair, or ⌘Q alone when the named app is frontmost.
+func instantStep(_ command: Command, elements: [Element], keymap: Keymap?, frontApp: FrontAppInfo?) -> [PlannedAction] {
+    switch command {
+    case .scroll(let direction, let amount):
+        return [.scroll(direction: direction, amount: amount, at: nil)]
+    case .press(let combo):
+        return [.press(combo)]
+    case .type(let text):
+        // A fully quoted payload ("type \"hello world\"") types its inner
+        // text; the quotes are delimiters, not content.
+        let trimmedText = text.trimmingCharacters(in: .whitespaces)
+        var payload = text
+        for (open, close) in [("\"", "\""), ("'", "'"), ("\u{201C}", "\u{201D}")]
+        where trimmedText.count >= 2 && trimmedText.hasPrefix(open) && trimmedText.hasSuffix(close) {
+            payload = String(trimmedText.dropFirst().dropLast())
+            break
+        }
+        return [.type(text: payload, into: fieldTarget(elements, task: ""))]
+    case .closeWindow:
+        return [.press(KeyCombo(machine: "cmd+w")!)]
+    case .quitApp(let name):
+        // A quit can lose unsaved work: the plan carries the confirmation.
+        return quitSteps(for: name, frontApp: frontApp)
+    case .sessionControl:
+        return []
+    case .open:
+        // Only reachable inside a compound ("scroll down and open safari");
+        // the compound branch resolves the names instead.
+        return []
+    case .zoomIn, .zoomOut, .actualSize, .nextTab, .prevTab, .newTab, .closeTab,
+         .back, .forward, .reload, .find, .undo, .redo:
+        guard let (name, verb) = keymapCommand(command) else { return [] }
+        if let keymap, let combo = keymap.combo(bundleId: frontApp?.bundleId, command: name) {
+            return [.press(combo)]
+        }
+        let appName = frontApp?.name ?? "this app"
+        return [.decline(reason: "\(appName) has nothing to \(verb).")]
+    }
+}
+
+/// The instant layer for one request; `nil` falls through to rule matching.
+func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp: FrontAppInfo?) -> InstantPlan? {
+    guard let parse = parseRequest(args.task) else { return nil }
+    switch parse {
+    case .single(let command):
+        let steps = instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp)
+        if !steps.isEmpty {
+            return InstantPlan(
+                steps: steps, continues: false, note: nil,
+                confirmation: instantConfirmation(steps, task: args.task)
+            )
+        }
+        return InstantPlan(steps: [], continues: false, note: "session control (\(command))")
+    case .compound(let commands):
+        var steps: [PlannedAction] = []
+        for command in commands {
+            if case .open(let names) = command {
+                for name in names {
+                    guard case .found(let app) = AppIndex.shared.resolve(name) else { return nil }
+                    steps.append(.open(app: app))
+                }
+            } else {
+                steps.append(contentsOf: instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp))
+            }
+        }
+        guard !steps.isEmpty else { return nil }
+        return InstantPlan(
+            steps: steps, continues: false, note: nil,
+            confirmation: instantConfirmation(steps, task: args.task)
+        )
+    case .openList(let names):
+        // Resolve names left to right; the first unresolved name ends the
+        // plan and becomes the `continues` remainder.
+        var steps: [PlannedAction] = []
+        var stopIndex = names.count
+        for (index, name) in names.enumerated() {
+            switch AppIndex.shared.resolve(name) {
+            case .found(let app):
+                steps.append(.open(app: app))
+            case .ambiguous, .none:
+                // "open calculator and quit safari": the quit verb resolves
+                // left to right like the open names.
+                if let quit = quitStepsIfQuitToken(name, frontApp: frontApp) {
+                    steps.append(contentsOf: quit)
+                    break
+                }
+                stopIndex = index
+                break
+            }
+            if stopIndex == index { break }
+        }
+        guard !steps.isEmpty else { return nil }
+        var continues = false
+        var note: String?
+        if stopIndex < names.count {
+            continues = true
+            note = "continues: \(names[stopIndex...].joined(separator: " and "))"
+        }
+        return InstantPlan(
+            steps: steps, continues: continues, note: note,
+            confirmation: instantConfirmation(steps, task: args.task)
+        )
+    }
+}
+
+/// The instant plan's confirmation override: a plan carrying ⌘Q confirms by
+/// design - the quit check must not be fooled by the leading open step - and
+/// a benign "close window"/"close tab" plan presses ⌘W without confirming.
+/// `nil` keeps the first-action check, so a destructive phrasing that lands
+/// on the same shortcut ("delete this page") still confirms.
+func instantConfirmation(_ steps: [PlannedAction], task: String) -> Bool? {
+    for action in steps {
+        if case .press(let combo) = action, combo.keys == "cmd+q" { return true }
+    }
+    if steps.count == 1, case .press(let combo)? = steps.first, combo.keys == "cmd+w" {
+        return words(task).first == "close" ? false : nil
+    }
+    return nil
+}
+
+// ---------------------------------------------------------------------------
+// Rule matching
+// ---------------------------------------------------------------------------
+
+let LEADING_VERBS = [
+    "click", "press", "tap", "open", "select", "choose", "go to", "hit", "push",
+    "check",
+]
+let STOP_WORDS: Set<String> = ["the", "a", "an", "my", "button", "link", "field", "tab"]
+
+/// First quoted string in the task (`"..."`, `'...'`, or curly quotes).
+public func quotedString(_ task: String) -> String? {
+    for (open, close) in [("\"", "\""), ("'", "'"), ("\u{201C}", "\u{201D}")] {
+        guard let start = task.firstRange(of: String(open)) else { continue }
+        let rest = task[start.upperBound...]
+        guard let end = rest.firstRange(of: String(close)) else { continue }
+        let inner = String(rest[..<end.lowerBound]).trimmingCharacters(in: .whitespaces)
+        if !inner.isEmpty { return inner }
+    }
+    return nil
+}
+
+/// Lowercase, strip punctuation, strip one leading verb and the stop words.
+public func normalizePhrase(_ task: String) -> String {
+    let source = quotedString(task) ?? task
+    let lowered = String(source.lowercased().map { character -> Character in
+        if character.isLetter || character.isNumber || character == " " || character == "-" {
+            return character
+        }
+        return " "
+    })
+    let trimmed = lowered.trimmingCharacters(in: .whitespaces)
+    var withoutVerb = trimmed
+    for verb in LEADING_VERBS {
+        if trimmed.hasPrefix(verb) {
+            let rest = String(trimmed.dropFirst(verb.count))
+            if rest.isEmpty || rest.hasPrefix(" ") {
+                withoutVerb = String(rest.trimmingCharacters(in: .whitespaces))
+                break
+            }
+        }
+    }
+    return withoutVerb
+        .split(separator: " ", omittingEmptySubsequences: true)
+        .filter { !STOP_WORDS.contains(String($0)) }
+        .joined(separator: " ")
+}
+
+func normalizeLabel(_ label: String) -> String {
+    label
+        .split(separator: " ", omittingEmptySubsequences: true)
+        .joined(separator: " ")
+        .lowercased()
+}
+
+/// Indices of enabled elements whose label equals the phrase exactly.
+public func ruleMatches(_ elements: [Element], phrase: String) -> [Int] {
+    if phrase.isEmpty { return [] }
+    return elements.enumerated().filter { _, element in
+        element.enabled && normalizeLabel(element.label) == phrase
+    }.map { $0.offset }
+}
+
+// ---------------------------------------------------------------------------
+// Irreversible-action check
+// ---------------------------------------------------------------------------
+
+let IRREVERSIBLE = [
+    "delete", "remove", "erase", "send", "pay", "buy", "purchase", "order",
+    "checkout", "submit", "confirm", "transfer", "publish", "post",
+    "empty trash", "uninstall", "format", "sign out", "log out", "quit",
+    "discard", "overwrite", "reset",
+]
+
+/// Word-boundary, case-insensitive phrase containment (punctuation is space).
+public func containsPhrase(haystack: String, needle: String) -> Bool {
+    let normalized = String(haystack.lowercased().map { character -> Character in
+        character.isLetter || character.isNumber ? character : " "
+    })
+    .split(separator: " ", omittingEmptySubsequences: true)
+    .joined(separator: " ")
+    return " \(normalized) ".contains(" \(needle) ")
+}
+
+/// True when the task or the picked label names an irreversible action.
+public func needsConfirmation(task: String, label: String) -> Bool {
+    IRREVERSIBLE.contains { word in
+        containsPhrase(haystack: task, needle: word) || containsPhrase(haystack: label, needle: word)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The cascade
+// ---------------------------------------------------------------------------
+
+/// One image source for the vision stages: `--image` when given, otherwise a
+/// fresh capture; the capture directory lives and dies with the call.
+struct VisionSource {
+    var path: URL
+    var display: (Double, Double)
+    var captureDir: URL?
+}
+
+func visionSource(args: ActArgs, timings: inout Timings) throws -> VisionSource {
+    let captureStarted = DispatchTime.now()
+    if let image = args.image {
+        let display = try imagePixelSize(image)
+        timings.captureMs = elapsedMsPublic(captureStarted)
+        return VisionSource(path: image, display: display, captureDir: nil)
+    }
+    let (path, dir) = try captureJPEG(maxWidth: VISION_MAX_WIDTH)
+    timings.captureMs = elapsedMsPublic(captureStarted)
+    return VisionSource(path: path, display: try mainDisplayPoints(), captureDir: dir)
+}
+
+/// Parse one line of model output back into a key combo: "press cmd+t",
+/// "⌘T", "cmd+t", "7".
+func keyComboFromReply(_ reply: String) -> KeyCombo? {
+    var text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+    for prefix in ["press ", "hit ", "push ", "keys "] where text.lowercased().hasPrefix(prefix) {
+        text = String(text.dropFirst(prefix.count))
+    }
+    text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'` \n"))
+    for (glyph, machine) in [("⌘", "cmd+"), ("⇧", "shift+"), ("⌥", "opt+"), ("⌃", "ctrl+")] {
+        text = text.replacingOccurrences(of: glyph, with: machine)
+    }
+    return KeyCombo(machine: text)
+}
+
+/// The open-type verbs: the open route may only produce `open` when the
+/// request carries one of them.
+let OPEN_VERB_PREFIXES = ["open ", "launch ", "start ", "switch to ", "go to ", "show "]
+/// The close/quit verbs: "quit calculator" quits instead of opening.
+let QUIT_VERB_PREFIXES = ["quit ", "exit ", "close "]
+
+/// Split an open-style request into (verb, remainder) when the request
+/// carries an open-type verb; `nil` when the verb is missing or is a
+/// close/quit verb - the open route downgrades instead of emitting `open`.
+public func openVerbPrefix(_ task: String) -> (verb: String, rest: String)? {
+    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lowered = trimmed.lowercased()
+    for prefix in OPEN_VERB_PREFIXES where lowered.hasPrefix(prefix) {
+        let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty else { continue }
+        return (String(prefix.dropLast()), rest)
+    }
+    return nil
+}
+
+/// The app names of an open-style request, verb stripped.
+func openNamesFromRequest(_ task: String) -> [String] {
+    guard let (_, rest) = openVerbPrefix(task) else { return openNameTokens(task) }
+    return openNameTokens(rest)
+}
+
+/// The steps a quit/close request produces: ⌘Q on the frontmost app when the
+/// request names it (or names nothing), otherwise the named app opened first
+/// and then ⌘Q - ⌘Q alone would hit whatever is frontmost. The plan carries
+/// the confirmation: a quit can lose unsaved work.
+func quitSteps(for name: String, frontApp: FrontAppInfo? = nil) -> [PlannedAction] {
+    let trimmed = name.trimmingCharacters(in: .whitespaces)
+    if trimmed.isEmpty {
+        return [.press(KeyCombo(machine: "cmd+q")!)]
+    }
+    if let frontApp, frontApp.name.lowercased() == trimmed.lowercased() {
+        return [.press(KeyCombo(machine: "cmd+q")!)]
+    }
+    if let app = AppIndex.shared.resolve(trimmed).singleApp {
+        return [.open(app: app), .press(KeyCombo(machine: "cmd+q")!)]
+    }
+    return [.press(KeyCombo(machine: "cmd+q")!)]
+}
+
+/// Quit steps when the token carries a close/quit verb, else `nil`.
+func quitStepsIfQuitToken(_ token: String, frontApp: FrontAppInfo? = nil) -> [PlannedAction]? {
+    let lowered = token.lowercased()
+    for prefix in QUIT_VERB_PREFIXES where lowered.hasPrefix(prefix) {
+        let rest = String(token.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        return quitSteps(for: rest, frontApp: frontApp)
+    }
+    return nil
+}
+
+/// Safety check 1 + 2 for a decided element: the shuffled-tree consistency
+/// check, then the high-risk naming check. Returns the ask question when a
+/// check fails; `note` and `timings` carry the story.
+func safetyQuestion(
+    index: Int, element: Element, model: any Model, modelElements: [ModelElement],
+    args: ActArgs, note: inout String?, timings: inout Timings
+) throws -> String? {
+    guard !args.noSafetyCheck else { return nil }
+    // Safety check 1: the shuffled-tree consistency check.
+    let safetyStarted = DispatchTime.now()
+    let shuffled = try model.decideShuffled(modelElements, task: args.task, shortlist: args.shortlist)
+    timings.safetyMs = elapsedMsPublic(safetyStarted)
+    if shuffled.index != index || shuffled.p < args.threshold {
+        let other = shuffled.index.flatMap { $0 < modelElements.count ? modelElements[$0].label : nil }
+        let note0 = "safety: the shuffled tree disagreed (picked \(other ?? "?") p = \(rustDoubleString(shuffled.p)))"
+        note = note.map { "\($0); \(note0)" } ?? note0
+        return "Did you mean \(element.label)? Reply yes or no."
+    }
+    // Safety check 2: a high-risk label the request never names.
+    if isHighRisk(element) && !requestNamesElement(task: args.task, element: element) {
+        let note0 = "safety: \(element.label) is high-risk and the request does not name it"
+        note = note.map { "\($0); \(note0)" } ?? note0
+        return "Did you mean \(element.label)? Reply yes or no."
+    }
+    return nil
+}
+
+/// Append a story line to the decision note.
+func noteAppend(_ note: inout String?, _ text: String) {
+    note = note.map { "\($0); \(text)" } ?? text
+}
+
+/// Fallback 1 for an unsure router: score the frontmost app's keymap
+/// descriptions with the same likelihood scoring as element picks; a
+/// description winning at the threshold becomes the keystroke. `nil` when
+/// nothing clears it - the caller then tries the element fallback.
+func keymapFallback(
+    _ model: any Model, args: ActArgs, keymap: Keymap?, frontApp: FrontAppInfo?,
+    note: inout String?, timings: inout Timings
+) throws -> Decision? {
+    let table = keymap ?? Keymap(
+        browsers: [], commands: [:], descriptions: [:], path: URL(fileURLWithPath: "/nonexistent")
+    )
+    let candidates = shortcutCandidates(keymap: table, frontApp: frontApp)
+    guard !candidates.isEmpty else { return nil }
+    let shortcutElements = candidates.map { ModelElement(role: "Shortcut", label: $0.description) }
+    let decision = try model.decide(shortcutElements, task: args.task, shortlist: nil)
+    timings.decideMs = decision.decideMs
+    guard let index = decision.index, index < candidates.count,
+          decision.p >= args.threshold
+    else {
+        noteAppend(&note, "keymap fallback: answered none with p = \(rustDoubleString(decision.p))")
+        return nil
+    }
+    let candidate = candidates[index]
+    var result = baseDecision(
+        task: args.task, stage: .model, element: nil, click: nil,
+        p: decision.p, timings: timings, note: note
+    )
+    noteAppend(
+        &note,
+        "keymap fallback: \(candidate.command) -> \(candidate.combo.keys) at p = \(rustDoubleString(decision.p))"
+    )
+    result.actions = [.press(candidate.combo)]
+    return result
+}
+
+/// Fallback 2 for an unsure router: the element decision under the strict
+/// gate. A click is accepted only when the request is navigation/selection
+/// type - or the element's label states the operation verb - the pick clears
+/// the threshold, and both safety checks pass. A related element that the
+/// verification conversation then says does not perform the request asks
+/// instead of clicking.
+func elementFallback(
+    _ model: any Model, args: ActArgs, elements: [Element], modelElements: [ModelElement],
+    note: inout String?, timings: inout Timings
+) throws -> Decision? {
+    let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
+    timings.decideMs = decision.decideMs
+    guard let index = decision.index, index < elements.count else {
+        noteAppend(&note, "element fallback: answered none with p = \(rustDoubleString(decision.p))")
+        return nil
+    }
+    let element = elements[index]
+    // The strict gate: an operation verb ("send", "empty", "delete") clicks
+    // an element only when its label states the operation itself.
+    if !isSelectionRequest(args.task), !labelStatesOperation(element.label) {
+        noteAppend(&note, "element fallback: \(element.label) does not state the operation")
+        return nil
+    }
+    guard decision.p >= args.threshold else {
+        noteAppend(
+            &note,
+            "element fallback: picked \(element.label) with p = \(rustDoubleString(decision.p)) (threshold \(rustDoubleString(args.threshold)))"
+        )
+        return nil
+    }
+    let askQuestion = try safetyQuestion(
+        index: index, element: element, model: model, modelElements: modelElements,
+        args: args, note: &note, timings: &timings
+    )
+    let (x, y) = element.center
+    var result = baseDecision(
+        task: args.task, stage: .model, element: element,
+        click: Click(x: x, y: y), p: decision.p, timings: timings, note: note
+    )
+    if let askQuestion {
+        result.actions = [.ask(question: askQuestion)]
+        return result
+    }
+    // Verification: does clicking this element perform the request?
+    let verifyStarted = DispatchTime.now()
+    let verification = try model.verify(label: element.label, role: element.role, task: args.task)
+    timings.verifyMs = elapsedMsPublic(verifyStarted)
+    if verification.pYes >= args.threshold {
+        noteAppend(
+            &note,
+            "element fallback verified: clicking \(element.label) performs the request (p = \(rustDoubleString(verification.pYes)))"
+        )
+        result.actions = [.click(element: element, x: x, y: y)]
+    } else {
+        noteAppend(
+            &note,
+            "element fallback: verification said no for \(element.label) (p = \(rustDoubleString(verification.pYes)))"
+        )
+        result.actions = [.ask(question: "Did you mean \(element.label)? Reply yes or no.")]
+    }
+    return result
+}
+
+// ---------------------------------------------------------------------------
+// The unsure-router fallbacks: selection vs operation verbs
+// ---------------------------------------------------------------------------
+
+/// Verbs that ask for navigation or selection: the strict element fallback
+/// accepts a related element for these ("show me a map" -> Maps).
+public let SELECTION_VERBS: Set<String> = [
+    "show", "go", "open", "select", "pick", "choose", "click", "tap",
+    "focus", "switch", "view", "bring", "reveal",
+]
+
+/// Operation verbs: the request acts on an object. The fallback clicks a
+/// related element only when the element's label states the operation itself
+/// ("share the page" -> a "Share" button that states it).
+public let OPERATION_VERBS: Set<String> = [
+    "send", "empty", "delete", "remove", "quit", "close", "exit", "buy",
+    "pay", "purchase", "submit", "share", "move", "rename", "archive",
+    "unarchive", "forward", "reply", "compose", "clear", "reset", "erase",
+    "mark", "duplicate", "export", "import", "attach", "print", "order",
+    "checkout", "transfer", "publish", "post", "turn", "play", "accept",
+]
+
+/// True when the request's first word asks for navigation or selection
+/// ("show me a map", "open the third search result", a bare noun phrase)
+/// rather than an operation on an object ("send a message", "empty the
+/// trash").
+public func isSelectionRequest(_ task: String) -> Bool {
+    let first = words(task).first ?? ""
+    if SELECTION_VERBS.contains(first) { return true }
+    if OPERATION_VERBS.contains(first) { return false }
+    return true
+}
+
+/// True when the element's label states one of the operation verbs itself
+/// ("Empty Trash" for "empty the trash", "Share" for "share the page").
+public func labelStatesOperation(_ label: String) -> Bool {
+    let labelWords = Set(words(label))
+    return OPERATION_VERBS.contains { labelWords.contains($0) }
+}
+
+/// Verbs whose requests express a keyboard-style intent: when both unsure-
+/// router fallbacks pass, the keystroke wins for these ("go to the previous
+/// page", "clear the calculator"); the click wins otherwise.
+public let KEYBOARD_VERBS: Set<String> = [
+    "go", "back", "forward", "switch", "reload", "undo", "redo",
+    "zoom", "scroll", "press", "find", "clear", "reset",
+]
+
+/// True when the request's first word asks for a keyboard-style intent.
+public func isKeyboardIntent(_ task: String) -> Bool {
+    KEYBOARD_VERBS.contains(words(task).first ?? "")
+}
+
+// ---------------------------------------------------------------------------
+// Field targeting and the typing payload gate
+// ---------------------------------------------------------------------------
+
+/// Nouns that name a field: a mention, never text to type.
+public let FIELD_NOUNS: Set<String> = ["field", "box", "bar", "url", "address", "search"]
+
+/// Typing verbs whose object is the payload to type.
+public let TYPING_VERB_PREFIXES = ["type ", "write ", "enter ", "fill in ", "fill out ", "input ", "search for "]
+
+/// True when the phrase only mentions a field ("the URL box", "address bar",
+/// "search field") rather than carrying text to type.
+public func isFieldMention(_ phrase: String) -> Bool {
+    let phraseWords = Set(words(phrase))
+    return !phraseWords.isDisjoint(with: FIELD_NOUNS)
+}
+
+/// The explicit typing payload of a request: quoted text anywhere in it, or
+/// the object of a typing verb (`type X`, `write X`, `enter X`, `fill in X`,
+/// `search for X` into a known field). `nil` when the request carries no text
+/// to type - the type route then focuses a field or asks instead of inventing
+/// text.
+public func typingPayload(_ task: String) -> String? {
+    if let quoted = quotedString(task), !quoted.isEmpty { return quoted }
+    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lowered = trimmed.lowercased()
+    for prefix in TYPING_VERB_PREFIXES {
+        guard lowered.hasPrefix(prefix) else { continue }
+        let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty else { return nil }
+        // "type hello into the notes field": the tail names the target field.
+        var head = rest
+        for separator in [" into ", " in "] {
+            if let range = rest.range(of: separator, options: .caseInsensitive) {
+                head = String(rest[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+        guard !head.isEmpty else { return nil }
+        if isFieldMention(head) { return nil }
+        return head
+    }
+    return nil
+}
+
+/// Roles a typing or focus request can land in.
+public func isTextField(_ role: String) -> Bool {
+    role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField"
+}
+
+/// The field a typing or focus request lands in: the text-role element whose
+/// label shares the most words with the task (ties: tree order); else the
+/// first text field in the tree.
+public func fieldTarget(_ elements: [Element], task: String) -> Element? {
+    let taskWords = Set(words(task))
+    var best: (score: Int, index: Int)?
+    for (index, element) in elements.enumerated() where element.enabled && isTextField(element.role) {
+        let score = words(element.label).filter { taskWords.contains($0) }.count
+        if let best, score <= best.score { continue }
+        best = (score, index)
+    }
+    if let best { return elements[best.index] }
+    return elements.first { $0.enabled && isTextField($0.role) }
+}
+
+// ---------------------------------------------------------------------------
+// The press route's shortcut scoring
+// ---------------------------------------------------------------------------
+
+/// One keymap shortcut as a scoring candidate: the command, its combination,
+/// and the natural phrasing the request is scored against.
+public struct ShortcutCandidate {
+    public var command: String
+    public var combo: KeyCombo
+    public var description: String
+}
+
+/// The frontmost app's keymap entries as shortcut candidates, in sorted
+/// command order. A request for a shortcut is scored against these like
+/// element labels; `none` is the decide call's own out.
+public func shortcutCandidates(keymap: Keymap, frontApp: FrontAppInfo?) -> [ShortcutCandidate] {
+    let table = keymap.table(bundleId: frontApp?.bundleId)
+    var result: [ShortcutCandidate] = []
+    for name in table.keys.sorted() {
+        guard let combo = table[name], let description = keymap.description(of: name) else { continue }
+        result.append(ShortcutCandidate(command: name, combo: combo, description: description))
+    }
+    return result
+}
+
+// ---------------------------------------------------------------------------
+// The answer route's tree text
+// ---------------------------------------------------------------------------
+
+/// The tree-text answer route accepts tree text below this many characters of
+/// labels, and the route fails rather than falling back to a live capture.
+public let TREE_ANSWER_MIN_CHARS = 120
+/// Answer conversations cap here: about 60 words of plain text.
+public let TREE_ANSWER_MAX_OUTPUT_TOKENS = 96
+
+/// Answer one request from the tree text: one generate call over the
+/// elements' summary, no screenshot. Throws when the tree carries too little
+/// text; the caller then falls back to a vision answer or asks.
+func treeTextAnswer(_ elements: [Element], question: String, model: any Model) throws -> AnswerResult {
+    let totalChars = elements.reduce(0) { $0 + $1.label.count }
+    guard totalChars >= TREE_ANSWER_MIN_CHARS else {
+        throw SkyfallError(
+            "answer route: the tree carries \(totalChars) chars of labels, below the \(TREE_ANSWER_MIN_CHARS) needed to answer from text"
+        )
+    }
+    let summary = routerSummary(elements, maxItems: 200, maxChars: 3000)
+    var prompt = "<|turn>system\n"
+    prompt += "You answer one request about a screen from its element list.\n"
+    prompt += "Screen: \(summary)\n"
+    prompt += "Request: \(question)\n"
+    prompt += "Answer in at most 60 words of plain text. Nothing else.\n"
+    prompt += "<turn|>\n"
+    let started = DispatchTime.now()
+    let text = try model.generate(prompt, maxTokens: TREE_ANSWER_MAX_OUTPUT_TOKENS)
+    return AnswerResult(text: text, firstTokenMs: 0.0, totalMs: elapsedMsPublic(started))
+}
+
+/// Run the cascade for one task. A warm model (batch mode) is passed in and
+/// prepared as soon as the tree is known; `nil` spawns one from `args` on the
+/// first task that reaches the model stage.
+public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Decision {
+    let totalStarted = DispatchTime.now()
+    var timings = Timings()
+
+    // Tree: live AX walk or a tree file.
+    var elements: [Element]
+    var liveFront: (name: String, pid: Int32)?
+    let treeStarted = DispatchTime.now()
+    if let treeFile = args.treeFile {
+        elements = try parseTreeFile(treeFile)
+        timings.axWalkMs = elapsedMsPublic(treeStarted)
+    } else {
+        let tree = try liveTree()
+        elements = tree.elements
+        liveFront = tree.app
+        timings.axWalkMs = tree.walkMs
+    }
+    // The decide prompt addresses at most 51 single-token ids.
+    if elements.count > maxModelIds {
+        elements = shortlist(elements, task: args.task)
+    }
+    let frontApp = frontAppInfo(args: args, live: liveFront)
+    return try cascadeDecide(
+        args, elements: elements, frontApp: frontApp,
+        model: &model, timings: &timings, totalStarted: totalStarted
+    )
+}
+
+/// The cascade from the tree down: instant layer, rule match, router and the
+/// route turns. `cascadeRun` walks the tree first; a session hands over its
+/// own walk and target.
+public func cascadeDecide(
+    _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?,
+    model: inout (any Model)?, timings: inout Timings, totalStarted: DispatchTime
+) throws -> Decision {
+    var note: String?
+    let modelElements = elements.map { ModelElement(role: $0.role, label: $0.label) }
+
+    // A warm model (batch mode) is prepared as soon as the tree is known.
+    if let model {
+        timings.loadMs = try model.ensureReady()
+        prepareModel(model: model, elements: modelElements, timings: &timings)
+    }
+
+    let phrase = {
+        let phrase = normalizePhrase(args.task)
+        return phrase.isEmpty ? args.task.trimmingCharacters(in: .whitespacesAndNewlines) : phrase
+    }()
+
+    // Stage 0: the instant layer - grammar, keymap and app index, no model.
+    let instantStarted = DispatchTime.now()
+    let keymap = try? Keymap.load()
+    if let plan = instantPlan(args, elements: elements, keymap: keymap, frontApp: frontApp) {
+        timings.ruleMs = elapsedMsPublic(instantStarted)
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: nil, click: nil, p: nil,
+            timings: timings, note: plan.note
+        )
+        decision.actions = plan.steps
+        decision.continues = plan.continues
+        if case .click(let element, let x, let y)? = plan.steps.first {
+            decision.element = element
+            decision.click = Click(x: x, y: y)
+        }
+        var finished = finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        if let confirmation = plan.confirmation {
+            finished.needsConfirmation = confirmation
+        }
+        return finished
+    }
+
+    // Stage 1: rule match, no model.
+    let matches = ruleMatches(elements, phrase: phrase)
+    timings.ruleMs = elapsedMsPublic(instantStarted)
+    if matches.count == 1 {
+        let element = elements[matches[0]]
+        let (x, y) = element.center
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: element,
+            click: Click(x: x, y: y), p: 1.0, timings: timings, note: note
+        )
+        decision.actions = [.click(element: element, x: x, y: y)]
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+    if matches.count > 1 {
+        note = "rule match ambiguous (\(matches.count) elements labelled \(debugQuote(phrase)))"
+    }
+
+    // Stages 2–3: the local model (started only when needed).
+    if model == nil {
+        model = try spawnModel(
+            model: args.model, litertLib: args.litertLib, dispatchDir: args.dispatchDir
+        )
+    }
+    let activeModel = model!
+    timings.loadMs = try activeModel.ensureReady()
+    prepareModel(model: activeModel, elements: modelElements, timings: &timings)
+
+    // Stage 2: the router - one short call, then the route's turn.
+    let summary = routerSummary(elements)
+    let routerStarted = DispatchTime.now()
+    do {
+        _ = try activeModel.prepareRouter(appName: frontApp?.name, summary: summary)
+        let routeDecision = try activeModel.route(args.task)
+        timings.routeMs = elapsedMsPublic(routerStarted)
+        let route = routeDecision.route
+        note = note.map {
+            "\($0); router: \(route?.rawValue ?? "?") p = \(rustDoubleString(routeDecision.p))"
+        } ?? "router: \(route?.rawValue ?? "?") p = \(rustDoubleString(routeDecision.p))"
+
+        guard let route, routeDecision.p >= args.routeThreshold else {
+            // The router is unsure between routes: run both fallbacks - the
+            // keymap description scoring and the strict element decision -
+            // and take the one that clears the threshold. When both pass, a
+            // keyboard-style intent prefers the keystroke; otherwise the
+            // click wins.
+            var keyboard: Decision?
+            var click: Decision?
+            if let decision = try keymapFallback(
+                activeModel, args: args, keymap: keymap, frontApp: frontApp,
+                note: &note, timings: &timings
+            ) {
+                keyboard = decision
+            }
+            if let decision = try elementFallback(
+                activeModel, args: args, elements: elements, modelElements: modelElements,
+                note: &note, timings: &timings
+            ) {
+                click = decision
+            }
+            var fallback: Decision?
+            if let keyboard, let click {
+                fallback = isKeyboardIntent(args.task) ? keyboard : click
+            } else {
+                fallback = keyboard ?? click
+            }
+            if var fallback {
+                // The fallbacks appended their notes to `note` after building
+                // their decisions; carry the accumulated note onto the winner.
+                fallback.note = note
+                fallback.route = route?.rawValue
+                return finish(fallback, totalStarted: totalStarted, frontAppName: frontApp?.name)
+            }
+            var result = baseDecision(
+                task: args.task, stage: .model, element: nil, click: nil, p: nil,
+                timings: timings, note: note
+            )
+            result.route = route?.rawValue
+            result.actions = [.ask(question: "Did you mean \(phrase)? Reply yes or no.")]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        return try routeTurn(
+            route, activeModel, args: args, elements: elements,
+            modelElements: modelElements, phrase: phrase, summary: summary,
+            note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted
+        )
+    } catch {
+        // A failed route falls back to the ask step, not a harness failure.
+        timings.routeMs = elapsedMsPublic(routerStarted)
+        let failure = "router failed (\(error))"
+        note = note.map { "\($0); \(failure)" } ?? failure
+        var result = baseDecision(
+            task: args.task, stage: .model, element: nil, click: nil, p: nil,
+            timings: timings, note: note
+        )
+        result.actions = [.ask(question: "Did you mean \(phrase)? Reply yes or no.")]
+        return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+}
+
+/// The route's turn: the click route decides against the tree (with the two
+/// safety checks and the vision fallback); every other route produces its
+/// step from one short model call.
+func routeTurn(
+    _ route: Route, _ model: any Model, args: ActArgs, elements: [Element],
+    modelElements: [ModelElement], phrase: String, summary: String, note: String?,
+    timings: inout Timings, frontApp: FrontAppInfo?, totalStarted: DispatchTime
+) throws -> Decision {
+    var note = note
+    func ask(_ question: String) -> Decision {
+        var result = baseDecision(
+            task: args.task, stage: .model, element: nil, click: nil, p: nil,
+            timings: timings, note: note
+        )
+        result.route = route.rawValue
+        result.actions = [.ask(question: question)]
+        return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+
+    switch route {
+    case .click:
+        let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
+        timings.decideMs = decision.decideMs
+        if let index = decision.index, decision.p >= args.threshold, index < elements.count {
+            let element = elements[index]
+            let askQuestion = try safetyQuestion(
+                index: index, element: element, model: model, modelElements: modelElements,
+                args: args, note: &note, timings: &timings
+            )
+            let (x, y) = element.center
+            var result = baseDecision(
+                task: args.task, stage: .model, element: element,
+                click: Click(x: x, y: y), p: decision.p, timings: timings, note: note
+            )
+            result.route = route.rawValue
+            if let askQuestion {
+                result.actions = [.ask(question: askQuestion)]
+            } else {
+                result.actions = [.click(element: element, x: x, y: y)]
+            }
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        // Below the threshold, or no element: the request must name a visible
+        // target for vision grounding to take over.
+        if let index = decision.index {
+            note = note.map {
+                "\($0); model stage: picked \(elements[index].label) with p = \(rustDoubleString(decision.p)) (threshold \(rustDoubleString(args.threshold)))"
+            } ?? "model stage: picked \(elements[index].label) with p = \(rustDoubleString(decision.p)) (threshold \(rustDoubleString(args.threshold)))"
+        } else {
+            note = note.map {
+                "\($0); model stage: answered none with p = \(rustDoubleString(decision.p))"
+            } ?? "model stage: answered none with p = \(rustDoubleString(decision.p))"
+        }
+        if namesVisibleTarget(args.task), !args.noVision {
+            let source = try visionSource(args: args, timings: &timings)
+            let groundStarted = DispatchTime.now()
+            let point: GroundPoint
+            do {
+                point = try model.ground(image: source.path, target: phrase)
+            } catch {
+                // A ground the model refuses to answer is a miss, not a failure.
+                let failure = "vision stage: ground failed (\(error))"
+                note = note.map { "\($0); \(failure)" } ?? failure
+                if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
+                return finish(
+                    baseDecision(task: args.task, stage: .none, element: nil, click: nil, p: nil, timings: timings, note: note),
+                    totalStarted: totalStarted
+                )
+            }
+            timings.groundMs = elapsedMsPublic(groundStarted)
+            let (clickX, clickY) = gridToPoints(y: point.y, x: point.x, width: source.display.0, height: source.display.1)
+            var result = baseDecision(
+                task: args.task, stage: .vision, element: nil,
+                click: Click(x: clickX, y: clickY), p: nil, timings: timings, note: note
+            )
+            result.vision = VisionInfo(
+                image: source.path, target: phrase, y: point.y, x: point.x, raw: point.raw,
+                displayWidth: source.display.0, displayHeight: source.display.1
+            )
+            result.route = route.rawValue
+            result.actions = [.clickPoint(x: clickX, y: clickY, target: phrase)]
+            if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        return ask("Which element did you mean? Reply yes or no.")
+    case .press:
+        if case .single(.press(let combo))? = parseRequest(args.task) {
+            // "Zoom in" the grammar missed but the router recognized: the
+            // grammar's press already covers "press 7" and "cmd+t".
+            var result = baseDecision(
+                task: args.task, stage: .model, element: nil, click: nil, p: nil,
+                timings: timings, note: note
+            )
+            result.route = route.rawValue
+            result.actions = [.press(combo)]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        // Natural phrasings ("go to the previous page", "make the text
+        // larger"): score the front app's keymap descriptions with the same
+        // likelihood scoring as element picks, accepted at the threshold.
+        let keymap = (try? Keymap.load()) ?? Keymap(browsers: [], commands: [:], descriptions: [:], path: URL(fileURLWithPath: "/nonexistent"))
+        let candidates = shortcutCandidates(keymap: keymap, frontApp: frontApp)
+        if !candidates.isEmpty {
+            let shortcutElements = candidates.map { ModelElement(role: "Shortcut", label: $0.description) }
+            let shortcutDecision = try model.decide(shortcutElements, task: args.task, shortlist: nil)
+            timings.decideMs = shortcutDecision.decideMs
+            if let index = shortcutDecision.index, index < candidates.count,
+               shortcutDecision.p >= args.threshold
+            {
+                let candidate = candidates[index]
+                var result = baseDecision(
+                    task: args.task, stage: .model, element: nil, click: nil,
+                    p: shortcutDecision.p, timings: timings, note: note
+                )
+                result.route = route.rawValue
+                result.actions = [.press(candidate.combo)]
+                return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+            }
+            note = note.map {
+                "\($0); shortcuts: answered none with p = \(rustDoubleString(shortcutDecision.p))"
+            } ?? "shortcuts: answered none with p = \(rustDoubleString(shortcutDecision.p))"
+        }
+        let reply = try model.generate(routePrompt(route, task: args.task, summary: summary), maxTokens: 24)
+        if let combo = keyComboFromReply(reply) {
+            var result = baseDecision(
+                task: args.task, stage: .model, element: nil, click: nil, p: nil,
+                timings: timings, note: note
+            )
+            result.route = route.rawValue
+            result.actions = [.press(combo)]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        return ask("Which keys? Reply yes or no.")
+    case .type:
+        // Typing: the payload gate and the field target. A request that only
+        // mentions a field ("focus the search field") carries no text to
+        // type: fall back to the click route (focus the field) or ask.
+        if let payload = typingPayload(args.task) {
+            let target = fieldTarget(elements, task: args.task)
+            var result = baseDecision(
+                task: args.task, stage: .model, element: target,
+                click: target.map { Click(x: $0.center.x, y: $0.center.y) },
+                p: nil, timings: timings, note: note
+            )
+            result.route = route.rawValue
+            result.actions = [.type(text: payload, into: target)]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        // No payload: focus a field only when the request names one
+        // ("put the cursor in the address bar"); "send a message" names no
+        // field and must not land a click in whatever field comes first.
+        if isFieldMention(args.task), let target = fieldTarget(elements, task: args.task) {
+            var result = baseDecision(
+                task: args.task, stage: .model, element: target,
+                click: Click(x: target.center.x, y: target.center.y),
+                p: nil, timings: timings, note: note
+            )
+            result.route = route.rawValue
+            result.actions = [.click(element: target, x: target.center.x, y: target.center.y)]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        return ask("Which field did you mean? Reply yes or no.")
+    case .scroll:
+        var direction: Direction?
+        for word in words(args.task) where word == "up" || word == "down" {
+            direction = Direction(rawValue: word) ?? direction
+        }
+        if direction == nil {
+            let reply = try model.generate(routePrompt(route, task: args.task, summary: summary), maxTokens: 24)
+            for word in words(reply) where word == "up" || word == "down" {
+                direction = Direction(rawValue: word) ?? direction
+            }
+        }
+        var result = baseDecision(
+            task: args.task, stage: .model, element: nil, click: nil, p: nil,
+            timings: timings, note: note
+        )
+        result.route = route.rawValue
+        if let direction {
+            result.actions = [.scroll(direction: direction, amount: 1, at: nil)]
+        } else {
+            return ask("Scroll up or down? Reply yes or no.")
+        }
+        return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    case .open:
+        // The open route may only produce `open` when the request has an
+        // open-type verb; "close/quit/exit <app>" quits instead.
+        guard let (verb, rest) = openVerbPrefix(args.task) else {
+            for prefix in QUIT_VERB_PREFIXES where args.task.lowercased().hasPrefix(prefix) {
+                let name = String(args.task.dropFirst(prefix.count))
+                var result = baseDecision(
+                    task: args.task, stage: .model, element: nil, click: nil, p: nil,
+                    timings: timings, note: note
+                )
+                result.route = route.rawValue
+                result.actions = quitSteps(for: name, frontApp: frontApp)
+                return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+            }
+            return ask("Which app did you mean? Reply yes or no.")
+        }
+        var names = openNameTokens(rest)
+        if names.isEmpty { names = [rest] }
+        var apps: [AppRef] = []
+        var firstUnresolved: String?
+        for name in names {
+            switch AppIndex.shared.resolve(name) {
+            case .found(let app):
+                apps.append(app)
+            case .ambiguous(let candidates):
+                apps.append(candidates[0])
+                firstUnresolved = name
+            case .none:
+                firstUnresolved = name
+            }
+        }
+        if firstUnresolved != nil {
+            let reply = try model.generate(routePrompt(route, task: args.task, summary: summary), maxTokens: 24)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if case .found(let app) = AppIndex.shared.resolve(reply) {
+                if apps.isEmpty { apps = [app] } else { apps[0] = app }
+                firstUnresolved = nil
+            }
+        }
+        let _ = verb
+        var result = baseDecision(
+            task: args.task, stage: .model, element: nil, click: nil, p: nil,
+            timings: timings, note: note
+        )
+        result.route = route.rawValue
+        if firstUnresolved == nil, !apps.isEmpty {
+            result.actions = apps.map { .open(app: $0) }
+        } else {
+            return ask("Did you mean \(firstUnresolved ?? args.task)? Reply yes or no.")
+        }
+        return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    case .answer:
+        // Answer from the tree text first (faster, no image); a live capture
+        // only when the tree carries too little text.
+        if let answer = try? treeTextAnswer(elements, question: args.task, model: model) {
+            timings.answerMs = answer.totalMs
+            var result = baseDecision(
+                task: args.task, stage: .model, element: nil, click: nil, p: nil,
+                timings: timings, note: note
+            )
+            result.route = route.rawValue
+            result.actions = [.answer(text: answer.text)]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
+        guard !args.noVision else {
+            return ask("What is on this page? Reply yes or no.")
+        }
+        let source = try visionSource(args: args, timings: &timings)
+        let answer = try model.answer(image: source.path, question: args.task)
+        timings.answerMs = answer.totalMs
+        if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
+        var result = baseDecision(
+            task: args.task, stage: .model, element: nil, click: nil, p: nil,
+            timings: timings, note: note
+        )
+        result.route = route.rawValue
+        result.actions = [.answer(text: answer.text)]
+        return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    case .decline:
+        let reason = try model.generate(routePrompt(route, task: args.task, summary: summary), maxTokens: 24)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = baseDecision(
+            task: args.task, stage: .model, element: nil, click: nil, p: nil,
+            timings: timings, note: note
+        )
+        result.route = route.rawValue
+        result.actions = [.decline(reason: reason.isEmpty ? "Nothing on this screen matches \(phrase)." : reason)]
+        return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    case .ask:
+        return ask("Did you mean \(phrase)? Reply yes or no.")
+    }
+}
+
+/// Monotonic elapsed-ms helper shared with the model layer.
+public func elapsedMsPublic(_ started: DispatchTime) -> Double {
+    Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+}
+
+/// Rust's `Display` for f64: the shortest round-trip representation.
+public func rustDoubleString(_ value: Double) -> String {
+    String(value)
+}
+
+/// Rust's `{:?}` for a string: quoted, with escapes.
+public func debugQuote(_ text: String) -> String {
+    var out = "\""
+    for character in text {
+        switch character {
+        case "\"": out += "\\\""
+        case "\\": out += "\\\\"
+        case "\n": out += "\\n"
+        case "\r": out += "\\r"
+        case "\t": out += "\\t"
+        default: out.append(character)
+        }
+    }
+    out += "\""
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Model-stage helpers
+// ---------------------------------------------------------------------------
+
+/// Prefill the element-list prefix into the model's cached base session. A
+/// failure is not fatal: `decide` prepares again when its cache key differs.
+func prepareModel(model: any Model, elements: [ModelElement], timings: inout Timings) {
+    if timings.prepareMs != nil { return }
+    timings.prepareMs = try? model.prepare(elements)
+}
+
+public func words(_ text: String) -> [String] {
+    String(text.lowercased().map { character -> Character in
+        character.isLetter || character.isNumber ? character : " "
+    })
+    .split(separator: " ", omittingEmptySubsequences: true)
+    .map(String.init)
+}
+
+/// Keep at most `maxModelIds` elements — the ones whose label shares the most
+/// words with the task first, then tree order — and reassign the ids.
+public func shortlist(_ elements: [Element], task: String) -> [Element] {
+    let taskWords = words(task)
+    var scored = elements.enumerated().map { index, element in
+        let shared = words(element.label).filter { taskWords.contains($0) }.count
+        return (index: index, shared: shared, element: element)
+    }
+    scored.sort { a, b in
+        if a.shared != b.shared { return a.shared > b.shared }
+        return a.index < b.index
+    }
+    let ids = elementIds()
+    return scored.prefix(maxModelIds).enumerated().map { position, item in
+        var element = item.element
+        if position < ids.count { element.id = ids[position] }
+        return element
+    }
+}
+
+func baseDecision(
+    task: String, stage: Stage, element: Element?, click: Click?, p: Double?,
+    timings: Timings, note: String?
+) -> Decision {
+    Decision(
+        task: task, stage: stage, element: element, click: click, p: p,
+        needsConfirmation: false, timings: timings, vision: nil, note: note
+    )
+}
+
+func finish(
+    _ decision: Decision, totalStarted: DispatchTime, frontAppName: String? = nil
+) -> Decision {
+    var decision = decision
+    if let action = decision.actions.first {
+        decision.needsConfirmation = needsConfirmationAction(
+            task: decision.task, action: action, frontAppName: frontAppName
+        )
+    } else {
+        let label = decision.element?.label ?? ""
+        decision.needsConfirmation = needsConfirmation(task: decision.task, label: label)
+    }
+    decision.timings.totalMs = elapsedMsPublic(totalStarted)
+    return decision
+}

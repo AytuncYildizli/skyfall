@@ -1,0 +1,117 @@
+import AppKit
+import Foundation
+import SkyfallCore
+import SkyfallSession
+
+// ---------------------------------------------------------------------------
+// SkyfallApp — the agent app (mock: GUI.png)
+//
+//   SkyfallApp                 live (RealSession)
+//   SkyfallApp --demo          scripted timeline (DemoSession)
+//   SkyfallApp --snapshots     render bench/gui/*.png and exit
+//   SkyfallApp --focus-test    --demo + panel/focus assertions, then exit
+//   SkyfallApp --dark          force Dark Mode (design review)
+//   SkyfallApp --light         force Light Mode (design review)
+//   SkyfallApp --allow-capture debug-only: panels keep the default
+//                              sharingType so `screencapture` sees them
+// ---------------------------------------------------------------------------
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+
+var demoMode = false
+var focusTest = false
+var snapshotsRequested = false
+var onboardingSnapshotsRequested = false
+var snapshotsDir: String? = nil
+var realCheckWav: String? = nil
+var requestText: String? = nil
+var logEvents = false
+var allowCapture = false
+var darkAppearance = false
+var lightAppearance = false
+
+var index = 0
+while index < arguments.count {
+    switch arguments[index] {
+    case "--demo":
+        demoMode = true
+    case "--focus-test":
+        focusTest = true
+    case "--log-events":
+        logEvents = true
+    case "--allow-capture":
+        allowCapture = true
+    case "--dark":
+        darkAppearance = true
+    case "--light":
+        lightAppearance = true
+    case "--snapshots":
+        snapshotsRequested = true
+        index += 1
+        if index < arguments.count, !arguments[index].hasPrefix("--") {
+            snapshotsDir = arguments[index]
+        }
+    case "--onboarding-snapshots":
+        onboardingSnapshotsRequested = true
+        index += 1
+        if index < arguments.count, !arguments[index].hasPrefix("--") {
+            snapshotsDir = arguments[index]
+        }
+    case "--real-check":
+        index += 1
+        if index < arguments.count { realCheckWav = arguments[index] }
+    case "--request":
+        index += 1
+        if index < arguments.count { requestText = arguments[index] }
+    default:
+        break
+    }
+    index += 1
+}
+
+// --real-check: one fixture WAV through the voice stack (VAD + ASR), under
+// scripts/memguard.sh like every model process.
+if let realCheckWav {
+    do {
+        let session = RealSession()
+        let transcript = try await session.voiceCheck(wav: URL(fileURLWithPath: realCheckWav))
+        print(transcript)
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("real-check failed: \(error)\n".utf8))
+        exit(1)
+    }
+}
+
+if snapshotsRequested || onboardingSnapshotsRequested {
+    do {
+        let dir: URL
+        if let snapshotsDir {
+            dir = URL(fileURLWithPath: snapshotsDir)
+        } else {
+            dir = SkyfallCore.repoRoot().appendingPathComponent("bench/gui")
+        }
+        _ = NSApplication.shared // AppKit for ImageRenderer's font/icon path.
+        if onboardingSnapshotsRequested {
+            try Snapshots.renderOnboarding(to: dir)
+        } else {
+            try Snapshots.renderAll(to: dir)
+        }
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("snapshots failed: \(error)\n".utf8))
+        exit(1)
+    }
+}
+
+let app = NSApplication.shared
+// Agent app: no Dock icon, no menu bar of its own (the menu bar extra lives
+// in the status item).
+app.setActivationPolicy(.accessory)
+let delegate = AppDelegate(
+    demo: demoMode, focusTest: focusTest,
+    logEvents: logEvents, requestText: requestText,
+    allowCapture: allowCapture, darkAppearance: darkAppearance, lightAppearance: lightAppearance
+)
+app.delegate = delegate
+app.run()

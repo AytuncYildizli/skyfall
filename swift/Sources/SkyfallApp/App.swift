@@ -1,0 +1,945 @@
+import AppKit
+import Combine
+import CoreGraphics
+import SwiftUI
+import SkyfallCore
+import SkyfallOnboarding
+import SkyfallSession
+
+// ---------------------------------------------------------------------------
+// The app: panels, state, menu bar extra, settings, pointer preview, focus
+// test.
+//
+// Windows and behaviour (SPEC-gui.md):
+// - Bar and card are non-activating NSPanels (.borderless, floating,
+//   canJoinAllSpaces/fullScreenAuxiliary/stationary), transparent with a
+//   SwiftUI material inside, sharingType .none so Skyfall never appears in
+//   its own screen captures.
+// - They never take focus: showing, updating and clicking keeps the user's
+//   frontmost app frontmost. Only the typed-request field may become key,
+//   and only while the user is typing (Esc closes it and returns focus).
+// - Bar centred above the Dock/visible frame bottom of the target screen;
+//   card centred above the bar; re-layout on screen changes.
+// ---------------------------------------------------------------------------
+
+// MARK: - State
+
+/// The single @Published the views read. The delegate folds the session's
+/// event stream into it; a 1 Hz tick re-renders the elapsed timer while a
+/// request is on screen.
+@MainActor
+final class SnapshotStore: ObservableObject {
+    @Published var snapshot = SessionSnapshot()
+}
+
+// MARK: - Panels
+
+/// The overlay panel: non-activating, borderless, floating, never captured
+/// (sharingType .none). Bar, card and pointer panels share this class; the
+/// request-field panel subclasses it to become key.
+final class OverlayPanel: NSPanel {
+    init(content: NSView, frame: CGRect = .zero, allowCapture: Bool = false) {
+        super.init(
+            contentRect: frame,
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        // .none so Skyfall never appears in its own screen captures. The
+        // debug-only `--allow-capture` flag lifts that for the live-capture
+        // design review; normal launches and release builds never set it.
+        sharingType = allowCapture ? .readOnly : .none
+        assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false // SwiftUI draws the shadow.
+        hidesOnDeactivate = false
+        isMovableByWindowBackground = false
+        contentView = content
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// The typed-request field: the one panel allowed to become key (while the
+/// user is typing).
+final class RequestFieldPanel: NSPanel {
+    init(content: NSView, allowCapture: Bool = false) {
+        super.init(
+            contentRect: .zero,
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        isFloatingPanel = true
+        level = .floating + 1
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        sharingType = allowCapture ? .readOnly : .none
+        assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        contentView = content
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+/// Positions the panels and keeps them positioned: the bar centred above the
+/// Dock/visible frame bottom of the target screen, the card centred above the
+/// bar, the pointer preview filling the target screen.
+@MainActor
+final class PanelController {
+    let barPanel: OverlayPanel
+    let cardPanel: OverlayPanel
+    let pointerPanel: OverlayPanel
+    let fieldPanel: RequestFieldPanel
+
+    private let barHost: NSHostingView<SkyfallBarView>
+    private let cardHost: NSHostingView<SkyfallCardView>
+    private let pointerHost: NSHostingView<PointerPreviewView>
+
+    /// Target pid (for the screen choice), updated with each snapshot.
+    private var targetPid: Int32 = 0
+
+    init(allowCapture: Bool = false) {
+        let barView = SkyfallBarView(
+            snapshot: SessionSnapshot(),
+            onStop: { PanelController.stopRequested?() },
+            onReveal: { PanelController.revealRequested?() }
+        )
+        let cardView = SkyfallCardView(
+            snapshot: SessionSnapshot(),
+            confirm: { PanelController.confirmRequested?() },
+            cancel: { PanelController.cancelRequested?() }
+        )
+        barHost = NSHostingView(rootView: barView)
+        cardHost = NSHostingView(rootView: cardView)
+        pointerHost = NSHostingView(rootView: PointerPreviewView(
+            action: ProposedAction(kind: .click, label: nil, point: .zero, p: nil, needsConfirmation: false, stage: .rule)
+        ))
+        barPanel = OverlayPanel(content: barHost, allowCapture: allowCapture)
+        cardPanel = OverlayPanel(content: cardHost, allowCapture: allowCapture)
+        pointerPanel = OverlayPanel(content: pointerHost, allowCapture: allowCapture)
+        pointerPanel.ignoresMouseEvents = true
+        fieldPanel = RequestFieldPanel(content: NSView(frame: .zero), allowCapture: allowCapture)
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { self.relayout() }
+        }
+    }
+
+    // The hooks the bar/card buttons and menu call into (the delegate wires
+    // them to the session; static so the views' closures stay simple).
+    static var stopRequested: (() -> Void)?
+    static var revealRequested: (() -> Void)?
+    static var confirmRequested: (() -> Void)?
+    static var cancelRequested: (() -> Void)?
+
+    func update(
+        bar: SkyfallBarView, card: SkyfallCardView, pointer: PointerPreviewView?,
+        targetPid: Int32, hasPointer: Bool
+    ) {
+        barHost.rootView = bar
+        cardHost.rootView = card
+        if let pointer { pointerHost.rootView = pointer }
+        self.targetPid = targetPid
+        relayout(hasPointer: hasPointer)
+    }
+
+    /// The screen the overlay belongs to: the one with the target window, or
+    /// the main screen.
+    var targetScreen: NSScreen {
+        if targetPid != 0, let screen = screenForWindow(of: targetPid) { return screen }
+        return NSScreen.main ?? NSScreen.screens[0]
+    }
+
+    func relayout(hasPointer: Bool? = nil) {
+        let screen = targetScreen
+        let frame = screen.frame
+        let visible = screen.visibleFrame
+
+        // Bar: centred, just above the Dock.
+        let barSize = barHost.fittingSize
+        let barX = frame.midX - barSize.width / 2
+        let barY = visible.minY + 14
+        barPanel.setFrame(NSRect(x: barX, y: barY, width: barSize.width, height: barSize.height), display: true)
+
+        // Card: centred above the bar (the arrow points down at it).
+        let cardSize = cardHost.fittingSize
+        let cardX = frame.midX - cardSize.width / 2
+        let cardY = barY + barSize.height + 16
+        cardPanel.setFrame(NSRect(x: cardX, y: cardY, width: cardSize.width, height: cardSize.height), display: true)
+
+        // Pointer preview: the whole target screen, click-through.
+        if hasPointer ?? (pointerPanel.isVisible) {
+            pointerPanel.setFrame(frame, display: true)
+        }
+    }
+
+    func showBar() { barPanel.orderFrontRegardless() }
+    func hideBar() { barPanel.orderOut(nil) }
+    func showCard() { cardPanel.orderFrontRegardless() }
+    func hideCard() { cardPanel.orderOut(nil) }
+    func showPointer() { pointerPanel.orderFrontRegardless() }
+    func hidePointer() { pointerPanel.orderOut(nil) }
+
+    /// The screen whose on-screen window belongs to `pid` (CGWindowList needs
+    /// no permissions for window bounds/owner).
+    private func screenForWindow(of pid: Int32) -> NSScreen? {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        for window in info {
+            guard let owner = window[kCGWindowOwnerPID as String] as? Int32, owner == pid else { continue }
+            guard let bounds = window[kCGWindowBounds as String] as? [String: Any],
+                  let x = bounds["X"] as? CGFloat, let y = bounds["Y"] as? CGFloat,
+                  let w = bounds["Width"] as? CGFloat, let h = bounds["Height"] as? CGFloat else { continue }
+            let windowFrame = CGRect(x: x, y: y, width: w, height: h) // top-left origin
+            for screen in NSScreen.screens {
+                // Convert the window's top-left rect into the screen's
+                // bottom-left frame.
+                let appKitY = screen.frame.maxY - windowFrame.maxY
+                if screen.frame.contains(CGRect(x: windowFrame.minX, y: appKitY, width: windowFrame.width, height: windowFrame.height)) {
+                    return screen
+                }
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Request field
+
+/// The typed-request field: the one panel that may become key. Opened with
+/// the menu item (or a global shortcut); Esc closes it and returns focus to
+/// the app that was frontmost; Enter submits.
+@MainActor
+final class RequestFieldController {
+    private let panel: RequestFieldPanel
+    private let field: NSTextField
+    private var previousFrontmost: NSRunningApplication?
+    private var localMonitor: Any?
+
+    /// Submit the typed text.
+    var submit: ((String) -> Void)?
+
+    init() {
+        field = NSTextField(frame: NSRect(x: 14, y: 12, width: 372, height: 24))
+        field.placeholderString = "Type a request…"
+        field.font = .systemFont(ofSize: 13)
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+
+        let host = NSHostingView(rootView: FieldBackdrop())
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 48)
+        field.frame.origin = NSPoint(x: 14, y: 12)
+        host.addSubview(field)
+        panel = RequestFieldPanel(content: host)
+
+        // Target/action last: assigning `self` as the target escapes it,
+        // which needs every stored property initialized first.
+        field.target = self
+        field.action = #selector(submitPressed)
+    }
+
+    func open(above panelController: PanelController) {
+        previousFrontmost = NSWorkspace.shared.frontmostApplication
+        let size = NSSize(width: 400, height: 48)
+        let barFrame = panelController.barPanel.frame
+        panel.setFrame(NSRect(
+            x: barFrame.midX - size.width / 2,
+            y: barFrame.maxY + 10,
+            width: size.width, height: size.height
+        ), display: true)
+        // A non-activating panel can become key without activating the app:
+        // the field takes key status, Finder stays frontmost.
+        panel.orderFrontRegardless()
+        panel.makeKey()
+
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.panel.isVisible else { return event }
+            switch event.keyCode {
+            case 53: // Esc: close, return focus.
+                self.close()
+                return nil
+            case 36, 76: // Enter: submit.
+                self.submitPressed()
+                return nil
+            default:
+                return event
+            }
+        }
+    }
+
+    func close() {
+        panel.orderOut(nil)
+        if let monitor = localMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMonitor = nil
+        }
+        previousFrontmost?.activate()
+        previousFrontmost = nil
+    }
+
+    @objc private func submitPressed() {
+        let text = field.stringValue
+        field.stringValue = ""
+        close()
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            submit?(text)
+        }
+    }
+}
+
+private struct FieldBackdrop: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(.regularMaterial)
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.separator, lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+    }
+}
+
+// MARK: - Settings
+
+/// Settings window: threshold, microphone, global shortcuts, setup.
+@MainActor
+final class SettingsController {
+    private var window: NSWindow?
+
+    var threshold: Double = 0.5
+    var micEnabled: Bool = true
+    var onThresholdChange: ((Double) -> Void)?
+    var onMicToggle: ((Bool) -> Void)?
+    /// Round 9: onboarding re-run and model removal (nil when the app
+    /// launched without onboarding, e.g. demo/focus-test).
+    var onRerunOnboarding: (() -> Void)?
+    var onRemoveModels: (() -> String)?
+    var removalMessage: String?
+
+    func show() {
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let view = SettingsView(
+            threshold: Binding(get: { self.threshold }, set: {
+                self.threshold = $0
+                self.onThresholdChange?($0)
+            }),
+            micEnabled: Binding(get: { self.micEnabled }, set: {
+                self.micEnabled = $0
+                self.onMicToggle?($0)
+            }),
+            removalMessage: Binding(get: { self.removalMessage }, set: {
+                self.removalMessage = $0
+            }),
+            onRerunOnboarding: { [weak self] in self?.onRerunOnboarding?() },
+            onRemoveModels: { [weak self] in
+                guard let self else { return nil }
+                let message = self.onRemoveModels?()
+                self.removalMessage = message
+                return message
+            }
+        )
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 330),
+            styleMask: [.titled, .closable],
+            backing: .buffered, defer: true
+        )
+        window.title = "Skyfall Settings"
+        window.contentView = host
+        window.isReleasedWhenClosed = false
+        window.center()
+        self.window = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+}
+
+private struct SettingsView: View {
+    @Binding var threshold: Double
+    @Binding var micEnabled: Bool
+    @Binding var removalMessage: String?
+    let onRerunOnboarding: () -> Void
+    let onRemoveModels: () -> String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Model confidence threshold")
+                    .font(.callout.weight(.medium))
+                HStack {
+                    Slider(value: $threshold, in: 0.3...0.95, step: 0.05) {
+                        Text("Threshold")
+                    }
+                    .frame(width: 240)
+                    Text(String(format: "%.2f", threshold))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 40, alignment: .trailing)
+                }
+                Text("Proposals below this confidence fall through to vision grounding.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            Toggle(isOn: $micEnabled) {
+                Text("Microphone")
+                    .font(.callout.weight(.medium))
+            }
+            Text(micEnabled ? "Silero VAD at a 300 ms silence threshold (Parakeet TDT v3)." : "The waveform shows the muted state.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+
+            HStack {
+                Text("Shortcuts")
+                    .font(.callout.weight(.medium))
+                Spacer()
+            }
+            shortcutRow("Type a request…", "Menu: Type a request…")
+            shortcutRow("Cancel request", "Esc Esc (twice within 600 ms)")
+
+            Divider()
+
+            HStack {
+                Text("Setup")
+                    .font(.callout.weight(.medium))
+                Spacer()
+            }
+            HStack(spacing: 10) {
+                Button("Run onboarding again…") { onRerunOnboarding() }
+                Button("Remove downloaded models…") { _ = onRemoveModels() }
+            }
+            if let removalMessage {
+                Text(removalMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(20)
+        .frame(width: 420, alignment: .leading)
+    }
+
+    private func shortcutRow(_ action: String, _ keys: String) -> some View {
+        HStack {
+            Text(action).font(.callout)
+            Spacer()
+            Text(keys).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Focus test
+
+/// `--focus-test`: launch with --demo, make Finder frontmost, show and update
+/// the bar and card, click stop through the app's test hook; assert the
+/// frontmost app never became Skyfall and both panels report
+/// sharingType == .none.
+/// Holds the frontmost-polling task so it can be cancelled at the end.
+private final class PollingObservation {
+    let task: Task<Void, Never>
+    init(_ task: Task<Void, Never>) { self.task = task }
+}
+
+@MainActor
+final class FocusTest {
+    private let delegate: AppDelegate
+    private var observations: [PollingObservation] = []
+    private var failures: [String] = []
+
+    init(delegate: AppDelegate) {
+        self.delegate = delegate
+    }
+
+    func run() async {
+        // Frontmost must be Finder before we start.
+        let finder = NSWorkspace.shared.runningApplications.first {
+            $0.bundleIdentifier == "com.apple.finder"
+        }
+        finder?.activate()
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        checkFrontmost(phase: "before show", expect: finder?.localizedName ?? "Finder")
+
+        // Poll the frontmost app for the whole run (NSWorkspace.frontmost-
+        // Application is computed, not KVO-compliant).
+        let polling = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.noteFrontmost()
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        observations.append(PollingObservation(polling))
+
+        // Show and update the panels (the demo timeline drives updates).
+        delegate.testShowPanels()
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        checkFrontmost(phase: "after show + 2.5 s", expect: finder?.localizedName ?? "Finder")
+
+        // Click stop through the test hook.
+        delegate.testClickStop()
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        checkFrontmost(phase: "after stop click", expect: finder?.localizedName ?? "Finder")
+        polling.cancel()
+
+        // sharingType assertions.
+        let panels = delegate.panelSharingTypes()
+        for (name, sharing) in panels {
+            print("  \(name): sharingType = \(sharing)")
+            if sharing != .none { failures.append("\(name) sharingType is \(sharing), not .none") }
+        }
+
+        // Positioning: the bar centred above the Dock on the target screen,
+        // the card centred above the bar.
+        let (screen, bar, card, barVisible, cardVisible) = delegate.panelGeometry()
+        let visible = screen.visibleFrame
+        print("  screen: \(screen.frame) visible: \(visible)")
+        print("  bar: \(bar) visible=\(barVisible)  card: \(card) visible=\(cardVisible)")
+        if !barVisible { failures.append("bar panel is not visible") }
+        if !cardVisible { failures.append("card panel is not visible") }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1.5 }
+        if !near(bar.midX, screen.frame.midX) {
+            failures.append("bar midX \(bar.midX) is not the screen midX \(screen.frame.midX)")
+        }
+        if !near(bar.minY, visible.minY + 14) {
+            failures.append("bar minY \(bar.minY) is not above the Dock (\(visible.minY + 14))")
+        }
+        if !near(card.midX, bar.midX) {
+            failures.append("card midX \(card.midX) is not centred over the bar (\(bar.midX))")
+        }
+        if !near(card.minY, bar.maxY + 16) {
+            failures.append("card minY \(card.minY) is not above the bar (\(bar.maxY + 16))")
+        }
+
+        report()
+    }
+
+    private var frontmostChanges: [String] = []
+
+    private func noteFrontmost() {
+        let name = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+        if name == frontmostChanges.last { return }
+        frontmostChanges.append(name)
+        if name == "SkyfallApp" {
+            failures.append("frontmost became Skyfall (\(frontmostChanges.suffix(3)))")
+        }
+    }
+
+    private func checkFrontmost(phase: String, expect: String) {
+        let name = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+        print("  \(phase): frontmost = \(name)")
+        if name != expect {
+            failures.append("\(phase): frontmost is \(name), expected \(expect)")
+        }
+    }
+
+    private func report() {
+        print("focus test:")
+        print("  frontmost observations: \(frontmostChanges)")
+        if failures.isEmpty {
+            print("  PASS")
+            exit(0)
+        } else {
+            for failure in failures { print("  FAIL: \(failure)") }
+            exit(1)
+        }
+    }
+}
+
+// MARK: - Delegate
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let demo: Bool
+    private let focusTest: Bool
+    private let logEvents: Bool
+    /// Debug-only (live capture for the design review): leaves the panels'
+    /// sharingType at its default so `screencapture` sees them, and forces
+    /// Dark Mode with `--dark`.
+    private let allowCapture: Bool
+    private let darkAppearance: Bool
+    private let lightAppearance: Bool
+    /// Prints the panel frames once, for the capture region.
+    private var captureFrameLogged = false
+    /// `--request "text"`: submit once after launch and exit on responseDone
+    /// (the headless real-session run, under memguard).
+    private let requestText: String?
+    private var requestSent = false
+
+    private var store = SnapshotStore()
+    private var panels: PanelController
+    private var field = RequestFieldController()
+    private var settings = SettingsController()
+    private var focusTestRunner: FocusTest?
+    /// Round 9: first-run onboarding (live launches only).
+    private var onboarding: OnboardingController?
+
+    // Session plumbing.
+    private var session: SkyfallSession?
+    private var driver: (any SessionDriver)?
+    private var eventTask: Task<Void, Never>?
+    private var tickTimer: Timer?
+    private var subscriptions: [AnyCancellable] = []
+
+    // Global Esc-Esc-Esc... (double tap within 600 ms) cancel monitor.
+    private var globalMonitor: Any?
+    private var lastEsc: Date?
+
+    init(
+        demo: Bool, focusTest: Bool, logEvents: Bool = false, requestText: String? = nil,
+        allowCapture: Bool = false, darkAppearance: Bool = false, lightAppearance: Bool = false
+    ) {
+        self.demo = demo
+        self.focusTest = focusTest
+        self.logEvents = logEvents
+        self.requestText = requestText
+        self.allowCapture = allowCapture
+        self.darkAppearance = darkAppearance
+        self.lightAppearance = lightAppearance
+        self.panels = PanelController(allowCapture: allowCapture)
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        PanelController.stopRequested = { [weak self] in self?.stopRequest() }
+        PanelController.revealRequested = { [weak self] in self?.revealTarget() }
+        PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
+        PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }
+
+        field.submit = { [weak self] text in self?.submitRequest(text) }
+        settings.onThresholdChange = { [weak self] value in
+            if let real = self?.driver as? RealSession { real.threshold = value }
+        }
+        settings.onMicToggle = { [weak self] value in self?.setMicEnabled(value) }
+
+        installGlobalMonitor()
+        // --focus-test is --demo plus assertions (the mock timeline).
+        startSession(demo: demo || focusTest)
+        installMenuBar()
+        installOnboarding()
+
+        // --request: submit the text once the session is up, then exit on
+        // responseDone (a 4-minute watchdog keeps a hung model from hanging
+        // the run).
+        if let requestText, !demo {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self else { return }
+                self.requestSent = true
+                (self.driver as? RealSession)?.submitRequest(requestText)
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: 240_000_000_000)
+                exit(1)
+            }
+        }
+
+        if darkAppearance {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        if lightAppearance {
+            NSApp.appearance = NSAppearance(named: .aqua)
+        }
+
+        // startSession owns the event task (fold into the store, log, exit
+        // on responseDone); the sink below re-renders the panels on change.
+        store.$snapshot
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] snapshot in self?.renderPanels(snapshot: snapshot) }
+            .store(in: &subscriptions)
+
+        panels.showBar()
+
+        if focusTest {
+            let runner = FocusTest(delegate: self)
+            focusTestRunner = runner
+            Task { await runner.run() }
+        }
+    }
+
+    // MARK: Session
+
+    private func startSession(demo: Bool) {
+        eventTask?.cancel()
+        let newDriver: any SessionDriver
+        if demo {
+            let demoSession = DemoSession()
+            demoSession.looping = !focusTest // design review loops the timeline
+            newDriver = demoSession
+        } else {
+            newDriver = RealSession(micEnabled: settings.micEnabled, modelsRoot: SkyfallCore.modelRoot())
+        }
+        let newSession = SkyfallSession(driver: newDriver)
+        session = newSession
+        driver = newDriver
+        var initialSnapshot = SessionSnapshot()
+        // The scripted demo simulates a live microphone so the waveform moves;
+        // the real session starts muted until the voice engine reports in.
+        if demo { initialSnapshot.micEnabled = true }
+        store.snapshot = initialSnapshot
+        eventTask = Task { [weak self] in
+            for await event in newSession.events {
+                self?.store.snapshot.apply(event)
+                if self?.logEvents == true {
+                    // stderr: unbuffered, so the log keeps its order even
+                    // when the run exits through a pipe.
+                    FileHandle.standardError.write(
+                        Data("[\(Int(Date().timeIntervalSince1970))] [event] \(event)\n".utf8)
+                    )
+                }
+                if case .responseDone(let status) = event {
+                    // The onboarding Try-it step watches the first response
+                    // while it is open.
+                    self?.onboarding?.noteResponseDone()
+                    if self?.requestSent == true {
+                        print("[request] done: \(status)")
+                        exit(status == .failed ? 1 : 0)
+                    }
+                }
+            }
+        }
+        Task { await newSession.start() }
+    }
+
+    private func submitRequest(_ text: String) {
+        if let real = driver as? RealSession {
+            real.submitRequest(text)
+        }
+    }
+
+    private func stopRequest() {
+        session?.cancelCurrentRequest()
+    }
+
+    private func confirmAction() {
+        session?.confirmPendingRequest()
+    }
+
+    private func revealTarget() {
+        guard let pid = store.snapshot.target?.pid, pid != ownPid else { return }
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+        // The one time Skyfall changes focus - on the user's click.
+        app.activate()
+    }
+
+    private var ownPid: Int32 { ProcessInfo.processInfo.processIdentifier }
+
+    // MARK: Panels
+
+    private func renderPanels(snapshot: SessionSnapshot) {
+        let bar = SkyfallBarView(
+            snapshot: snapshot,
+            onStop: { [weak self] in self?.stopRequest() },
+            onReveal: { [weak self] in self?.revealTarget() }
+        )
+        let card = SkyfallCardView(
+            snapshot: snapshot,
+            confirm: { [weak self] in self?.confirmAction() },
+            cancel: { [weak self] in self?.session?.cancelCurrentRequest() }
+        )
+        let pointer: PointerPreviewView?
+        if snapshot.isActive(), let action = snapshot.proposedAction {
+            pointer = PointerPreviewView(action: action)
+        } else {
+            pointer = nil
+        }
+        let hasPointer = pointer != nil
+        panels.update(
+            bar: bar, card: card, pointer: pointer,
+            targetPid: snapshot.target?.pid ?? 0, hasPointer: hasPointer
+        )
+        if snapshot.isActive() || snapshot.state == .listening {
+            panels.showBar()
+        }
+        if snapshot.isActive() {
+            panels.showCard()
+            if hasPointer { panels.showPointer() } else { panels.hidePointer() }
+            startTick()
+        } else {
+            panels.hideCard()
+            panels.hidePointer()
+            stopTick()
+        }
+        // Menu state follows the snapshot.
+        updateMenuState(snapshot: snapshot)
+
+        // After the update, so the frames are the laid-out ones. stderr:
+        // unbuffered, so the capture script can read them live.
+        if allowCapture, !captureFrameLogged, snapshot.isActive(), !snapshot.steps.isEmpty {
+            captureFrameLogged = true
+            FileHandle.standardError.write(
+                Data("[capture] bar=\(panels.barPanel.frame) card=\(panels.cardPanel.frame)\n".utf8)
+            )
+        }
+    }
+
+    private func startTick() {
+        guard tickTimer == nil else { return }
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Re-render so the elapsed timer advances.
+                self?.renderPanels(snapshot: self?.store.snapshot ?? SessionSnapshot())
+            }
+        }
+    }
+
+    private func stopTick() {
+        tickTimer?.invalidate()
+        tickTimer = nil
+    }
+
+    // MARK: Focus-test hooks
+
+    func testShowPanels() {
+        panels.showBar()
+        panels.showCard()
+        renderPanels(snapshot: store.snapshot)
+    }
+
+    func testClickStop() {
+        stopRequest()
+    }
+
+    func panelSharingTypes() -> [(String, NSWindow.SharingType)] {
+        [
+            ("bar", panels.barPanel.sharingType),
+            ("card", panels.cardPanel.sharingType),
+            ("pointer", panels.pointerPanel.sharingType),
+            ("requestField", panels.fieldPanel.sharingType),
+        ]
+    }
+
+    func panelGeometry() -> (screen: NSScreen, bar: CGRect, card: CGRect, barVisible: Bool, cardVisible: Bool) {
+        (
+            panels.targetScreen, panels.barPanel.frame, panels.cardPanel.frame,
+            panels.barPanel.isVisible, panels.cardPanel.isVisible
+        )
+    }
+
+    // MARK: Global Esc double-tap
+
+    private func installGlobalMonitor() {
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return } // Esc
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = Date()
+                if let last = self.lastEsc, now.timeIntervalSince(last) < 0.6 {
+                    self.lastEsc = nil
+                    self.stopRequest()
+                } else {
+                    self.lastEsc = now
+                }
+            }
+        }
+    }
+
+    // MARK: Menu bar extra
+
+    private var statusItem: NSStatusItem?
+
+    private func installMenuBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Skyfall")
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Mute microphone", action: #selector(toggleMute), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Demo mode", action: #selector(toggleDemo), keyEquivalent: "").target = self
+        if onboarding != nil {
+            menu.addItem(withTitle: "Run onboarding again…", action: #selector(rerunOnboarding), keyEquivalent: "").target = self
+        }
+        menu.addItem(.separator())
+        let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func updateMenuState(snapshot: SessionSnapshot) {
+        guard let menu = statusItem?.menu else { return }
+        if let mute = menu.item(withTitle: "Mute microphone")
+            ?? menu.items.first(where: { $0.title.hasPrefix("Mute") || $0.title.hasPrefix("Unmute") }) {
+            mute.title = snapshot.micEnabled ? "Mute microphone" : "Unmute microphone"
+            mute.state = snapshot.micEnabled ? .off : .on
+        }
+        if let demoItem = menu.items.first(where: { $0.title == "Demo mode" || $0.title == "Demo mode ✓" }) {
+            demoItem.title = demo ? "Demo mode ✓" : "Demo mode"
+        }
+    }
+
+    @objc private func toggleBar() {
+        if panels.barPanel.isVisible { panels.hideBar() } else { panels.showBar() }
+    }
+
+    @objc private func toggleMute() {
+        setMicEnabled(!store.snapshot.micEnabled)
+    }
+
+    private func setMicEnabled(_ enabled: Bool) {
+        settings.micEnabled = enabled
+        if let real = driver as? RealSession {
+            real.setMicEnabled(enabled)
+        } else {
+            store.snapshot.micEnabled = enabled
+        }
+    }
+
+    @objc private func openRequestField() {
+        field.open(above: panels)
+    }
+
+    @objc private func toggleDemo() {
+        startSession(demo: !demo)
+    }
+
+    @objc private func openSettings() {
+        settings.threshold = (driver as? RealSession)?.threshold ?? 0.5
+        settings.show()
+    }
+
+    // MARK: Onboarding
+
+    /// First-run onboarding: shown at launch when the record says so (live
+    /// launches only; demo and focus-test skip it). SKYFALL_ONBOARDING_RESET=1
+    /// wipes the record first.
+    private func installOnboarding() {
+        guard !demo, !focusTest else { return }
+        OnboardingState.resetIfNeeded()
+        let state = OnboardingState()
+        guard let controller = try? OnboardingController(state: state) else { return }
+        onboarding = controller
+        controller.practiceSubmit = { [weak self] text in self?.submitRequest(text) }
+        controller.openSettings = { [weak self] in self?.openSettings() }
+        settings.onRerunOnboarding = { [weak self] in self?.onboarding?.show() }
+        settings.onRemoveModels = { [weak self] in
+            self?.onboarding?.removeDownloadedModels() ?? "No models directory yet."
+        }
+        if !state.isComplete { controller.show() }
+    }
+
+    @objc private func rerunOnboarding() {
+        onboarding?.show()
+    }
+}

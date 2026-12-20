@@ -1,0 +1,118 @@
+import CoreGraphics
+import Foundation
+import Testing
+import SkyfallCore
+import SkyfallSession
+
+// ---------------------------------------------------------------------------
+// SessionSnapshot — the event fold, and the mock's exact snapshot.
+// ---------------------------------------------------------------------------
+
+@Suite struct SessionSnapshotTests {
+    @Test("Events fold into the snapshot")
+    func fold() {
+        var snapshot = SessionSnapshot()
+        #expect(snapshot.state == .micMuted)
+        #expect(snapshot.request == nil)
+        #expect(!snapshot.isActive())
+
+        snapshot.apply(.state(.listening))
+        snapshot.apply(.inputLevel(0.5))
+        snapshot.apply(.transcriptPartial("open the"))
+        snapshot.apply(.transcriptPartial("open the weather"))
+        #expect(snapshot.transcript == "open the weather")
+        snapshot.apply(.transcriptFinal("open the weather"))
+        #expect(snapshot.transcript == "")
+
+        snapshot.apply(.requestStarted(id: "r1", text: "Open the weather forecast"))
+        #expect(snapshot.request?.text == "Open the weather forecast")
+        #expect(snapshot.lastTranscript == "open the weather")
+        #expect(snapshot.isActive())
+
+        snapshot.apply(.stepsUpdated(DemoSession.mockSteps))
+        snapshot.apply(.progress(0.4))
+        snapshot.apply(.statusText("Organizing files"))
+        snapshot.apply(.target(TargetInfo(appName: "Finder", pid: 1, location: "Desktop")))
+        snapshot.apply(.proposedAction(
+            ProposedAction(
+                kind: .click, label: "Weather", point: CGPoint(x: 10, y: 20),
+                p: 0.9, needsConfirmation: false, stage: .model
+            )
+        ))
+        #expect(snapshot.steps == DemoSession.mockSteps)
+        #expect(snapshot.progress == 0.4)
+        #expect(snapshot.target?.appName == "Finder")
+        #expect(snapshot.proposedAction?.stage == .model)
+
+        snapshot.apply(.confirmRequest)
+        #expect(snapshot.confirming)
+        #expect(snapshot.isActive())
+
+        snapshot.apply(.responseDone(.completed))
+        #expect(snapshot.response == .completed)
+        #expect(!snapshot.confirming)
+        // Linger: still active right after, gone after the linger window.
+        #expect(snapshot.isActive())
+        #expect(!snapshot.isActive(
+            now: Date().addingTimeInterval(5), linger: 4
+        ))
+
+        snapshot.apply(.error("screen walk failed"))
+        #expect(snapshot.statusIsError)
+        #expect(snapshot.errorMessage == "screen walk failed")
+    }
+
+    @Test("A new request resets the previous request's state")
+    func newRequestResets() {
+        var snapshot = SessionSnapshot()
+        snapshot.apply(.requestStarted(id: "r1", text: "first"))
+        snapshot.apply(.stepsUpdated([Step(title: "Understand", status: .completed)]))
+        snapshot.apply(.progress(0.5))
+        snapshot.apply(.statusText("old"))
+        snapshot.apply(.error("old error"))
+        snapshot.apply(.responseDone(.failed))
+
+        snapshot.apply(.requestStarted(id: "r2", text: "second"))
+        #expect(snapshot.request?.id == "r2")
+        #expect(snapshot.steps.isEmpty)
+        #expect(snapshot.progress == nil)
+        #expect(snapshot.statusText == nil)
+        #expect(snapshot.statusIsError == false)
+        #expect(snapshot.errorMessage == nil)
+        #expect(snapshot.response == nil)
+        #expect(snapshot.responseDoneAt == nil)
+    }
+
+    @Test("Elapsed time stops when the response arrives")
+    func elapsed() {
+        var snapshot = SessionSnapshot()
+        let started = Date().addingTimeInterval(-30)
+        snapshot.apply(.requestStarted(id: "r1", text: "x"))
+        snapshot.request?.startedAt = started
+        #expect(abs((snapshot.elapsedSeconds(now: started.addingTimeInterval(10)) ?? 0) - 10) < 0.001)
+        snapshot.apply(.responseDone(.completed))
+        #expect(abs((snapshot.elapsedSeconds() ?? 0) - (Date().timeIntervalSince(started))) < 1)
+    }
+
+    @Test("mockSnapshot reproduces the mock's moment")
+    func mockSnapshot() {
+        let snapshot = DemoSession.mockSnapshot(elapsed: 28)
+        #expect(snapshot.state == .acting)
+        #expect(snapshot.micEnabled)
+        #expect(snapshot.inputLevel == 0.42)
+        #expect(snapshot.request?.text == DemoSession.requestText)
+        #expect(snapshot.steps == [
+            Step(title: "Understand", status: .completed),
+            Step(title: "Find files", status: .current),
+            Step(title: "Create folder", status: .upcoming),
+        ])
+        #expect(snapshot.progress == 0.75)
+        #expect(snapshot.statusText == DemoSession.statusText)
+        #expect(snapshot.target?.appName == "Finder")
+        #expect(snapshot.target?.location == "Desktop")
+        #expect(snapshot.proposedAction?.label == "Q3_receipts.pdf")
+        #expect(snapshot.proposedAction?.stage == .rule)
+        #expect(snapshot.isActive())
+        #expect(abs((snapshot.elapsedSeconds() ?? 0) - 28) < 1)
+    }
+}

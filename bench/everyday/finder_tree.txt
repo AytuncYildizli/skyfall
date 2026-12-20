@@ -1,0 +1,47 @@
+# Finder window frontmost, 1440x900 points. Sidebar, toolbar, file rows, and
+# the Dock row.
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Finder|30|0|44|24
+AXMenuBarItem|File|80|0|30|24
+AXMenuBarItem|Edit|116|0|30|24
+AXMenuBarItem|View|152|0|34|24
+AXMenuBarItem|Go|192|0|28|24
+AXMenuBarItem|Window|226|0|54|24
+AXMenuBarItem|Help|286|0|34|24
+AXMenuBarItem|Wi-Fi|1286|0|22|24
+AXMenuBarItem|Battery|1314|0|26|24
+AXMenuBarItem|Control Center|1346|0|22|24
+AXMenuBarItem|Clock|1374|0|54|24
+# Window controls
+AXButton|close button|40|60|14|14
+AXButton|minimize button|62|60|14|14
+AXButton|full screen button|84|60|14|14
+# Sidebar
+AXStaticText|AirDrop|24|120|100|22
+AXStaticText|Recents|24|146|100|22
+AXStaticText|Applications|24|172|100|22
+AXStaticText|Desktop|24|198|100|22
+AXStaticText|Documents|24|224|100|22
+AXStaticText|Downloads|24|250|100|22
+# Toolbar
+AXButton|Back|160|60|24|24
+AXButton|Forward|190|60|24|24
+AXButton|View as Icons|1000|60|24|24
+AXButton|View as List|1030|60|24|24
+AXButton|View as Columns|1060|60|24|24
+AXTextField|Search|1150|56|200|28
+# File rows
+AXCell|skyfall|160|300|900|28
+AXCell|bench|160|332|900|28
+AXCell|notes.txt|160|364|900|28
+AXCell|invoice.pdf|160|396|900|28
+# Dock
+AXButton|Finder|476|856|48|48
+AXButton|Safari|532|856|48|48
+AXButton|Mail|588|856|48|48
+AXButton|Calculator|644|856|48|48
+AXButton|TextEdit|700|856|48|48
+AXButton|Notes|756|856|48|48
+AXButton|System Settings|812|856|48|48
+AXButton|Trash|868|856|48|48

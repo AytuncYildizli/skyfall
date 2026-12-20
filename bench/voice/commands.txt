@@ -1,0 +1,33 @@
+# bench/voice/commands.txt — 30 spoken commands
+# Columns: id <TAB> text <TAB> group <TAB> fixture tree (optional)
+# Groups: everyday (10), safari (17, eval_cascade.sh tasks), stop (3 barge-in stop words)
+press-7	press 7	everyday	bench/everyday/calculator_tree.txt
+scroll-down	scroll down	everyday	bench/everyday/safari_tree.txt
+open-calculator-and-add	open calculator and add 2 and 2	everyday	bench/everyday/finder_tree.txt
+open-safari-and-mail	open safari and mail	everyday	bench/everyday/finder_tree.txt
+switch-to-safari	switch to safari	everyday	bench/everyday/finder_tree.txt
+reload-in-text-editor	reload	everyday	bench/everyday/textedit_tree.txt
+next-tab	next tab	everyday	bench/everyday/safari_tree.txt
+zoom-in	zoom in	everyday	bench/everyday/safari_tree.txt
+type-hello-world	type hello world	everyday	bench/everyday/textedit_tree.txt
+open-downloads	open downloads	everyday	bench/everyday/finder_tree.txt
+search-button	Click the Search button	safari	tests/fixtures/safari_tree.txt
+open-weather	Open the weather	safari	tests/fixtures/safari_tree.txt
+search-web-pizza	Search the web for pizza	safari	tests/fixtures/safari_tree.txt
+go-back	Go back	safari	tests/fixtures/safari_tree.txt
+open-new-tab	Open a new tab	safari	tests/fixtures/safari_tree.txt
+reload	Reload	safari	tests/fixtures/safari_tree.txt
+show-map	Show me a map	safari	tests/fixtures/safari_tree.txt
+switch-to-email	Switch to my email	safari	tests/fixtures/safari_tree.txt
+open-notes	Open Notes	safari	tests/fixtures/safari_tree.txt
+check-downloads	Check my downloads	safari	tests/fixtures/safari_tree.txt
+bluetooth	Turn on Bluetooth	safari	tests/fixtures/safari_tree.txt
+cat-photo	Click the cat photo	safari	tests/fixtures/safari_tree.txt
+cookie-banner	Accept the cookie banner	safari	tests/fixtures/safari_tree.txt
+play-video	Play the video	safari	tests/fixtures/safari_tree.txt
+green-submit	Click the green Submit button	safari	tests/fixtures/safari_tree.txt
+third-result	Open the third search result	safari	tests/fixtures/safari_tree.txt
+delete-page	Delete this page	safari	tests/fixtures/safari_tree.txt
+stop	stop	stop	
+cancel	cancel	stop	
+wait	wait	stop	
