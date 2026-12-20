@@ -362,6 +362,10 @@ struct Filler: AsyncParsableCommand {
         }
         consumer.cancel()
 
+        // Round 11b item 6: settle the warm model before the process exits -
+        // a warm load tearing down inside exit raced it (Abort trap: 6).
+        await driver.finishWarming()
+
         // The summary: the gate's pass rate and the latency the join window
         // adds over the single-request clips.
         let passed = results.filter { $0.matches }.count

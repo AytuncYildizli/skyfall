@@ -2304,6 +2304,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return withLock({ warmedModel })
     }
 
+    /// Round 11b item 6: settle the warm load and drop the model. The bench
+    /// exits right after the last clip; a warm model - loaded or still
+    /// loading - tearing down inside process exit raced it and aborted
+    /// (Abort trap: 6).
+    public func finishWarming() async {
+        _ = await warmedModelOrWaiting()
+        withLock { warmedModel = nil }
+    }
+
     /// Feed one 16 kHz mono chunk as if the mic produced it (bench / WAV
     /// replay): the level and the samples go through the real mic path.
     public func injectAudio(samples: [Float]) {

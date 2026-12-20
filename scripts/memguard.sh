@@ -37,8 +37,11 @@ tree_pids() {
 tree_rss_kb() {
   local total=0 p rss_kb
   for p in $(tree_pids "$1"); do
-    rss_kb=$(ps -o rss= -p "$p" 2>/dev/null | tr -d ' ')
-    [[ -n "$rss_kb" ]] && (( total += rss_kb ))
+    # Digits only: a process being reaped can hand ps output that is not a
+    # clean number, and that used to reach the arithmetic as a syntax error
+    # (round 11b item 6).
+    rss_kb=$(ps -o rss= -p "$p" 2>/dev/null | tr -cd '0-9')
+    [[ -n "$rss_kb" ]] && total=$((total + rss_kb))
   done
   echo "$total"
 }

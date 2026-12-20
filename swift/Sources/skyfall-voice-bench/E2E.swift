@@ -429,6 +429,10 @@ struct E2E: AsyncParsableCommand {
         }
         consumer.cancel()
 
+        // Round 11b item 6: settle the warm model before the process exits -
+        // a warm load tearing down inside exit raced it (Abort trap: 6).
+        await driver.finishWarming()
+
         // The summary: median and p95 across files, per delta and per stage.
         func summarize(_ key: String, _ values: [Double?]) -> JSONValue {
             let present = values.compactMap { $0 }
