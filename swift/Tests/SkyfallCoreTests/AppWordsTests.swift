@@ -432,6 +432,26 @@ private var safariPage: [Element] {
     )
 }
 
+/// The object ends at a site indicator: the words after it name the
+/// destination, not the page's object.
+@Test func requestObjectWordsStopsAtASiteIndicator() {
+    #expect(
+        requestObjectWords("find the python packaging guide on red the docs")
+            == ["python", "packaging", "guide"]
+    )
+}
+
+/// A site name inside a longer label is not the object: "Redirect" carries
+/// "red", the destination's name, and must not read the request in-page.
+@Test func inPageRequestIgnoresASiteNameInsideALabel() {
+    #expect(
+        !inPageRequest(
+            "find the python packaging guide on red the docs",
+            elements: [element("1", role: "AXLink", label: "Redirect")]
+        )
+    )
+}
+
 /// "this page" without "on" is still the current page.
 @Test func inPageRequestReadsThisPage() {
     #expect(inPageRequest("find the word python on this page", elements: []))

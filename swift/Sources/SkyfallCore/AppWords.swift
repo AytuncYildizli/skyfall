@@ -146,13 +146,26 @@ let APP_WORD_TOKENS: Set<String> = Set(
 /// Safari" leaves "open", "weather", "forecast".
 func requestObjectWords(_ task: String) -> [String] {
     let verbs = Set(SEARCH_VERBS.flatMap { $0 })
-    return appTokens(task).filter { word in
+    func isContent(_ word: String) -> Bool {
         word.count >= 3
             && !FOLLOW_UP_STOPWORDS.contains(word)
             && !APP_WORD_TOKENS.contains(word)
             && !SITE_INDICATORS.contains(word)
             && !verbs.contains(word)
     }
+    let words = appTokens(task)
+    // Content words after a site indicator that follows the object name the
+    // destination ("find the guide on Red the Docs"), not the page's object;
+    // an indicator at the head of the request ("search the web for X")
+    // introduces the object instead. Without the cut, "red" reached the
+    // element check and matched "Redirect" on the repo page.
+    var object: ArraySlice<String> = words[...]
+    if let cut = words.firstIndex(where: { SITE_INDICATORS.contains($0) }),
+        words[words.startIndex..<cut].contains(where: isContent)
+    {
+        object = words[words.startIndex..<cut]
+    }
+    return Array(object.filter(isContent))
 }
 
 /// True when the request asks for something on the current page rather than
