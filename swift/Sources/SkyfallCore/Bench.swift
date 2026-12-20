@@ -231,7 +231,7 @@ public func benchAction(_ action: PlannedAction) -> BenchAction {
     case .open(let app): return .open(app: app.name)
     case .answer(let text): return .answer(text: text)
     case .decline: return .decline
-    case .ask: return .ask(question: "")
+    case .ask(let question): return .ask(question: question)
     }
 }
 

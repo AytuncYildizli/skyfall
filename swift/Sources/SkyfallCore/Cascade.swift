@@ -1488,10 +1488,28 @@ func baseDecision(
     )
 }
 
+/// The question an empty ask falls back to (round 11b): an ask must carry a
+/// question the user can answer, so the ask names the request itself instead
+/// of proposing nothing.
+func askQuestion(task: String) -> String {
+    let phrase = normalizePhrase(task)
+    return phrase.isEmpty
+        ? "What did you mean? Reply yes or no."
+        : "Did you mean \(phrase)? Reply yes or no."
+}
+
 func finish(
     _ decision: Decision, totalStarted: DispatchTime, frontAppName: String? = nil
 ) -> Decision {
     var decision = decision
+    // Round 11b: an ask with an empty question proposes nothing the user can
+    // answer - a request that lost its words used to reach the ask route
+    // with an empty phrase. The ask names the request itself instead.
+    if case .ask(let question)? = decision.actions.first,
+        question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+        decision.actions[0] = .ask(question: askQuestion(task: decision.task))
+    }
     if let action = decision.actions.first {
         decision.needsConfirmation = needsConfirmationAction(
             task: decision.task, action: action, frontAppName: frontAppName
