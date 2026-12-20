@@ -306,6 +306,191 @@ private func front(_ name: String) -> FrontAppInfo {
     #expect(impliedApp("Find my meeting with Dana tomorrow and open it.") == "Calendar")
 }
 
+// MARK: Round 11b - the app implication stops at the current page
+
+/// The Safari page portion of the fixture tree: the search field and the
+/// three links, with the address bar.
+private var safariPage: [Element] {
+    [
+        element("1", role: "AXTextField", label: "Search Google or enter address"),
+        element("2", role: "AXTextField", label: "Search the web"),
+        element("3", role: "AXLink", label: "News"),
+        element("4", role: "AXLink", label: "Weather"),
+        element("5", role: "AXLink", label: "Maps"),
+    ]
+}
+
+/// The reviewer's first case: the named app is already in front and the
+/// screen carries the target - Safari with a Weather link. The request is
+/// about the page, so the rule steps aside and the cascade decides.
+@Test func impliedAppPlanStopsWhenTheNamedAppIsAlreadyFront() {
+    #expect(
+        impliedAppPlan(
+            "Open the weather forecast in Safari",
+            elements: safariPage, frontApp: front("Safari")
+        ) == nil
+    )
+}
+
+/// The reviewer's second case: an in-page find. "find the word weather on
+/// this page" must stay cmd+f, not focus the address bar.
+@Test func impliedAppPlanStopsAtAFindInThePage() {
+    #expect(
+        impliedAppPlan(
+            "find the word weather on this page",
+            elements: safariPage, frontApp: front("Safari")
+        ) == nil
+    )
+}
+
+/// The reviewer's third case: a non-browser front app. In Finder the same
+/// request implies Finder itself ("folder"), and cmd+l there is Make Alias.
+@Test func impliedAppPlanStopsAtAFrontNonBrowser() {
+    #expect(
+        impliedAppPlan(
+            "find the quarterly report and copy it into a folder on the desktop",
+            elements: [element("1", role: "AXStaticText", label: "Q3 report")],
+            frontApp: front("Finder")
+        ) == nil
+    )
+}
+
+/// A tree element carrying the request's object means in-page even when the
+/// request reads as a web search: Safari in front, "Search the web for
+/// weather" with a Weather link on the page.
+@Test func impliedAppPlanStopsWhenTheTreeCarriesTheObject() {
+    #expect(
+        impliedAppPlan(
+            "Search the web for weather",
+            elements: safariPage, frontApp: front("Safari")
+        ) == nil
+    )
+}
+
+/// The positive control for the case above: the same search with no matching
+/// element is a real web search - the browser's search field gets focused.
+@Test func impliedAppPlanFocusesTheFieldForARealWebSearch() {
+    let plan = try? #require(
+        impliedAppPlan(
+            "Search the web for pizza", elements: safariPage, frontApp: front("Safari")
+        )
+    )
+    guard case .click(let clicked, _, _)? = plan?.steps.first else {
+        Issue.record("expected a click, got \(plan?.steps.first as Any)")
+        return
+    }
+    #expect(clicked.label == "Search Google or enter address")
+}
+
+/// "look up ... on the web" in front of Safari with nothing on the page
+/// carrying the object is a web search too.
+@Test func impliedAppPlanFocusesTheFieldForALookup() {
+    let plan = try? #require(
+        impliedAppPlan(
+            "look up the recipe for sourdough on the web",
+            elements: [element("1", role: "AXTextField", label: "Search the web")],
+            frontApp: front("Safari")
+        )
+    )
+    guard case .click(let clicked, _, _)? = plan?.steps.first else {
+        Issue.record("expected a click, got \(plan?.steps.first as Any)")
+        return
+    }
+    #expect(clicked.label == "Search the web")
+}
+
+/// "find the word X on this page" is in-page by its phrase even without the
+/// "this page" run: the find-the-word run alone marks it.
+@Test func inPageRequestReadsFindTheWord() {
+    #expect(inPageRequest("find the word weather", elements: safariPage))
+    #expect(!inPageRequest("find the python packaging guide on the web", elements: safariPage))
+}
+
+/// A front app that is the implied app but not a browser never sees a browser
+/// shortcut: Notes, Mail and Finder requests about their own app.
+@Test func impliedAppPlanStopsAtFrontMailNotesAndFinder() {
+    #expect(
+        impliedAppPlan(
+            "Open the note where I keep the wifi passwords",
+            elements: [element("1", role: "AXStaticText", label: "wifi passwords")],
+            frontApp: front("Notes")
+        ) == nil
+    )
+    #expect(
+        impliedAppPlan(
+            "Find the latest email about the staging server",
+            elements: [element("1", role: "AXStaticText", label: "staging server")],
+            frontApp: front("Mail")
+        ) == nil
+    )
+    #expect(
+        impliedAppPlan(
+            "find the file called draft",
+            elements: [element("1", role: "AXStaticText", label: "draft")],
+            frontApp: front("Finder")
+        ) == nil
+    )
+}
+
+/// "this page" without "on" is still the current page.
+@Test func inPageRequestReadsThisPage() {
+    #expect(inPageRequest("find the word python on this page", elements: []))
+    #expect(inPageRequest("highlight this page's title", elements: []))
+    // "find the word X" marks in-page even with "on the web" trailing; the
+    // negative keeps the word run out of the request.
+    #expect(inPageRequest("find the word python on the web", elements: []))
+    #expect(!inPageRequest("find the python packaging guide on the web", elements: []))
+}
+
+/// The implied app opens when it is not the front app, whatever the tree
+/// carries: the in-page signals only guard the frontmost branch.
+@Test func impliedAppPlanOpensAcrossApps() {
+    // Finder in front, a web search implied: Safari opens.
+    guard case .open(let opened)? = impliedAppPlan(
+        "Search the web for pizza", elements: [], frontApp: front("Finder")
+    )?.steps.first else {
+        Issue.record("expected an open for Finder in front")
+        return
+    }
+    #expect(opened.name == "Safari")
+    // Notes in front, Messages implied: Messages opens.
+    guard case .open(let openedMessages)? = impliedAppPlan(
+        "Search my messages for the tracking number",
+        elements: [element("1", role: "AXStaticText", label: "tracking number")],
+        frontApp: front("Notes")
+    )?.steps.first else {
+        Issue.record("expected an open for Notes in front")
+        return
+    }
+    #expect(openedMessages.name == "Messages")
+    // Safari in front, Notes implied: Notes opens.
+    guard case .open(let openedNotes)? = impliedAppPlan(
+        "Open the weather forecast in Notes",
+        elements: safariPage, frontApp: front("Safari")
+    )?.steps.first else {
+        Issue.record("expected an open for Safari in front")
+        return
+    }
+    #expect(openedNotes.name == "Notes")
+}
+
+/// A web search in front of Safari whose object nothing on the page carries:
+/// the field gets focused, not a page element.
+@Test func impliedAppPlanFocusesTheFieldWhenNothingMatches() {
+    let plan = try? #require(
+        impliedAppPlan(
+            "search the web for sourdough bread",
+            elements: safariPage, frontApp: front("Safari")
+        )
+    )
+    guard case .click(let clicked, _, _)? = plan?.steps.first else {
+        Issue.record("expected a click, got \(plan?.steps.first as Any)")
+        return
+    }
+    // The search field comes first in the tree and carries no object word.
+    #expect(clicked.label == "Search Google or enter address")
+}
+
 @Test func followUpPlanMatchesASCarToAStar() throws {
     let elements = [
         element("1", role: "AXButton", label: "Star"),

@@ -134,6 +134,50 @@ public func browserSearchIntent(_ task: String) -> Bool {
     browserPattern(appTokens(task)) != nil
 }
 
+/// Every app word flattened to tokens: the in-page check must not read an
+/// app word as the request's object.
+let APP_WORD_TOKENS: Set<String> = Set(
+    APP_WORDS.flatMap { entry in entry.words.flatMap(appTokens) }
+)
+
+/// The words of a task that could name its object: content words minus the
+/// function words, the app words, the site indicators and the search verbs.
+/// "Search the web for pizza" leaves "pizza"; "open the weather forecast in
+/// Safari" leaves "open", "weather", "forecast".
+func requestObjectWords(_ task: String) -> [String] {
+    let verbs = Set(SEARCH_VERBS.flatMap { $0 })
+    return appTokens(task).filter { word in
+        word.count >= 3
+            && !FOLLOW_UP_STOPWORDS.contains(word)
+            && !APP_WORD_TOKENS.contains(word)
+            && !SITE_INDICATORS.contains(word)
+            && !verbs.contains(word)
+    }
+}
+
+/// True when the request asks for something on the current page rather than
+/// the web (round 11b): "on this page" or "this page", "find the word", or a
+/// tree element that carries the request's object - the Weather link when the
+/// request asks to open the weather forecast. These mean the request is about
+/// the screen in front, so the in-page path wins over the app implication.
+func inPageRequest(_ task: String, elements: [Element]) -> Bool {
+    let tokens = appTokens(task)
+    for phrase in [["on", "this", "page"], ["this", "page"], ["find", "the", "word"]]
+        where firstTokenRun(tokens, phrase) != nil
+    {
+        return true
+    }
+    let words = requestObjectWords(task)
+    guard !words.isEmpty else { return false }
+    return elements.contains { element in
+        guard element.enabled,
+            element.role != "AXMenuBarItem", element.role != "AXMenuBar"
+        else { return false }
+        let label = normalizeLabel(element.label)
+        return words.contains { label.contains($0) }
+    }
+}
+
 /// True when the request points back at something already decided.
 public func isFollowUpReference(_ task: String) -> Bool {
     appTokens(task).contains { FOLLOW_UP_PRONOUNS.contains($0) }
@@ -293,7 +337,9 @@ func isKeymapVerbCommand(_ command: Command) -> Bool {
 
 /// The app implication for a keymap-verb request: the implied app opens when
 /// it is not frontmost, and a browser that is already frontmost gets its
-/// address or search field focused instead of the front app's keyword.
+/// address or search field focused instead of the front app's keyword - but
+/// only when the request asks for a web search rather than something on the
+/// current page.
 func impliedAppPlan(
     _ task: String, elements: [Element], frontApp: FrontAppInfo?
 ) -> InstantPlan? {
@@ -304,8 +350,12 @@ func impliedAppPlan(
         // a browser and the request asks for a web search: "open the weather
         // forecast in Safari" with Safari in front is about the current
         // screen, and a browser shortcut means something else in a
-        // non-browser front app (Finder's cmd+l is Make Alias).
-        guard implied == BROWSER_APP, browserSearchIntent(task) else { return nil }
+        // non-browser front app (Finder's cmd+l is Make Alias). "On this
+        // page", "find the word", or an element carrying the request's
+        // object mean the request is about the page, and that path wins.
+        guard implied == BROWSER_APP, browserSearchIntent(task),
+            !inPageRequest(task, elements: elements)
+        else { return nil }
         // The field a site search types into: the search field when the tree
         // carries one, the address bar otherwise.
         if let field = elements.first(where: { element in
