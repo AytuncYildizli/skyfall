@@ -567,9 +567,16 @@ final class FakeModel: Model, @unchecked Sendable {
         timeline.noteEndpoint(at: timeline.mark(uptimeMs()) - 500)
         driver.timeline = timeline
         let collector = startCollecting(session)
+        let started = uptimeMs()
         driver.routeFinal("Show me")
-        try await Task.sleep(nanoseconds: 450_000_000)
+        // Wait for the release instead of sleeping a fixed time (slow CI
+        // runners), then check it came well before the full 700 ms window.
+        try await collector.waitUntil(timeout: 3) { events in
+            events.contains { if case .requestStarted = $0 { true } else { false } }
+        }
+        let elapsed = uptimeMs() - started
         #expect(requestTexts(collector.all) == ["Show me"])
+        #expect(elapsed < 650, "released after \(Int(elapsed)) ms; the remaining window was ~200 ms")
     }
 
     @Test("A fragment held after the audio feed ended goes through at once")
