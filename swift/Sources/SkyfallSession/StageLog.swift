@@ -156,6 +156,9 @@ final class UtteranceTimeline: @unchecked Sendable {
     private(set) var partials: [PartialMark] = []
     private(set) var stableMs: Double?
     private(set) var endpointMs: Double?
+    /// The most recent segment close. `endpointMs` keeps the first endpoint
+    /// for the deltas; the fragment hold measures its window from this one.
+    private(set) var latestEndpointMs: Double?
     private(set) var finalMs: Double?
     private(set) var finalDecodeMs: Double?
     private(set) var finalText: String?
@@ -197,6 +200,13 @@ final class UtteranceTimeline: @unchecked Sendable {
 
     func noteEndpoint(at ms: Double) {
         if endpointMs == nil { endpointMs = ms }
+        latestEndpointMs = ms
+    }
+
+    /// Ms since the most recent segment close, in timeline ms (round 11b
+    /// item 7: the fragment hold's window starts at the speaker's pause).
+    func msSinceEndpoint(_ now: Double) -> Double {
+        latestEndpointMs.map { now - anchor - $0 } ?? 0
     }
 
     func notePartial(at ms: Double, decodeMs: Double, text: String, textEnabled: Bool) {

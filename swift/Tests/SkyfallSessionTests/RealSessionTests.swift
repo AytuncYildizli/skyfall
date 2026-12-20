@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import Testing
 import SkyfallCore
+import SkyfallVoice
 @testable import SkyfallSession
 
 // ---------------------------------------------------------------------------
@@ -554,6 +555,21 @@ final class FakeModel: Model, @unchecked Sendable {
             events.contains { if case .requestStarted = $0 { true } else { false } }
         }
         #expect(requestTexts(collector2.all) == ["Show me the weather"])
+    }
+
+    @Test("The join window runs from the segment close, not the decode start")
+    func joinWindowFromEndpoint() async throws {
+        let (session, driver) = makeSession()
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.joinWindowMs = 700
+        // The segment closed 500 ms ago: ~200 ms of the window are left.
+        let timeline = UtteranceTimeline()
+        timeline.noteEndpoint(at: timeline.mark(uptimeMs()) - 500)
+        driver.timeline = timeline
+        let collector = startCollecting(session)
+        driver.routeFinal("Show me")
+        try await Task.sleep(nanoseconds: 450_000_000)
+        #expect(requestTexts(collector.all) == ["Show me"])
     }
 
     @Test("A fragment held after the audio feed ended goes through at once")

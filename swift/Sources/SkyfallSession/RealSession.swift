@@ -1007,7 +1007,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             heldFragmentSeq += 1
             let newId = heldFragmentSeq
             heldFragment = HeldFragment(id: newId, text: text, heldAtMs: uptimeMs())
-            return (newId, joinWindowMs, max(maxHoldMs, joinWindowMs), audioEnded)
+            // Round 11b item 7: the window measures the speaker's pause from
+            // when the segment closed, not from when the decode finished -
+            // the decode's own milliseconds used to come on top of it.
+            let sinceEndpoint = timeline?.msSinceEndpoint(uptimeMs()) ?? 0
+            let remaining = max(0, joinWindowMs - sinceEndpoint)
+            return (newId, remaining, max(maxHoldMs, joinWindowMs), audioEnded)
         }
         // Round 11b item 7: the feed ended while this fragment was being
         // held - the end-of-audio release was queued before this final got
