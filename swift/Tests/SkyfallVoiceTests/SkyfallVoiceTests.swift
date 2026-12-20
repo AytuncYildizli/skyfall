@@ -170,6 +170,71 @@ final class WavIOTests: XCTestCase {
         XCTAssertGreaterThan(converted.samples.map { abs($0) }.max() ?? 0, 0.3)
     }
 
+    /// Round 11b: the bench converter and afconvert must render the same
+    /// file the same way - the old boxcar lost the onsets of 24 kHz `say`
+    /// renders, and the transcripts proved it.
+    func testResamplerMatchesAfconvert() throws {
+        let url = tempWav()
+        defer { try? FileManager.default.removeItem(at: url) }
+        // 24 kHz with a sharp onset: silence, then a ramped-in burst.
+        let frames = (0..<24000).map { i -> [Float] in
+            guard i >= 2400 else { return [0] }
+            let envelope = min(1, Float(i - 2400) / 24)
+            return [Float(sin(Double(i) * 0.09)) * 0.5 * envelope]
+        }
+        try writeWav(url, formatTag: 1, bits: 16, channels: 1, rate: 24000, frames: frames)
+
+        let referenceURL = url.deletingPathExtension().appendingPathExtension("ref.wav")
+        defer { try? FileManager.default.removeItem(at: referenceURL) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+        process.arguments = [
+            "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", url.path, referenceURL.path,
+        ]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+
+        let reference = try WavFile.read(referenceURL)
+        let bench = try WavFile.readMono16k(url)
+        XCTAssertEqual(bench.sampleRate, 16000)
+        XCTAssertEqual(bench.samples.count, reference.samples.count, accuracy: 2)
+
+        // Pearson correlation over the overlapping samples: the two renders
+        // must be the same signal, not merely the same length.
+        let count = min(bench.samples.count, reference.samples.count)
+        var benchMean: Double = 0
+        var referenceMean: Double = 0
+        for index in 0..<count {
+            benchMean += Double(bench.samples[index])
+            referenceMean += Double(reference.samples[index])
+        }
+        benchMean /= Double(count)
+        referenceMean /= Double(count)
+        var numerator: Double = 0
+        var benchVariance: Double = 0
+        var referenceVariance: Double = 0
+        for index in 0..<count {
+            let bench = Double(bench.samples[index]) - benchMean
+            let reference = Double(reference.samples[index]) - referenceMean
+            numerator += bench * reference
+            benchVariance += bench * bench
+            referenceVariance += reference * reference
+        }
+        let correlation = numerator / (benchVariance * referenceVariance).squareRoot()
+        XCTAssertGreaterThan(correlation, 0.99)
+
+        // The onset survives: the first loud sample sits at the same place
+        // in both renders.
+        func onset(_ samples: [Float]) -> Int {
+            samples.firstIndex { abs($0) > 0.1 } ?? -1
+        }
+        let benchOnset = onset(bench.samples)
+        let referenceOnset = onset(reference.samples)
+        XCTAssertGreaterThanOrEqual(benchOnset, 0)
+        XCTAssertLessThanOrEqual(abs(benchOnset - referenceOnset), 2)
+    }
+
     func testReadMono16kDownmixesStereo44Float32() throws {
         let url = tempWav()
         defer { try? FileManager.default.removeItem(at: url) }

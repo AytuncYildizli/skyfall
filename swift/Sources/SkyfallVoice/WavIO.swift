@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SkyfallCore
 
@@ -152,7 +153,7 @@ public struct WavFile {
     /// Read a WAV and convert it to the session pipeline's shape: 16 kHz
     /// mono. Files already 16 kHz mono pass through with a resample no-op.
     public static func readMono16k(_ url: URL) throws -> WavFile {
-        toMono16k(try read(url))
+        try toMono16k(read(url))
     }
 }
 
@@ -200,23 +201,64 @@ public func speechBounds(
     return (first, last)
 }
 
-/// Resample any WAV to 16 kHz mono by windowed averaging (the same filter
-/// the mic path's decimation uses): 24 kHz and 44.1 kHz `say` renders, and
-/// stereo recordings, all land on the pipeline's shape.
-public func toMono16k(_ wav: WavFile) -> WavFile {
+/// Resample any WAV to 16 kHz mono with AVAudioConverter - the converter
+/// `afconvert` uses - so the bench hears what afconvert renders (round 11b:
+/// the old windowed averaging boxcarred the onset, and 24 kHz `say` renders
+/// lost their first words - "Search for X on Y" was heard as "X on Y"). The
+/// converter low-passes properly, keeps the first samples, and downmixes
+/// stereo in the same pass.
+public func toMono16k(_ wav: WavFile) throws -> WavFile {
     guard wav.sampleRate != 16000 else { return wav }
-    let ratio = wav.sampleRate / 16000.0
-    let outCount = Int((Double(wav.samples.count) / ratio).rounded())
-    var out = [Float](); out.reserveCapacity(outCount)
-    for i in 0..<outCount {
-        let center = Double(i) * ratio
-        let start = Int((center - ratio / 2).rounded(.down))
-        let end = Int((center + ratio / 2).rounded(.up))
-        var sum: Float = 0; var count = 0
-        for index in max(0, start)..<min(wav.samples.count, end) {
-            sum += wav.samples[index]; count += 1
-        }
-        out.append(count > 0 ? sum / Float(count) : 0)
+    let sourceFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: wav.sampleRate, channels: 1,
+        interleaved: false
+    )!
+    let targetFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
+    )!
+    guard let converter = AVAudioConverter(from: sourceFormat, to: targetFormat) else {
+        throw SkyfallError("toMono16k: no converter from \(wav.sampleRate) Hz to 16000 Hz")
     }
-    return WavFile(sampleRate: 16000, samples: out)
+    guard let source = AVAudioPCMBuffer(
+        pcmFormat: sourceFormat, frameCapacity: AVAudioFrameCount(wav.samples.count)
+    ) else {
+        throw SkyfallError("toMono16k: source buffer for \(wav.samples.count) frames")
+    }
+    source.frameLength = AVAudioFrameCount(wav.samples.count)
+    wav.samples.withUnsafeBufferPointer { pointer in
+        source.floatChannelData![0].update(from: pointer.baseAddress!, count: wav.samples.count)
+    }
+
+    // The whole input is supplied once; the converter reads what it needs
+    // from that buffer and drains the filter. The output room carries the
+    // resampled length plus slack for the filter's latency.
+    let capacity = AVAudioFrameCount(
+        Double(wav.samples.count) * 16000 / wav.sampleRate
+    ) + 4096
+    guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
+        throw SkyfallError("toMono16k: output buffer for \(capacity) frames")
+    }
+    var supplied = false
+    var error: NSError?
+    let status: AVAudioConverterOutputStatus = converter.convert(
+        to: output, error: &error
+    ) { _, outStatus in
+        if !supplied {
+            supplied = true
+            outStatus.pointee = .haveData
+            return source
+        }
+        outStatus.pointee = .endOfStream
+        return nil
+    }
+    if let error {
+        throw SkyfallError("toMono16k: \(error.localizedDescription)")
+    }
+    guard status != .error else {
+        throw SkyfallError("toMono16k: conversion failed for \(wav.samples.count) frames")
+    }
+    let samples = UnsafeBufferPointer(
+        start: output.floatChannelData![0], count: Int(output.frameLength)
+    )
+    return WavFile(sampleRate: 16000, samples: Array(samples))
 }
