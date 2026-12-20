@@ -1,0 +1,109 @@
+import Foundation
+import SkyfallCore
+import SkyfallVoice
+
+// ---------------------------------------------------------------------------
+// RequestGate — what a final transcript is before it becomes a request
+//
+// The 300 ms VAD endpoint splits natural speech into fragments; a live run
+// found every fragment starting its own request ("Okay.", "That's", "Yeah.",
+// "Show me"). The gate answers, for one final transcript: is it only fillers
+// (drop), is it a fragment of a longer utterance (hold for the join window),
+// is it a yes/no answer to a pending confirmation or ask (consume), or is it
+// a request (submit)?
+// ---------------------------------------------------------------------------
+
+enum RequestGate {
+    /// Filler-only finals: every word is an acknowledgement or a hesitation.
+    /// Two-word phrases come first; matching is on normalised tokens, so
+    /// case, punctuation and number words are already folded.
+    static let fillers: [[String]] = [
+        ["and", "then"], ["that", "s"], ["let", "s"], ["all", "right"],
+        ["okay"], ["ok"], ["yeah"], ["yes"], ["no"], ["um"], ["uh"], ["hmm"],
+        ["mm"], ["so"], ["well"], ["right"], ["alright"],
+    ].map { tokens($0.joined(separator: " ")) }
+
+    /// A yes/no answer to a pending confirmation or ask.
+    static let answerWords: Set<String> = ["yes", "yeah", "no"]
+
+    /// Words a final can end on and still be mid-phrase ("Show me", "And
+    /// then", "Open the"). Particles that can legitimately end a request
+    /// ("scroll down", "zoom in", "turn it on") stay out of the set.
+    static let hanging: Set<String> = [
+        "me", "the", "a", "an", "my", "your", "his", "her", "our", "their",
+        "this", "that", "these", "those", "it", "its", "to", "for", "of",
+        "and", "then", "is", "are", "was", "were", "be", "being", "been",
+        "going", "want", "need", "about", "with", "us", "them", "him",
+    ]
+
+    /// Phrase words: the keymap's three verb sets and the app names. A final
+    /// with none of them is a fragment, however long.
+    private static let phraseWords: Set<String> = {
+        var words = SkyfallCore.SELECTION_VERBS
+            .union(SkyfallCore.OPERATION_VERBS)
+            .union(SkyfallCore.KEYBOARD_VERBS)
+        for key in SkyfallCore.AppIndex.aliases.keys { words.insert(key.lowercased()) }
+        for app in SkyfallCore.AppIndex.shared.apps { words.insert(app.name.lowercased()) }
+        return words
+    }()
+
+    /// Normalised tokens (the gate's own vocabulary).
+    static func tokens(_ text: String) -> [String] {
+        SkyfallVoice.normalizeText(text).split(separator: " ").map(String.init)
+    }
+
+    /// The filler phrase starting at `index`, if any.
+    private static func fillerAt(_ toks: [String], _ index: Int) -> [String]? {
+        for phrase in fillers {
+            guard index + phrase.count <= toks.count else { continue }
+            if Array(toks[index..<index + phrase.count]) == phrase { return phrase }
+        }
+        return nil
+    }
+
+    /// Only fillers: every word is an acknowledgement or hesitation.
+    static func isFiller(_ text: String) -> Bool {
+        let toks = tokens(text)
+        guard !toks.isEmpty else { return true }
+        var index = 0
+        while index < toks.count, let phrase = fillerAt(toks, index) {
+            index += phrase.count
+        }
+        return index == toks.count
+    }
+
+    /// A leading filler opens a longer utterance ("Okay. Let's open the
+    /// calendar up."): strip it so the request text is the request.
+    static func stripPreamble(_ text: String) -> String {
+        let toks = tokens(text)
+        var index = 0
+        while index < toks.count, let phrase = fillerAt(toks, index) {
+            index += phrase.count
+        }
+        guard index > 0 else { return text }
+        return toks[index...].joined(separator: " ")
+    }
+
+    /// A yes/no answer: every word is an answer word.
+    static func isAnswer(_ text: String) -> Bool {
+        let toks = tokens(text)
+        return !toks.isEmpty && toks.allSatisfy { answerWords.contains($0) }
+    }
+
+    /// A request phrase: the grammar parses it, or it carries a verb from the
+    /// keymap's sets or names an app.
+    static func hasPhrase(_ text: String) -> Bool {
+        if SkyfallCore.parseRequest(text) != nil { return true }
+        let toks = tokens(text)
+        return toks.contains { phraseWords.contains($0) }
+    }
+
+    /// A fragment of a longer utterance: no request phrase, or it ends
+    /// mid-phrase ("Show me", "And then", "Open the").
+    static func isFragment(_ text: String) -> Bool {
+        let toks = tokens(text)
+        guard !toks.isEmpty else { return true }
+        if let last = toks.last, hanging.contains(last) { return true }
+        return !hasPhrase(text)
+    }
+}

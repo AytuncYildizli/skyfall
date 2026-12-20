@@ -26,6 +26,11 @@ final class FakeModel: Model, @unchecked Sendable {
     /// The consistency check's answer; the click route accepts `decide` only
     /// when this agrees.
     var shuffledResult = ModelDecision(index: nil, p: 0)
+    /// Ordered `decide` answers popped before `decideResult` (the differs
+    /// test: the speculation's decision, then the final's own).
+    var decideQueue: [ModelDecision] = []
+    /// Ordered `decideShuffled` answers popped before `shuffledResult`.
+    var shuffledQueue: [ModelDecision] = []
     var generateReply = "fake answer"
     /// When set, the first model call waits on it before answering
     /// (cancellation test); the consistency check runs after the signal.
@@ -42,12 +47,14 @@ final class FakeModel: Model, @unchecked Sendable {
     func decide(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         decideCounter += 1
         awaitGate()
+        if !decideQueue.isEmpty { return decideQueue.removeFirst() }
         return decideResult
     }
     func ground(image: URL, target: String) throws -> GroundPoint { groundResult }
     func prepareShuffled(_ elements: [ModelElement]) throws -> Double { 0 }
     func decideShuffled(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         awaitGate()
+        if !shuffledQueue.isEmpty { return shuffledQueue.removeFirst() }
         return shuffledResult
     }
     func prepareRouter(appName: String?, summary: String) throws -> Double { 0 }
@@ -426,6 +433,207 @@ final class FakeModel: Model, @unchecked Sendable {
                 return false
             }
         }
+    }
+
+    // MARK: RequestGate - fillers, fragments, answers (round 10b item 1)
+
+    @Test("The gate classifies fillers, answers, fragments and phrases")
+    func requestGateClassification() async throws {
+        #expect(RequestGate.isFiller("Okay."))
+        #expect(RequestGate.isFiller("Yeah."))
+        #expect(RequestGate.isFiller("Um, uh."))
+        #expect(RequestGate.isFiller("And then."))
+        #expect(RequestGate.isFiller("That's."))
+        #expect(!RequestGate.isFiller("Okay. Open the calendar."))
+        #expect(!RequestGate.isFiller("Press 7"))
+        #expect(RequestGate.stripPreamble("Okay. Let's open the calendar up.") == "open the calendar up")
+        // No filler opens it: the speaker's text passes through unchanged.
+        #expect(RequestGate.stripPreamble("Press 7") == "Press 7")
+        #expect(RequestGate.stripPreamble("Okay. Press 7") == "press 7")
+        #expect(RequestGate.isAnswer("yes"))
+        #expect(RequestGate.isAnswer("Yeah."))
+        #expect(RequestGate.isAnswer("No"))
+        #expect(!RequestGate.isAnswer("yes please"))
+        #expect(RequestGate.isFragment("Show me"))
+        #expect(RequestGate.isFragment("open the"))
+        // An app name is a phrase: "the weather" alone is a request.
+        #expect(!RequestGate.isFragment("the weather"))
+        #expect(!RequestGate.isFragment("press 7"))
+        #expect(!RequestGate.isFragment("open the calendar"))
+        #expect(!RequestGate.isFragment("zoom in"))
+    }
+
+    @Test("A filler-only final never becomes a request")
+    func fillerDropped() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.speculativeDecide = true
+        let collector = startCollecting(session)
+
+        // A stable filler partial: complete or not, the filler gate keeps it
+        // from ever speculating.
+        driver.handleDecodedPartial("Okay.", decodeMs: 1, started: 0)
+        driver.handleDecodedPartial("Okay.", decodeMs: 1, started: 1)
+        #expect(driver.timeline?.speculation == nil)
+        #expect(model.decideCalls == 0)
+
+        driver.routeFinal("Okay.")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(requestTexts(collector.all).isEmpty)
+        #expect(model.decideCalls == 0)
+    }
+
+    @Test("A fragment is held for the join window and joined by the next final")
+    func fragmentJoin() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        let collector = startCollecting(session)
+
+        driver.routeFinal("Show me")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(requestTexts(collector.all).isEmpty)
+
+        // The held fragment keeps showing as the live transcript.
+        driver.handleDecodedPartial("Show me the weather", decodeMs: 1, started: 2)
+        try await collector.waitUntil { events in
+            events.contains {
+                if case let .transcriptPartial(shown) = $0, shown == "Show me" { return true }
+                return false
+            }
+        }
+
+        // The next final joins: one request, the joined text. The gate keeps
+        // the speaker's text when no filler opens it.
+        driver.routeFinal("the weather")
+        try await collector.waitUntil { events in
+            events.contains { if case .requestStarted = $0 { true } else { false } }
+        }
+        #expect(requestTexts(collector.all) == ["Show me the weather"])
+    }
+
+    @Test("A held fragment goes through when the window passes, unless speech resumed")
+    func fragmentRelease() async throws {
+        // The window passes with no speech: the fragment is the request.
+        let (session, driver) = makeSession()
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.joinWindowMs = 300
+        let collector = startCollecting(session)
+        driver.routeFinal("Show me")
+        try await collector.waitUntil { events in
+            events.contains { if case .requestStarted = $0 { true } else { false } }
+        }
+        #expect(requestTexts(collector.all) == ["Show me"])
+
+        // Speech resumed inside the window: the timer must not release it,
+        // and the next final joins.
+        let (session2, driver2) = makeSession()
+        driver2.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver2.joinWindowMs = 300
+        let collector2 = startCollecting(session2)
+        driver2.routeFinal("Show me")
+        driver2.noteSpeechResumed()
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(requestTexts(collector2.all).isEmpty)
+        driver2.routeFinal("the weather")
+        try await collector2.waitUntil { events in
+            events.contains { if case .requestStarted = $0 { true } else { false } }
+        }
+        #expect(requestTexts(collector2.all) == ["Show me the weather"])
+    }
+
+    @Test("A yes/no final answers a pending confirmation instead of starting a request")
+    func answerToConfirmation() async throws {
+        for (answer, expected) in [
+            ("Yeah.", ResponseStatus.completed), ("No", .cancelled),
+        ] {
+            let model = FakeModel()
+            model.decideResult = ModelDecision(index: 0, p: 0.97)
+            model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+            let (session, driver) = makeSession(model: model)
+            driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+            let collector = startCollecting(session)
+
+            // "delete" is irreversible: the request waits on confirmation.
+            driver.submitRequest("Delete the Q3 receipts")
+            try await collector.waitUntil { events in
+                events.contains { if case .confirmRequest = $0 { true } else { false } }
+            }
+            // The yes/no final is the answer, not a second request.
+            #expect(driver.consumeAnswer(answer))
+            try await collector.waitUntil { $0.lastResponse() != nil }
+            #expect(collector.all.lastResponse() == expected)
+            #expect(requestTexts(collector.all).count == 1)
+        }
+    }
+
+    @Test("An ask's question stays pending: the next yes/no is its answer")
+    func answerToAsk() async throws {
+        let model = FakeModel()
+        model.routeDecision = RouteDecision(route: .ask, p: 0.9)
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        let collector = startCollecting(session)
+
+        // The model routes to ask: the decision carries the question, the
+        // request completes, but the question stays pending.
+        driver.submitRequest("Show me the weather")
+        try await collector.waitUntil { $0.lastResponse() != nil }
+        #expect(collector.all.lastResponse() == .completed)
+
+        // The yes/no final answers the ask, and a second one is a filler.
+        #expect(driver.consumeAnswer("Yeah."))
+        driver.routeFinal("Yeah.")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(requestTexts(collector.all).count == 1)
+    }
+
+    @Test("A speculative decision whose partial differs from the final is never shown")
+    func speculationDiffersNeverShown() async throws {
+        let model = FakeModel()
+        // The round 10 speculation run flagged two files whose stable partial
+        // was not the final's, so the speculation's decision would have shown
+        // a different element: `everyday-8` pink ("zoom in") and `everyday-9`
+        // clean ("type hello world"). "zoom in" is an instant-layer command -
+        // the rule stage decides it without a model call - so the test uses a
+        // rule miss on both sides: the speculation decides element e0 from
+        // the partial, the final decides element e1, and only e1 may show.
+        model.decideQueue = [ModelDecision(index: 0, p: 0.97), ModelDecision(index: 1, p: 0.97)]
+        model.shuffledQueue = [ModelDecision(index: 0, p: 0.97), ModelDecision(index: 1, p: 0.97)]
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.speculativeDecide = true
+        let collector = startCollecting(session)
+
+        driver.handleDecodedPartial("Open the weather forecast", decodeMs: 1, started: 0)
+        driver.handleDecodedPartial("Open the weather forecast", decodeMs: 1, started: 1)
+        // The speculation finishes on the partial's words (element e0).
+        try await collector.waitUntil { _ in model.decideCalls >= 1 }
+        // The final differs: the speculation is discarded (miss + differs),
+        // and the final's own decision - a different element - is what the
+        // overlay shows.
+        driver.submitRequest("Open the weather forecast in Safari")
+        try await collector.waitUntil { $0.lastResponse() != nil }
+
+        #expect(driver.timeline?.speculation == "miss")
+        #expect(driver.timeline?.speculationDiffers == true)
+        let action = collector.all.lastProposedAction()!
+        // e1 is "Safari", not e0 "Apple": the discarded decision's element.
+        #expect(action.label == "Safari")
+        #expect(model.decideCalls == 2)
+    }
+}
+
+/// The request texts the event stream saw, in order.
+private func requestTexts(_ events: [SessionEvent]) -> [String] {
+    events.compactMap { event in
+        if case let .requestStarted(_, text) = event { return text }
+        return nil
     }
 }
 

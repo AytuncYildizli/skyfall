@@ -80,6 +80,23 @@ private struct SpeculativeJob: Sendable {
     let task: Task<SpeculativeResult?, Never>
 }
 
+/// A held fragment (round 10b item 1): a final transcript with no request
+/// phrase, kept for the join window while the rest of the utterance may
+/// follow. Mutated only under the session lock.
+private final class HeldFragment: @unchecked Sendable {
+    let id: Int
+    let text: String
+    let heldAtMs: Double
+    /// Speech resumed inside the window: the timer no longer releases.
+    var speechResumed = false
+
+    init(id: Int, text: String, heldAtMs: Double) {
+        self.id = id
+        self.text = text
+        self.heldAtMs = heldAtMs
+    }
+}
+
 /// A partial counts as a complete request when the instant-layer grammar
 /// parses it, or it opens with a verb and carries an object (round 10).
 func isCompleteRequest(_ text: String) -> Bool {
@@ -193,6 +210,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var samePartialCount = 0
     private var earlyEndpointTriggered = false
     private var speculativeJob: SpeculativeJob?
+    /// A held fragment (round 10b item 1): a final with no request phrase,
+    /// kept for the join window while the rest of the utterance may follow.
+    private var heldFragment: HeldFragment?
+    private var heldFragmentSeq = 0
+    /// The question of a pending yes/no `ask`: the next yes/no final is its
+    /// answer, not a new request.
+    private var pendingAsk: String?
     /// The target chip last sent: a thumbnail capture that lands late must not
     /// overwrite a newer chip for a different target.
     private var currentTarget: TargetInfo?
@@ -210,6 +234,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Round 10 phase 2: run a speculative decide from the stable partial
     /// while the utterance is still open.
     public var speculativeDecide: Bool = false
+
+    /// Round 10b item 1: the join window in ms - a held fragment waits this
+    /// long for the rest of the utterance before it goes through alone.
+    public var joinWindowMs: Double = 700
 
     // Round 10: the per-utterance stage timeline.
     var timeline: UtteranceTimeline?
@@ -278,6 +306,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 earlyEndpointTriggered = false
                 speculativeJob?.task.cancel()
                 speculativeJob = nil
+                heldFragment = nil
+                pendingAsk = nil
             }
             send(.inputLevel(0))
             send(.state(.micMuted))
@@ -401,6 +431,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 }
             } else {
                 pendingSpeech.append(contentsOf: samples)
+                // Speech resumed inside a join window: the held fragment's
+                // timer must not release it while the utterance continues.
+                if heldFragment != nil, voice.vad.isSpeaking {
+                    heldFragment?.speechResumed = true
+                }
                 // A speculative partial on the cadence while speech buffers;
                 // a decode still running drops the new partial.
                 if now - lastPartialMs > partialIntervalMs, pendingSpeech.count > 16000, !partialDecoding {
@@ -475,11 +510,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             stable = samePartialCount >= 2
             if stable { timeline.noteStable(at: at) }
         }
-        send(.transcriptPartial(text))
+        // A held fragment keeps showing as the live transcript until it is
+        // joined or released (round 10b item 1).
+        let heldText = withLock { heldFragment?.text }
+        send(.transcriptPartial(heldText ?? text))
         guard stable else { return }
         // Speculate and close early only on a complete request: a stable
-        // fragment ("open calculator") of a longer one must not decide.
-        guard isCompleteRequest(text) else { return }
+        // fragment ("open calculator") of a longer one must not decide, and
+        // a filler-only partial never does (round 10b item 1).
+        guard isCompleteRequest(text), !RequestGate.isFiller(text) else { return }
 
         if speculativeDecide { startSpeculativeDecision(text: text) }
         if earlyEndpoint { closeEndpointEarly() }
@@ -490,11 +529,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func startSpeculativeDecision(text: String) {
         let normalized = SkyfallVoice.normalizeText(text)
         guard !normalized.isEmpty else { return }
+        // Never speculate on filler-only partials (round 10b item 1).
+        guard !RequestGate.isFiller(text) else { return }
         // Never speculate on irreversible requests: they wait for the final
         // transcript (round 10 phase 2).
         guard !SkyfallCore.needsConfirmation(task: normalized, label: "") else { return }
         withLock {
-            guard request == nil, speculativeJob == nil else { return }
+            // A held fragment means the utterance is still being joined: the
+            // final text is not the partial's (round 10b item 1).
+            guard request == nil, speculativeJob == nil, heldFragment == nil else { return }
             let startedAt = uptimeMs()
             let task = Task.detached(priority: .userInitiated) { [weak self] () -> SpeculativeResult? in
                 guard let self else { return nil }
@@ -599,11 +642,96 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             withLock { sealTimelineLocked(reason: "stop") }
             return
         }
+        // A yes/no answer to a pending confirmation or ask is the answer,
+        // not a request (round 10b item 1). Checked before the active-request
+        // drop: a pending confirmation keeps its request active.
+        if consumeAnswer(trimmed) { return }
         if let active = withLock({ request }) {
             vadDebugLog("segment: request already active, dropped (active \(active.info.id.prefix(8)): \(active.info.text.prefix(30)))")
             return
         }
-        submitRequest(trimmed)
+        routeFinal(trimmed)
+    }
+
+    // MARK: Filler gate and fragment joining (round 10b item 1)
+
+    /// The mic's final path: join a held fragment, strip a leading filler,
+    /// then hold, drop or submit. The test seam (round 10b item 1).
+    func routeFinal(_ text: String) {
+        let joined = withLock { () -> String in
+            guard let held = heldFragment else { return text }
+            heldFragment = nil
+            return held.text + " " + text
+        }
+        let stripped = RequestGate.stripPreamble(joined)
+        if RequestGate.isFiller(stripped) {
+            vadDebugLog("final: filler dropped (\(stripped))")
+            return
+        }
+        if RequestGate.isFragment(stripped) {
+            holdFragment(stripped)
+            return
+        }
+        submitRequest(stripped)
+    }
+
+    /// Hold a fragment for the join window: if speech resumes, the next final
+    /// prepends it; if the window passes with no speech, it goes through as a
+    /// request (it is not a filler - the gate ran first).
+    private func holdFragment(_ text: String) {
+        let id: Int
+        let window: Double
+        (id, window) = withLock {
+            heldFragmentSeq += 1
+            let newId = heldFragmentSeq
+            heldFragment = HeldFragment(id: newId, text: text, heldAtMs: uptimeMs())
+            return (newId, joinWindowMs)
+        }
+        vadDebugLog("final: fragment held (\(text))")
+        Task.detached { [weak self] in
+            // The window is in ms (round 10b item 1).
+            try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000))
+            guard let self else { return }
+            self.releaseHeldFragment(id: id, onlyIfQuiet: true)
+        }
+    }
+
+    /// Release a held fragment as a request. The timer path also checks that
+    /// speech never resumed; the end-of-audio path cannot (there is none).
+    private func releaseHeldFragment(id: Int? = nil, onlyIfQuiet: Bool) {
+        let text: String? = withLock {
+            guard let held = heldFragment else { return nil }
+            if let id, held.id != id { return nil }
+            if onlyIfQuiet, held.speechResumed { return nil }
+            heldFragment = nil
+            return held.text
+        }
+        guard let text else { return }
+        vadDebugLog("held fragment released: \(text)")
+        submitRequest(text)
+    }
+
+    /// Speech resumed under the held fragment (the mic path sets it under the
+    /// lock; this is the test seam): the timer no longer releases it.
+    func noteSpeechResumed() {
+        withLock { heldFragment?.speechResumed = true }
+    }
+
+    /// A yes/no final answers a pending confirmation or ask instead of
+    /// starting a request; false when nothing is pending or it is not an
+    /// answer. The test seam (round 10b item 1).
+    func consumeAnswer(_ text: String) -> Bool {
+        guard RequestGate.isAnswer(text) else { return false }
+        let confirming = withLock { request?.pendingConfirm == true }
+        let asked = withLock { pendingAsk != nil }
+        guard confirming || asked else { return false }
+        vadDebugLog("answer: \(text)")
+        if confirming {
+            let negative = RequestGate.tokens(text).contains("no")
+            if negative { cancelCurrentRequest() } else { confirmPendingRequest() }
+        }
+        withLock { pendingAsk = nil }
+        return true
     }
 
     // MARK: Requests
@@ -627,6 +755,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             speculativeJob = nil
             if speculativeDecide { started.speculation = matching == nil ? "miss" : "pending" }
             started.noteDecisionStart(at: started.mark(matching?.startedAt ?? uptimeMs()))
+            // A new request replaces a pending ask (round 10b item 1).
+            self.pendingAsk = nil
             self.vadDebugLog("submit: \(trimmed.prefix(40))")
             return (active, candidate)
         }) else {
@@ -837,6 +967,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 break
             }
         }
+        // An ask's question stays pending: the next yes/no final is its
+        // answer, not a new request (round 10b item 1).
+        if case .ask(let question)? = decision.actions.first {
+            withLock { pendingAsk = question }
+        }
         if checkCancelled() { return }
 
         // The planned steps, then the first one as the preview.
@@ -919,19 +1054,23 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// VAD waits for.
     public func endOfAudio() {
         guard let voice = withLock({ voice }) else { return }
-        guard let segment = voice.vad.flush() else { return }
-        vadDebugLog("endOfAudio pop start=\(segment.start) count=\(segment.samples.count)")
-        let now = uptimeMs()
-        withLock {
-            timeline?.noteSegment(
-                startSample: segment.start,
-                endSample: segment.start + segment.samples.count
-            )
-            timeline?.noteEndpoint(at: timeline!.mark(now))
+        if let segment = voice.vad.flush() {
+            vadDebugLog("endOfAudio pop start=\(segment.start) count=\(segment.samples.count)")
+            let now = uptimeMs()
+            withLock {
+                timeline?.noteSegment(
+                    startSample: segment.start,
+                    endSample: segment.start + segment.samples.count
+                )
+                timeline?.noteEndpoint(at: timeline!.mark(now))
+            }
+            segmentQueue.async { [weak self] in
+                self?.processSegment(segment.samples)
+            }
         }
-        segmentQueue.async { [weak self] in
-            self?.processSegment(segment.samples)
-        }
+        // A held fragment with no more audio to join goes through as a
+        // request (round 10b item 1).
+        releaseHeldFragment(onlyIfQuiet: false)
     }
 
     /// Clear the voice state between replayed files (bench): VAD buffers,
@@ -950,6 +1089,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             earlyEndpointTriggered = false
             speculativeJob?.task.cancel()
             speculativeJob = nil
+            heldFragment = nil
+            pendingAsk = nil
         }
         withLock({ voice })?.vad.reset()
     }

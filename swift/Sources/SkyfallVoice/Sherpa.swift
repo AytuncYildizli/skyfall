@@ -298,6 +298,11 @@ public final class SherpaVad {
     /// check is `Empty` (inverted).
     public var hasSegment: Bool { library.vadEmpty(handle) == 0 }
 
+    /// True while the VAD is inside a speech segment: `Detected` inverted,
+    /// the state the queue's `Empty` does not carry (a closed segment is
+    /// queued but no longer speech).
+    public var isSpeaking: Bool { library.vadDetected(handle) != 0 }
+
     /// Pop the front segment: its samples plus the absolute input sample index
     /// where it started. `Front` hands back a caller-owned copy, so it is
     /// destroyed before the queue entry is popped.

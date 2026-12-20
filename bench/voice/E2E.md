@@ -451,6 +451,140 @@ The thumbnail change does not touch it.
 - The idle cpu is unchanged (~155 %): that is the partial decoder's cadence,
   not the thumbnail path.
 
+## Filler gate and fragment joining — round 10b item 1
+
+The 300 ms VAD endpoint splits natural speech into fragments, and a live run
+found every fragment starting its own request ("Okay.", "That's", "Yeah.",
+"Show me"), the one real request lost among them. `RequestGate`
+(`swift/Sources/SkyfallSession/RequestGate.swift`) decides what a final
+transcript is before it becomes a request: a filler-only final is dropped, a
+fragment with no request phrase - or one ending mid-phrase ("Show me") - is
+held for the 700 ms join window, a leading filler is stripped ("Okay. Let's
+open the calendar up." becomes "open the calendar"), and yes/yeah/no answers
+a pending confirmation or ask instead of starting a request. Speculation
+respects the same gate: a filler-only partial never speculates, a held
+fragment blocks it, and a join that changes the final text discards the
+speculative result.
+
+Fixtures: `scripts/make_filler_wavs.sh` renders `bench/voice/filler-manifest.json`
+through `say`(1) - 20 entries × 2 noises (clean, pink) = 40 clips: 14
+utterances with fillers and 400-900 ms pauses between the parts, 6 filler-only
+clips. `skyfall-voice-bench filler` feeds each clip through the real session
+and counts the requests started.
+
+```
+swift build -c release
+scripts/make_filler_wavs.sh
+scripts/memguard.sh -- swift/.build/release/skyfall-voice-bench filler \
+    --out bench/voice/results-filler.json
+```
+
+memguard peak 3589 MB (limit 6144). Raw: `bench/voice/results-filler.json`.
+
+### Per clip
+
+| clip | noise | expected requests | started | text | speech end → preview (ms) |
+| --- | --- | --- | --- | --- | ---: |
+| `filler-1` | clean | open the calendar up | open the calendar up | yes | 6808.7 |
+| `filler-1` | pink | open the calendar up | open the calendar up | yes | 646.1 |
+| `filler-2` | clean | press 7 | Press 7. | yes | 498.5 |
+| `filler-2` | pink | press 7 | Press 7. | yes | 313.8 |
+| `filler-3` | clean | show me the weather | Show me the weather. | yes | 1323.1 |
+| `filler-3` | pink | show me the weather | Show me the weather. | yes | 1002.6 |
+| `filler-4` | clean | reload this page | Reload this page. | yes | 329.3 |
+| `filler-4` | pink | reload this page | Reload this page. | yes | 333.9 |
+| `filler-5` | clean | open the calendar | open the calendar | yes | 495.5 |
+| `filler-5` | pink | open the calendar | open the calendar | yes | 337.8 |
+| `filler-6` | clean | scroll down | Scroll down. | yes | 517.4 |
+| `filler-6` | pink | scroll down | Scroll down. | yes | 366.8 |
+| `filler-7` | clean | delete the q3 receipts | Delete the Q3 receipts. | yes | 1255.7 |
+| `filler-7` | pink | delete the q3 receipts | Delete the Q3 receipts. | yes | 1000.2 |
+| `filler-8` | clean | press 7 | Press 7. | yes | 454.8 |
+| `filler-8` | pink | press 7 | Press 7. | yes | 332.2 |
+| `filler-9` | clean | show me the weather | Show me the weather. | yes | 1148.6 |
+| `filler-9` | pink | show me the weather | Show me the weather. | yes | 667.4 |
+| `filler-10` | clean | press 7 + show me the weather | press 7 + show me the weather | yes | 964.1 |
+| `filler-10` | pink | press 7 + show me the weather | press 7 + show me the weather | yes | 974.1 |
+| `filler-11` | clean | type hello world | Tight hello world | **Tight hello world** | 1221.7 |
+| `filler-11` | pink | type hello world | Type Hello World. | yes | 328.8 |
+| `filler-12` | clean | zoom in | Zoom in. | yes | 559.4 |
+| `filler-12` | pink | zoom in | Zoom in. | yes | 326.6 |
+| `filler-13` | clean | (none) | (none) | yes | - |
+| `filler-13` | pink | (none) | (none) | yes | - |
+| `filler-14` | clean | (none) | (none) | yes | - |
+| `filler-14` | pink | (none) | (none) | yes | - |
+| `filler-15` | clean | (none) | (none) | yes | - |
+| `filler-15` | pink | (none) | (none) | yes | - |
+| `filler-16` | clean | (none) | (none) | yes | - |
+| `filler-16` | pink | (none) | (none) | yes | - |
+| `filler-17` | clean | (none) | (none) | yes | - |
+| `filler-17` | pink | (none) | (none) | yes | - |
+| `filler-18` | clean | (none) | (none) | yes | - |
+| `filler-18` | pink | (none) | (none) | yes | - |
+| `filler-19` | clean | show me the weather | Show me. The weather | yes | 947.0 |
+| `filler-19` | pink | show me the weather | Show me. The weather. | yes | 739.6 |
+| `filler-20` | clean | open the calendar | Opened uh Calendar | **Opened uh Calendar** | 552.7 |
+| `filler-20` | pink | open the calendar | Opened up. Calendar | **Opened up. Calendar** | 522.5 |
+
+### What it says
+
+- Request counts are 40/40: every clip started exactly the requests it should
+  - one per real request, two for `filler-10`, none for the filler-only clips.
+  A dropped filler shows nothing and a held fragment keeps showing as the live
+  transcript until it is joined or released.
+- Request text matches normalised in 37/40. The three exceptions are ASR
+  variants, not gate behaviour: `filler-11` clean heard "Tight hello world"
+  ("Type" decoded after the "Hmm." segment - the same clip's pink noise heard
+  it correctly), and `filler-20` joined to one request in both noises but the
+  single-word segment "calendar." decoded as "uh Calendar" / "up. Calendar".
+- The join window is measured on the fixtures, not guessed: `filler-19` holds
+  "Show me." and its 500 ms pause is inside the 700 ms window, so "the
+  weather." joins it - one request "show me the weather". `filler-20` holds
+  "Open the." the same way. A 900 ms pause (`filler-12` pink, "All right.")
+  falls outside the window and the fragment is released on its own - it is a
+  filler phrase, so the release drops it and only "Zoom in." requests.
+- Latency added by the join: median 337.8 ms, p95 1323.1 ms over the 37 clips
+  with a preview, against the item 0 run's median of 336.5 ms - +1.3 ms, well
+  inside the +250 ms budget. The p95 is the model route's conversation
+  (calendar, weather), the same shape as the everyday set. `filler-1` clean's
+  6808.7 ms is the cold model load the first file of a run pays.
+
+### The latency-e2e set after the gate
+
+The same 60 files as the item 0 run, re-measured with the gate in place:
+
+```
+swift build -c release
+scripts/memguard.sh -- swift/.build/release/skyfall-voice-bench \
+    latency-e2e --speculation \
+    --out bench/voice/results-latency-e2e-filler.json
+```
+
+memguard peak 3963 MB (limit 6144). Raw:
+`bench/voice/results-latency-e2e-filler.json`.
+
+| delta | median | p95 | n | item 0 median |
+| --- | ---: | ---: | ---: | ---: |
+| endpoint | 298.6 | 306.1 | 60 | 298.8 |
+| final | 0.2 | 3.5 | 60 | 0.2 |
+| decision | 310.3 | 588.1 | 59 | 293.2 |
+| decision_start | −109.1 | 732.5 | 59 | −104.9 |
+| preview | 0.03 | 0.04 | 54 | 0.02 |
+| speech_end_to_preview | 355.4 | 1551.7 | 54 | 336.5 |
+| total | 1473.8 | 2624.1 | 54 | 1441.7 |
+
+- The speculation outcome is identical to the pre-gate run, file for file:
+  45 hits, 14 misses, 1 started, 2 differs-after-miss (`everyday-8` pink,
+  `everyday-9` clean). The gate moved no hit and no miss; the 60 paced files
+  contain no filler-only finals for it to drop.
+- `speech_end_to_preview` median 336.5 → 355.4 ms (+18.9 ms), inside the
+  +250 ms budget; the p95 move (854.3 → 1551.7 ms) is one model-route clip
+  landing slower, not the gate.
+- `skyfall bench everyday`: 10/10 CORRECT_INSTANT plus the one
+  NOT_MEASURABLE_IN_PREVIEW duplicate scroll, peak 3077 MB.
+- `scripts/eval_cascade.sh`: correct/doable 11/12, ask 1, wrong actions 0,
+  confirmation check ok, peak 3294 MB.
+
 ## Early endpoint — round 10 phase 2, the accuracy set
 
 `--early-endpoint`: a stable partial that completes the request closes the

@@ -1,0 +1,262 @@
+{
+ "note": "The round 10b filler gate's fixtures (scripts/make_filler_wavs.sh). Every entry is rendered twice, clean and pink noise, through `say`(1) - no microphone, no live screen capture. An entry's `parts` are spoken back to back with `pause_after_ms` of silence between them; the 300 ms VAD threshold closes a segment at every pause, so a multi-part clip exercises the gate's fragment path end to end. `expected_requests` is the request text the gate should submit (compared normalised); an empty list is a filler-only clip that must submit nothing. `tree` is the fixture tree the request's decision runs against.",
+ "entries": [
+  {
+   "id": "filler-1",
+   "command": "Okay. Let's open the calendar up.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Okay.", "pause_after_ms": 600},
+    {"text": "Let's open the calendar up.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["open the calendar up"],
+   "tree": "bench/everyday/finder_tree.txt"
+  },
+  {
+   "id": "filler-2",
+   "command": "Um. Press 7.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Um.", "pause_after_ms": 400},
+    {"text": "Press 7.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["press 7"],
+   "tree": "bench/everyday/calculator_tree.txt"
+  },
+  {
+   "id": "filler-3",
+   "command": "Yeah. Show me the weather.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Yeah.", "pause_after_ms": 600},
+    {"text": "Show me the weather.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["show me the weather"],
+   "tree": "tests/fixtures/safari_tree.txt"
+  },
+  {
+   "id": "filler-4",
+   "command": "So. Reload this page.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "So.", "pause_after_ms": 900},
+    {"text": "Reload this page.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["reload this page"],
+   "tree": "tests/fixtures/safari_tree.txt"
+  },
+  {
+   "id": "filler-5",
+   "command": "Uh, open the calendar.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Uh, open the calendar.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["open the calendar"],
+   "tree": "bench/everyday/finder_tree.txt"
+  },
+  {
+   "id": "filler-6",
+   "command": "Okay so. Scroll down.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Okay so.", "pause_after_ms": 400},
+    {"text": "Scroll down.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["scroll down"],
+   "tree": "bench/everyday/safari_tree.txt"
+  },
+  {
+   "id": "filler-7",
+   "command": "Right. Delete the Q3 receipts.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Right.", "pause_after_ms": 600},
+    {"text": "Delete the Q3 receipts.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["delete the q3 receipts"],
+   "tree": "tests/fixtures/safari_tree.txt"
+  },
+  {
+   "id": "filler-8",
+   "command": "Well. Press 7.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Well.", "pause_after_ms": 400},
+    {"text": "Press 7.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["press 7"],
+   "tree": "bench/everyday/calculator_tree.txt"
+  },
+  {
+   "id": "filler-9",
+   "command": "And then. Show me the weather.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "And then.", "pause_after_ms": 700},
+    {"text": "Show me the weather.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["show me the weather"],
+   "tree": "tests/fixtures/safari_tree.txt"
+  },
+  {
+   "id": "filler-10",
+   "command": "Okay. Press 7. And then show me the weather.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Okay. Press 7.", "pause_after_ms": 900},
+    {"text": "And then show me the weather.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["press 7", "show me the weather"],
+   "tree": "tests/fixtures/safari_tree.txt"
+  },
+  {
+   "id": "filler-11",
+   "command": "Hmm. Type hello world.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Hmm.", "pause_after_ms": 600},
+    {"text": "Type hello world.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["type hello world"],
+   "tree": "bench/everyday/textedit_tree.txt"
+  },
+  {
+   "id": "filler-12",
+   "command": "Alright. Zoom in.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Alright.", "pause_after_ms": 900},
+    {"text": "Zoom in.", "pause_after_ms": 0}
+   ],
+   "expected_requests": ["zoom in"],
+   "tree": "bench/everyday/safari_tree.txt"
+  },
+  {
+   "id": "filler-13",
+   "command": "Okay.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Okay.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [],
+   "tree": null
+  },
+  {
+   "id": "filler-14",
+   "command": "Yeah.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Yeah.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [],
+   "tree": null
+  },
+  {
+   "id": "filler-15",
+   "command": "Um.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Um.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [],
+   "tree": null
+  },
+  {
+   "id": "filler-16",
+   "command": "So.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "So.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [],
+   "tree": null
+  },
+  {
+   "id": "filler-17",
+   "command": "Right.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Right.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [],
+   "tree": null
+  },
+  {
+   "id": "filler-18",
+   "command": "And then.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "And then.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [],
+   "tree": null
+  },
+  {
+   "id": "filler-19",
+   "command": "Show me. the weather.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Show me.", "pause_after_ms": 500},
+    {"text": "the weather.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [
+    "show me the weather"
+   ],
+   "tree": "bench/everyday/finder_tree.txt"
+  },
+  {
+   "id": "filler-20",
+   "command": "Open the. calendar.",
+   "group": "filler",
+   "voice": "Samantha",
+   "rate": 0,
+   "parts": [
+    {"text": "Open the.", "pause_after_ms": 500},
+    {"text": "calendar.", "pause_after_ms": 0}
+   ],
+   "expected_requests": [
+    "open the calendar"
+   ],
+   "tree": "bench/everyday/finder_tree.txt"
+  }
+ ]
+}
