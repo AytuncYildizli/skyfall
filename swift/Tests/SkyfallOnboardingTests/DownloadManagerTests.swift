@@ -289,7 +289,7 @@ final class DownloadManagerTests: XCTestCase {
         // Build a tar-bz2 with the single top-level directory the installer
         // expects, using the same /usr/bin/tar the installer shells out to.
         let source = tmp.appendingPathComponent("src")
-        let inner = source.appendingPathComponent("sherpa-onnx-v2.0.4")
+        let inner = source.appendingPathComponent("sherpa-onnx-v2.0.4-osx-arm64-shared")
         try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
         try Data("model.onnx-bytes".utf8).write(
             to: inner.appendingPathComponent("model.onnx"))
@@ -297,7 +297,7 @@ final class DownloadManagerTests: XCTestCase {
         let tar = Process()
         tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
         tar.currentDirectoryURL = source
-        tar.arguments = ["-cjf", archivePath.path, "sherpa-onnx-v2.0.4"]
+        tar.arguments = ["-cjf", archivePath.path, "sherpa-onnx-v2.0.4-osx-arm64-shared"]
         try tar.run()
         tar.waitUntilExit()
         XCTAssertEqual(tar.terminationStatus, 0)
@@ -317,11 +317,17 @@ final class DownloadManagerTests: XCTestCase {
 
         let extracted = modelsRoot
             .appendingPathComponent("voice/sherpa")
-            .appendingPathComponent("sherpa-onnx-v2.0.4")
+            .appendingPathComponent("sherpa-onnx-v2.0.4-osx-arm64-shared")
             .appendingPathComponent("model.onnx")
         XCTAssertEqual(try String(contentsOf: extracted, encoding: .utf8), "model.onnx-bytes")
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: manager.stagedURL(for: subject, modelsRoot: modelsRoot).path))
+        // Installed = the archive's own top-level directory holds files.
+        XCTAssertTrue(manager.isInstalled(subject, modelsRoot: modelsRoot))
+        XCTAssertEqual(
+            manager.installedURL(subject, modelsRoot: modelsRoot).lastPathComponent,
+            "sherpa-onnx-v2.0.4-osx-arm64-shared"
+        )
     }
 
     func testInstallWithoutFetchThrows() {

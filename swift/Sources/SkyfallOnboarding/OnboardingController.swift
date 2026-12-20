@@ -149,7 +149,11 @@ public final class OnboardingController {
         }
         var lastError: (any Error)?
         for artifact in artifacts {
-            if state.downloadStatuses[artifact.id] == .verified { continue }
+            // A recorded "verified" only skips the download while the files
+            // are still there (they may have been removed, or the record may
+            // predate the extracted-directory check).
+            if state.downloadStatuses[artifact.id] == .verified,
+               manager.isPresent(artifact, modelsRoot: modelsRoot) { continue }
             state.setDownloadStatus(.running(progress: nil), for: artifact.id)
             do {
                 try await manager.fetch(artifact, modelsRoot: modelsRoot, token: token)
@@ -205,7 +209,7 @@ public final class OnboardingController {
     }
 
     /// Which of `artifacts` are already installed (a single-file destination
-    /// whose SHA-256 matches, or an archive whose destination directory holds
+    /// whose SHA-256 matches, or an archive whose extracted directory holds
     /// files). The hashing runs off the main actor — a 3.2 GB file takes
     /// seconds — and `progress` reports `(artifactID, fraction)` while it
     /// does. Results are cached per artifact keyed by the destination's
@@ -216,7 +220,7 @@ public final class OnboardingController {
     ) async -> [String: Bool] {
         var results: [String: Bool] = [:]
         for artifact in artifacts {
-            let dest = manager.destination(artifact, modelsRoot: modelsRoot)
+            let dest = manager.installedURL(artifact, modelsRoot: modelsRoot)
             let attributes = try? FileManager.default.attributesOfItem(atPath: dest.path)
             let size = (attributes?[.size] as? Int64) ?? -1
             let mtime = (attributes?[.modificationDate] as? Date).map { Int64($0.timeIntervalSince1970) } ?? -1
@@ -227,10 +231,9 @@ public final class OnboardingController {
             }
             let installed: Bool
             if artifact.archive != nil {
-                // Archives are installed when their directory holds files;
-                // no hashing needed.
-                let entries = (try? FileManager.default.contentsOfDirectory(atPath: dest.path)) ?? []
-                installed = !entries.isEmpty
+                // Archives are installed when their extracted directory holds
+                // files; no hashing needed.
+                installed = manager.isPresent(artifact, modelsRoot: modelsRoot)
             } else {
                 let artifactCopy = artifact
                 let destCopy = dest
@@ -261,16 +264,17 @@ public final class OnboardingController {
     // MARK: Remove models (Settings)
 
     /// Delete every downloaded artifact; returns the freed space label.
-    /// Each artifact's real paths: the installed destination (the single
-    /// file, or the directory an archive was extracted into — not the
-    /// archive's own name) plus any staged/partial file.
+    /// Each artifact's real paths: the installed file, or the directory its
+    /// archive extracted (inside `dest`, never `dest` itself: Parakeet's
+    /// `dest` is the shared `voice/` folder), plus any staged/partial file.
+    /// An archive's `dest` folder is removed afterwards only if empty.
     public func removeDownloadedModels() -> String {
         var freed: Int64 = 0
         let fileManager = FileManager.default
         let root = modelsRoot
         for artifact in lock.artifacts {
             let targets = [
-                manager.destination(artifact, modelsRoot: root),
+                manager.installedURL(artifact, modelsRoot: root),
                 manager.stagedURL(for: artifact, modelsRoot: root),
             ]
             for target in targets {
@@ -284,6 +288,18 @@ public final class OnboardingController {
                     freed += size
                     try? fileManager.removeItem(at: target)
                 }
+            }
+        }
+        // Archive `dest` folders left empty (e.g. voice/sherpa-onnx, then
+        // voice/ itself once its last artifact is gone), deepest first.
+        let archiveDests = lock.artifacts.filter { $0.archive != nil }
+            .map { manager.destination($0, modelsRoot: root) }
+        let candidates = Set(archiveDests + archiveDests.map { $0.deletingLastPathComponent() })
+            .filter { $0.standardizedFileURL != root.standardizedFileURL }
+            .sorted { $0.pathComponents.count > $1.pathComponents.count }
+        for directory in candidates {
+            if let entries = try? fileManager.contentsOfDirectory(atPath: directory.path), entries.isEmpty {
+                try? fileManager.removeItem(at: directory)
             }
         }
         if freed >= 1_000_000_000 {

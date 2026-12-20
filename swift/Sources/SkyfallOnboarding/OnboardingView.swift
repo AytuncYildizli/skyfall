@@ -586,6 +586,14 @@ public struct OnboardingRootView: View {
     private func scanInstalled() {
         guard controller.shouldRunInstalledScan(),
               !busy, runningArtifact == nil else { return }
+        // A recorded "verified" whose files are gone (removed by hand, or
+        // marked by the old shared-folder check) goes back to pending and
+        // through the scan again.
+        for artifact in selectedArtifacts where state.downloadStatuses[artifact.id] == .verified {
+            if !controller.manager.isPresent(artifact, modelsRoot: controller.modelsRoot) {
+                state.setDownloadStatus(.pending, for: artifact.id)
+            }
+        }
         let pending = selectedArtifacts.filter {
             state.downloadStatuses[$0.id] != .verified && checking[$0.id] == nil
         }
