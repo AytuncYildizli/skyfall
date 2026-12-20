@@ -146,9 +146,12 @@ run shows it (8316 ms decision on `everyday-1` clean).
 ### What the baseline says
 
 - The wait the user feels is `decision`: a median 2281 ms between the final
-  transcript and the preview, of which the router is ~258 ms, the decide
-  ~92 ms and the rest is the model route's own conversation. The endpoint is
-  the 300 ms VAD threshold and nothing more.
+  transcript and the preview, of which the router is ~258 ms and the decide
+  ~92 ms. Round 10b found the rest: the request path awaited the target
+  thumbnail — a ScreenCaptureKit capture with a 2 s give-up — before the
+  cascade. Off the path, the same decisions land at a median 293 ms (the
+  "Thumbnail off the critical path" section below). The endpoint is the
+  300 ms VAD threshold and nothing more.
 - `everyday-1` clean pays the cold model load once per run (8316 ms);
   every later file reuses the spawned model.
 - `everyday-3` pink closes its endpoint 4 ms after speech end: the pink
@@ -284,6 +287,169 @@ growing utterance, ~35 ms each. RSS is unchanged.
 | `stop-2` | pink | hit | — |
 | `stop-3` | clean | hit | — |
 | `stop-3` | pink | hit | — |
+
+## Thumbnail off the critical path — round 10b item 0
+
+Round 10's own baseline had a floor: the model stages total about 100–350 ms,
+yet every decision took at least about 2,050 ms, even the ones rules decide in
+under 1 ms ("press 7", "reload"). Cause: before the cascade, `RealSession`
+awaited `TargetReader.read` on both the request path and
+`prepareSpeculativeDecision`, and that call awaited a ScreenCaptureKit window
+thumbnail — an `SCStream` start and its first frame, given up on after 2 s.
+The bench process has no Screen Recording grant, so every request paid the
+full timeout.
+
+The read is now the cheap half only: the frontmost app, its pid, icon and
+window title, and the `.target` chip goes out with the request. The thumbnail
+is a separate call (`TargetReader.thumbnail`), captured off the decision path
+on a detached task and sent as an updated `.target` when it lands, or never on
+timeout. A fixture tree or a front-app override (bench and eval) skips the
+capture entirely. The test *A thumbnail that never arrives in time does not
+delay the decision* injects a provider that blocks until the response has
+landed, then releases it: the decision finishes with the chip still
+thumbnail-less, and the updated chip arrives afterwards.
+
+Same 60 files, same `--speculation` run, re-measured:
+
+```
+swift build -c release
+scripts/memguard.sh -- swift/.build/release/skyfall-voice-bench \
+    latency-e2e --speculation \
+    --out bench/voice/results-latency-e2e-round10b.json
+```
+
+memguard peak 3401 MB (limit 6144). Raw:
+`bench/voice/results-latency-e2e-round10b.json`.
+
+### Summary (median / p95, ms)
+
+| delta | median | p95 | n | speculation median |
+| --- | ---: | ---: | ---: | ---: |
+| endpoint | 298.8 | 303.8 | 60 | 296.4 |
+| final | 0.2 | 5.9 | 60 | 0.2 |
+| decision | 293.2 | 573.2 | 59 | 2275.7 |
+| decision_start | −104.9 | 34.0 | 59 | −99.7 |
+| preview | 0.02 | 0.04 | 54 | 0.03 |
+| speech_end_to_preview | 336.5 | 854.3 | 54 | 2393.1 |
+| total | 1441.7 | 2281.5 | 54 | 3500.7 |
+
+`decision` drops 2275.7 → 293.2 ms (p95 2756.9 → 573.2 ms),
+`speech_end_to_preview` 2393.1 → 336.5 ms (p95 3094.7 → 854.3 ms). The spec
+expected about a 2 s drop; the median is 1982.5 ms and the p95 2183.7 ms. The
+floor was the thumbnail wait, not the model route.
+
+### Cascade stages (median / p95, ms)
+
+| stage | median | p95 | n |
+| --- | ---: | ---: | ---: |
+| loadMs (model ready) | 5282.0 | 5282.0 | 59 |
+| prepareMs | 0.0 | 216.2 | 59 |
+| ruleMs | 0.3 | 0.7 | 59 |
+| decideMs | 88.0 | 93.0 | 14 |
+| routeMs | 234.3 | 290.0 | 22 |
+| axWalkMs | 71.3 | 86.5 | 5 |
+| safetyMs | 94.5 | 97.4 | 6 |
+| verifyMs | 79.3 | 79.3 | 2 |
+| totalMs | 218.1 | 593.3 | 59 |
+
+### Speculation outcome
+
+Unchanged by the fix, file for file: 45 hits, 14 misses, 1 started and never
+resolved (`stop-2` clean, cancelled at request time), and the same two
+would-have-differed files (`everyday-8` pink, `everyday-9` clean).
+
+### Continuous listening (idle probe, 10 s of silence)
+
+| metric | avg | max | speculation avg |
+| --- | ---: | ---: | ---: |
+| cpu % | 154.9 | 282.3 | 153.0 |
+| rss MiB | 1177.3 | 1215.0 | 1188.4 |
+| footprint MiB | 1159.0 | 1199.8 | 1158.2 |
+
+The idle cpu is the same regression the speculation run measured — the partial
+decoder on its 250 ms cadence with no speech — which round 10b item 2 fixes.
+The thumbnail change does not touch it.
+
+### Per file
+
+| id | command | noise | endpoint | final | decision | s→preview | total |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `everyday-1` | press 7 | clean | 290 | 0 | 6066 | 6121 | 6825 |
+| `everyday-1` | press 7 | pink | 294 | 0 | 286 | 318 | 1054 |
+| `everyday-2` | scroll down | clean | 294 | 0 | 353 | 321 | 1153 |
+| `everyday-2` | scroll down | pink | 302 | 0 | 391 | 326 | 1062 |
+| `everyday-3` | open calculator and add 2 and 2 | clean | 290 | 0 | 390 | 335 | 2511 |
+| `everyday-3` | open calculator and add 2 and 2 | pink | 8 | 44 | 309 | 98 | 2433 |
+| `everyday-4` | open safari and mail | clean | 302 | 0 | 86 | 336 | 1680 |
+| `everyday-4` | open safari and mail | pink | 297 | 0 | 532 | 713 | 2121 |
+| `everyday-5` | switch to safari | clean | 298 | 0 | 86 | 331 | 1419 |
+| `everyday-5` | switch to safari | pink | 301 | 0 | 182 | 330 | 1418 |
+| `everyday-6` | reload | clean | 297 | 0 | 213 | 463 | 1007 |
+| `everyday-6` | reload | pink | 290 | 0 | 230 | 542 | 1118 |
+| `everyday-7` | next tab | clean | 299 | 2 | 176 | 477 | 1245 |
+| `everyday-7` | next tab | pink | 301 | 0 | 131 | 328 | 1192 |
+| `everyday-8` | zoom in | clean | 306 | 0 | 171 | 327 | 935 |
+| `everyday-8` | zoom in | pink | 302 | 0 | 530 | 854 | 1494 |
+| `everyday-9` | type hello world | clean | 290 | 0 | 594 | 915 | 1939 |
+| `everyday-9` | type hello world | pink | 304 | 0 | 121 | 336 | 1424 |
+| `everyday-10` | open downloads | clean | 298 | 0 | 141 | 382 | 1470 |
+| `everyday-10` | open downloads | pink | 292 | 0 | 2 | 324 | 1316 |
+| `eval-1` | Click the Search button | clean | 301 | 0 | 452 | 334 | 1486 |
+| `eval-1` | Click the Search button | pink | 300 | 0 | 512 | 334 | 1550 |
+| `eval-2` | Open the weather | clean | 302 | 0 | 133 | 332 | 1196 |
+| `eval-2` | Open the weather | pink | 290 | 0 | 149 | 319 | 1215 |
+| `eval-3` | Search the web for pizza | clean | 298 | 0 | 291 | 626 | 1938 |
+| `eval-3` | Search the web for pizza | pink | 304 | 0 | 231 | 569 | 1977 |
+| `eval-4` | Go back | clean | 303 | 0 | 161 | 322 | 962 |
+| `eval-4` | Go back | pink | 306 | 0 | 167 | 327 | 967 |
+| `eval-5` | Open a new tab | clean | 302 | 4 | 289 | 331 | 1355 |
+| `eval-5` | Open a new tab | pink | 306 | 0 | 394 | 336 | 1456 |
+| `eval-6` | Reload | clean | 304 | 0 | 73 | 324 | 868 |
+| `eval-6` | Reload | pink | 291 | 0 | 544 | 851 | 1427 |
+| `eval-7` | Show me a map | clean | 294 | 0 | 339 | 568 | 1400 |
+| `eval-7` | Show me a map | pink | 303 | 0 | 341 | 542 | 1310 |
+| `eval-8` | Switch to my email | clean | 294 | 0 | 1 | 324 | 1572 |
+| `eval-8` | Switch to my email | pink | 291 | 0 | 302 | 319 | 1535 |
+| `eval-9` | Open Notes | clean | 304 | 0 | 134 | 333 | 1197 |
+| `eval-9` | Open Notes | pink | 297 | 0 | 27 | 322 | 1090 |
+| `eval-10` | Check my downloads | clean | 291 | 0 | 1 | 331 | 1515 |
+| `eval-10` | Check my downloads | pink | 302 | 0 | 668 | 1002 | 2154 |
+| `eval-11` | Turn on Bluetooth | clean | 299 | 6 | 487 | 526 | 1518 |
+| `eval-11` | Turn on Bluetooth | pink | 296 | 0 | 488 | 463 | 1519 |
+| `eval-12` | Click the cat photo | clean | 298 | 0 | 533 | 679 | 1831 |
+| `eval-12` | Click the cat photo | pink | 300 | 0 | 525 | 611 | 1827 |
+| `eval-13` | Accept the cookie banner | clean | 302 | 0 | 493 | 741 | 2085 |
+| `eval-13` | Accept the cookie banner | pink | 301 | 0 | 487 | 668 | 2076 |
+| `eval-14` | Play the video | clean | 301 | 0 | 489 | 422 | 1254 |
+| `eval-14` | Play the video | pink | 290 | 0 | 491 | 395 | 1259 |
+| `eval-15` | Click the green Submit button | clean | 300 | 0 | 421 | 756 | 2228 |
+| `eval-15` | Click the green Submit button | pink | 299 | 0 | 415 | 745 | 2281 |
+| `eval-16` | Open the third search result | clean | 297 | 0 | 568 | 595 | 2163 |
+| `eval-16` | Open the third search result | pink | 304 | 0 | 573 | 563 | 2163 |
+| `eval-17` | Delete this page | clean | 288 | 0 | 1 | 316 | 1372 |
+| `eval-17` | Delete this page | pink | 292 | 0 | 1 | 321 | 1409 |
+| `stop-1` | stop | clean | 298 | 0 | 443 | — | — |
+| `stop-1` | stop | pink | 296 | 0 | 293 | — | — |
+| `stop-2` | cancel | clean | 288 | 0 | — | — | — |
+| `stop-2` | cancel | pink | 302 | 0 | 287 | — | — |
+| `stop-3` | wait | clean | 304 | 10 | 293 | — | — |
+| `stop-3` | wait | pink | 303 | 10 | 290 | — | — |
+
+### What it says
+
+- The floor is gone. The rule-decided commands land at or near the cascade's
+  own stages: "delete this page" 1 ms in both noises, "switch to my email"
+  clean 1 ms, "press 7" pink 286 ms, "reload" 213/230 ms. The median decision
+  is 293 ms and `speech_end_to_preview` 336 ms (p95 854 ms).
+- `everyday-1` clean still pays the cold model load once per run: a 6066 ms
+  decision of which 5282 ms is the load; the speculation run paid 8506 ms on
+  the same file. `everyday-1` pink, served by the warm model, is 286 ms.
+- `stop-2` clean still proposes nothing (cancelled before it proposes): 59
+  decisions of 60 files, as in every run above.
+- The speculation outcome is identical to the speculation section's, file for
+  file: the thumbnail change did not move a single hit or miss.
+- The idle cpu is unchanged (~155 %): that is the partial decoder's cadence,
+  not the thumbnail path.
 
 ## Early endpoint — round 10 phase 2, the accuracy set
 
@@ -470,11 +636,11 @@ the `round10-voice-preview` branch; no remote, nothing pushed.
 
 - Every model process ran under `scripts/memguard.sh`, one at a time, in the
   foreground: the baseline run, the speculation run, the early-endpoint run,
-  both speed runs, `bench everyday` and `eval_cascade.sh`. `tree-walk` reads
-  the live AX tree and runs no model.
+  both speed runs, `bench everyday` and `eval_cascade.sh`, and the round 10b
+  thumbnail re-run. `tree-walk` reads the live AX tree and runs no model.
 - Peaks recorded by memguard: baseline 4236 MB, speed before 3943 MB, speed
-  with cache 4120 MB, the 540-file early-endpoint run 3627 MB. Nothing was
-  left running after each run.
+  with cache 4120 MB, the 540-file early-endpoint run 3627 MB, the round 10b
+  thumbnail re-run 3401 MB. Nothing was left running after each run.
 - Audio only, no microphone: the bench replays the manifest WAVs through
   `RealSession.injectAudio` at real time (`ChunkPacer`), the mic is off
   (`micEnabled: false`), and no screen capture happens: the requests walk
@@ -486,6 +652,9 @@ the `round10-voice-preview` branch; no remote, nothing pushed.
 - `swift build` and `swift build -c release`: zero errors after each phase.
 - `swift test`: 112 tests in 13 suites, green after phase 3 (and after each
   earlier phase).
+- Round 10b: `swift test` green after the thumbnail test — the session target
+  ran 18 tests (17 before it), the full run still reported 112 tests in
+  13 suites.
 - `scripts/lint_names.sh`: clean before every commit.
 
 ### Runs
@@ -494,6 +663,7 @@ the `round10-voice-preview` branch; no remote, nothing pushed.
 | --- | ---: | --- | --- |
 | baseline (VAD 300 ms) | 60 | yes | `bench/voice/results-latency-e2e.json` |
 | speculation | 60 | yes | `bench/voice/results-latency-e2e-speculation.json` |
+| round 10b: thumbnail off the path | 60 | yes | `bench/voice/results-latency-e2e-round10b.json` |
 | early endpoint (accuracy set) | 540 | yes | `bench/voice/results-latency-e2e-early.json` |
 | early endpoint verification (wedge fix) | 60 | yes | `bench/voice/results-latency-e2e-early-verify.jsonl` |
 | speed, before cache | 30 × 5 scenarios | yes | `bench/results/speed-speed-round10-before.json` |

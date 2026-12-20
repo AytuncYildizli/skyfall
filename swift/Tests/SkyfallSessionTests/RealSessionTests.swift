@@ -375,6 +375,58 @@ final class FakeModel: Model, @unchecked Sendable {
         #expect(collector.all.lastResponse() == .completed)
         #expect(model.decideCalls == 1)
     }
+
+    // MARK: Target thumbnail (round 10b item 0)
+
+    @Test("A thumbnail that never arrives in time does not delay the decision")
+    func thumbnailOffCriticalPath() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+        let (session, driver) = makeSession(model: model)
+        // The provider blocks until the test releases it: if the decision
+        // waited for the thumbnail, the response could not finish first.
+        final class Release: @unchecked Sendable {
+            private let lock = NSLock()
+            private var beganValue = false
+            private var resumeValue: (@Sendable () -> Void)?
+            var began: Bool { lock.withLock { beganValue } }
+            /// Blocks until `resume`, recording the start atomically.
+            func suspend() async {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    lock.withLock {
+                        beganValue = true
+                        resumeValue = { continuation.resume() }
+                    }
+                }
+            }
+            func resume() {
+                lock.withLock { resumeValue?() }
+            }
+        }
+        let release = Release()
+        driver.thumbnailProvider = { _ in
+            await release.suspend()
+            return NSImage(size: NSSize(width: 4, height: 4))
+        }
+        let collector = startCollecting(session)
+
+        driver.submitRequest("Open the weather forecast")
+        // Completes while the provider is still blocked on the release.
+        try await collector.waitUntil { $0.lastResponse() != nil }
+        #expect(collector.all.lastResponse() == .completed)
+        // The provider did run for the request's target, and was still blocked
+        // when the response landed.
+        try await collector.waitUntil { _ in release.began }
+        release.resume()
+        // The chip updates with the thumbnail once the image lands.
+        try await collector.waitUntil { events in
+            events.contains { event in
+                if case let .target(info) = event { return info.windowThumbnail != nil }
+                return false
+            }
+        }
+    }
 }
 
 private extension SessionEvent {

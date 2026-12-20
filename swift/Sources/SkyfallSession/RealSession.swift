@@ -139,6 +139,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var frontAppOverride: FrontAppInfo?
     /// Confidence floor for the model stage, like `ActArgs.threshold`.
     public var threshold: Double = 0.5
+    /// The thumbnail provider: `TargetReader.thumbnail` in production, a test's
+    /// image in tests. A provider set alongside the fixture-tree or front-app
+    /// override still captures — the override is the test seam.
+    public var thumbnailProvider: (@Sendable (Int32) async -> NSImage?)?
 
     /// Where the models live: the bundle's `models/` or the repo's (round 9).
     private let modelsRoot: URL
@@ -171,6 +175,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var samePartialCount = 0
     private var earlyEndpointTriggered = false
     private var speculativeJob: SpeculativeJob?
+    /// The target chip last sent: a thumbnail capture that lands late must not
+    /// overwrite a newer chip for a different target.
+    private var currentTarget: TargetInfo?
     /// The partial cadence in ms; the stable-partial speculation (round 10)
     /// needs a 250 ms cadence, the round-6 design used 1 s.
     public var partialIntervalMs: Double = 1000
@@ -629,6 +636,37 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         finish(active, .failed)
     }
 
+    /// Send the target chip, record it as the current one, and start the
+    /// thumbnail capture off the critical path: the decision never waits for
+    /// it. When the image lands, an updated `.target` replaces the chip; on
+    /// timeout the chip simply keeps its name. A fixture tree or a front-app
+    /// override (bench, eval) skips the capture: those runs have no Screen
+    /// Recording grant.
+    private func emitTarget(_ target: TargetInfo) {
+        withLock { currentTarget = target }
+        send(.target(target))
+        let provider = thumbnailProvider
+        guard target.pid > 0,
+            provider != nil || (treeFileOverride == nil && frontAppOverride == nil)
+        else { return }
+        let pid = target.pid
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            let image: NSImage?
+            if let provider {
+                image = await provider(pid)
+            } else {
+                image = await TargetReader.thumbnail(pid: pid)
+            }
+            guard let image else { return }
+            // A stale capture must not overwrite a newer chip.
+            guard let current = withLock({ currentTarget }), current.pid == pid else { return }
+            var updated = current
+            updated.windowThumbnail = image
+            send(.target(updated))
+        }
+    }
+
     private func runRequest(_ active: ActiveRequest, speculative: SpeculativeJob? = nil) async {
         // Every exit seals the timeline: a proposal waits for the renderer's
         // handoff (with a grace period), anything else seals at once.
@@ -672,7 +710,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             target = precomputed.target
             timings = precomputed.timings
             decision = precomputed.decision
-            send(.target(target))
+            emitTarget(target)
             // The tree may have moved while the user spoke: re-run the
             // safety checks when it changed since the speculation.
             let fresh: [Element]
@@ -700,9 +738,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 )) ?? decision.needsConfirmation
             }
         } else {
-            // The target chip: frontmost app, window title, thumbnail.
+            // The target chip: frontmost app, window title; the thumbnail
+            // arrives as an update, off the decision path.
             target = await TargetReader.read(excludePid: ownPid)
-            send(.target(target))
+            emitTarget(target)
             send(.statusText("Finding target…"))
             send(.progress(0.2))
             if checkCancelled() { return }
