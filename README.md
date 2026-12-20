@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/app_icon.png" alt="Skyfall app icon" width="112">
+  <img src="docs/images/app-icon.png" alt="Skyfall app icon" width="112">
 </p>
 
 <h1 align="center">Skyfall</h1>
