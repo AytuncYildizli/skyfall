@@ -672,6 +672,47 @@ memguard peak 4527 MB (limit 6144). Raw:
   the 250 ms cadence against decode jitter.
 - `decision` median 293.2 -> 326.7 ms, p95 573.2 -> 564.7: within noise.
 
+## Reconciling the speculation counts — round 10b item 3
+
+The round 10 summary reported 22 speculation hits and 38 misses. This
+document's speculation section reports 45 hits, 14 misses, 1 started and
+2 would-have-differed, for the same 60 files.
+
+**45/14 is the right count.** Three independent per-file records agree:
+round 10's own raw run (`results-latency-e2e-speculation.json` - 45/14/1),
+round 10b's item 0 run (45/14/1) and item 2's run (45/14/1, 58 of 60 files
+identical file for file). The per-file table above lists exactly those 14
+misses and the 2 differers.
+
+**22/38 has no per-file backing.** It appears in the round 10 summary and
+nowhere else: not in any markdown in the tree, not anywhere in the git
+history, not in any raw run's JSON. 22 + 38 = 60 also leaves no room for
+the file every per-file record shows - `stop-2` clean, started and
+cancelled at request time - which is one more sign the summary counted
+without reading the records.
+
+**The fix:** the bench prints the counts from the same dictionary it
+serialises into the JSON's `summary.speculation` - one dictionary, one
+source, printed after the per-file table:
+
+```
+speculation: differs_after_miss 2, hit 45, miss 14, started 1
+```
+
+Stdout and the JSON can no longer disagree.
+
+### A differing speculation is never shown
+
+The two would-have-differed files are `everyday-8` pink ("zoom in") and
+`everyday-9` clean ("type hello world"): the stable partial's words were
+not the final's, so the speculation's decision pointed at a different
+element. The test
+`A speculative decision whose partial differs from the final is never
+shown` (RealSessionTests, committed with item 1) models both with rule
+misses on either side of the speculation: the partial decides element e0,
+the final decides e1, and the overlay must show e1 alone - the discarded
+decision's element never reaches a `proposedAction`.
+
 ## Early endpoint — round 10 phase 2, the accuracy set
 
 `--early-endpoint`: a stable partial that completes the request closes the

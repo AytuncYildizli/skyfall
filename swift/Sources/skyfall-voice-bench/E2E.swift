@@ -417,6 +417,19 @@ struct E2E: AsyncParsableCommand {
             ))
         }
 
+        // The speculation outcomes, printed from the same count the JSON's
+        // summary carries: one dictionary, one source (round 10b item 3 -
+        // the round 10 summary and E2E.md disagreed, 22/38 against 45/14,
+        // because nothing printed the counts the run actually recorded).
+        if !speculationCounts.isEmpty {
+            print("")
+            print(
+                "speculation: "
+                    + speculationCounts.keys.sorted()
+                        .map { "\($0) \(speculationCounts[$0] ?? 0)" }
+                        .joined(separator: ", ")
+            )
+        }
     }
 
     /// Feed silence for `seconds` at real time while sampling CPU/RSS every
