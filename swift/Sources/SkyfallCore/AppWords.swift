@@ -298,11 +298,16 @@ func impliedAppPlan(
     _ task: String, elements: [Element], frontApp: FrontAppInfo?
 ) -> InstantPlan? {
     guard let implied = impliedApp(task) else { return nil }
-    // The front app's own keyword rules already ran; an implied app that is
-    // frontmost needs no open step - it gets the field a site search types
-    // into focused: the search field when the tree carries one, the address
-    // bar otherwise.
     if frontApp?.name.lowercased() == implied.lowercased() {
+        // Round 11b: the front app's own keyword rules already ran, so an
+        // implied app that is frontmost earns a field focus only when it is
+        // a browser and the request asks for a web search: "open the weather
+        // forecast in Safari" with Safari in front is about the current
+        // screen, and a browser shortcut means something else in a
+        // non-browser front app (Finder's cmd+l is Make Alias).
+        guard implied == BROWSER_APP, browserSearchIntent(task) else { return nil }
+        // The field a site search types into: the search field when the tree
+        // carries one, the address bar otherwise.
         if let field = elements.first(where: { element in
             element.enabled && element.role != "AXMenuBarItem"
                 && SEARCH_FIELD_LABELS.contains {
