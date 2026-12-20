@@ -170,14 +170,18 @@ public struct ActArgs {
     public var routeThreshold: Double
     /// Round 10 phase 3: reuse the grounding of an unchanged screenshot.
     public var visionCache: VisionCache?
+    /// Round 11: the previous decision, so a short follow-up can refer back.
+    public var followUp: FollowUpContext?
 
     public init(
         task: String, treeFile: URL?, image: URL?, threshold: Double, noVision: Bool,
         shortlist: Int?, model: URL,
         litertLib: URL?, dispatchDir: URL?, front: String? = nil, noSafetyCheck: Bool = false,
-        routeThreshold: Double = ROUTE_THRESHOLD, visionCache: VisionCache? = nil
+        routeThreshold: Double = ROUTE_THRESHOLD, visionCache: VisionCache? = nil,
+        followUp: FollowUpContext? = nil
     ) {
         self.visionCache = visionCache
+        self.followUp = followUp
         self.task = task
         self.treeFile = treeFile
         self.image = image
@@ -309,6 +313,12 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
     guard let parse = parseRequest(args.task) else { return nil }
     switch parse {
     case .single(let command):
+        // Round 11: the front app's keyword rules only apply when no other
+        // app is implied; an implied app opens instead, and a frontmost
+        // browser gets its address field focused instead of the keyword.
+        if isKeymapVerbCommand(command), let plan = impliedAppPlan(args.task, frontApp: frontApp) {
+            return plan
+        }
         let steps = instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp)
         if !steps.isEmpty {
             return InstantPlan(
@@ -992,6 +1002,40 @@ public func cascadeDecide(
     }
     if matches.count > 1 {
         note = "rule match ambiguous (\(matches.count) elements labelled \(debugQuote(phrase)))"
+    }
+
+    // Stage 1b: app implication (round 11). The request names or implies an
+    // app that is not frontmost: open it first. The front app's keyword
+    // rules already ran in the instant layer; the router keeps the rest.
+    if let plan = impliedAppPlan(args.task, frontApp: frontApp) {
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: nil, click: nil, p: 1.0,
+            timings: timings, note: plan.note
+        )
+        decision.actions = plan.steps
+        decision.continues = plan.continues
+        if case .click(let element, let x, let y)? = plan.steps.first {
+            decision.element = element
+            decision.click = Click(x: x, y: y)
+        }
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+
+    // Stage 1c: follow-up context (round 11). Within the window, a request
+    // that refers back resolves against the previous decision and this tree.
+    if let context = args.followUp, context.ageMs <= FOLLOW_UP_WINDOW_MS,
+        let steps = followUpPlan(context, task: args.task, elements: elements, frontApp: frontApp) {
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: nil, click: nil, p: 1.0,
+            timings: timings,
+            note: "follow-up: refers back to \(debugQuote(context.task)) \(Int(context.ageMs)) ms ago"
+        )
+        decision.actions = steps
+        if case .click(let element, let x, let y)? = steps.first {
+            decision.element = element
+            decision.click = Click(x: x, y: y)
+        }
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
     }
 
     // Stages 2–3: the local model (started only when needed).

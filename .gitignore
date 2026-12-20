@@ -25,3 +25,7 @@
 /bench/voice/wavs/
 /bench/voice/echo-reply.wav
 *.jsonl
+
+# Natural-command fixtures: 24 kHz speech rendered by
+# scripts/make_natural_wavs.sh from bench/natural/manifest.json.
+/bench/natural/wavs/

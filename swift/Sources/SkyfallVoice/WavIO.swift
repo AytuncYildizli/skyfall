@@ -49,7 +49,7 @@ public struct WavFile {
         u32(UInt32(samples.count * 2))
         for sample in samples {
             let clamped = max(-1.0, min(1.0, sample))
-            u16(UInt16(clamped * 32767).littleEndian)
+            u16(UInt16(bitPattern: Int16(clamped * 32767)))
         }
         try data.write(to: url)
     }

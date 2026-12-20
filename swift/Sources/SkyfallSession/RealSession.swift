@@ -895,7 +895,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     task: text, treeFile: treeFileOverride, image: visionImageOverride,
                     threshold: threshold, noVision: true, shortlist: nil,
                     model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
+                    followUp: currentFollowUpContext()
                 ),
                 elements: elements, frontApp: frontApp, model: &model,
                 timings: &timings, totalStarted: DispatchTime.now()
@@ -1200,6 +1201,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var target: TargetInfo
         var timings = Timings()
         var decision: Decision
+        /// The frontmost app the decision saw, for the follow-up context.
+        var frontAppNameForContext: String?
         var precomputed: SpeculativeResult?
         var discardedDecision: Decision?
         if let speculative {
@@ -1303,7 +1306,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                         image: visionImageOverride, threshold: threshold, noVision: false,
                         shortlist: nil,
                         model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                        litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                        litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
+                        followUp: currentFollowUpContext()
                     ),
                     elements: elements, frontApp: frontApp, model: &model,
                     timings: &timings, totalStarted: DispatchTime.now()
@@ -1312,6 +1316,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 fail(active, "cascade failed (\(error))")
                 return
             }
+            frontAppNameForContext = frontApp?.name
         }
         // finish() records the wall time on the decision's own copy of the
         // timings; carry it onto the inout copy the timeline logs.
@@ -1322,6 +1327,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 requestText: active.info.text,
                 stage: decision.stage.rawValue,
                 plan: decision.actions.map(SkyfallCore.benchAction)
+            )
+        }
+        // Round 11: remember this decision so a short follow-up within the
+        // window ("give it a star") can resolve against it.
+        withLock {
+            followUpRecord = FollowUpRecord(
+                task: active.info.text,
+                targetLabel: decision.element?.label ?? Self.followUpTargetLabel(decision),
+                targetApp: frontAppNameForContext ?? (target.pid > 0 ? target.appName : nil),
+                atMs: uptimeMs()
             )
         }
         if let discardedDecision {
@@ -2286,6 +2301,38 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// The last decision a short follow-up may refer back to (round 11).
+    private struct FollowUpRecord {
+        var task: String
+        var targetLabel: String?
+        var targetApp: String?
+        var atMs: Double
+    }
+    private var followUpRecord: FollowUpRecord?
+
+    /// The kept decision as a context with its age, for the cascade's
+    /// follow-up rule. `nil` when the record is absent or stale.
+    private func currentFollowUpContext() -> FollowUpContext? {
+        let record = withLock { followUpRecord }
+        guard let record else { return nil }
+        let ageMs = uptimeMs() - record.atMs
+        guard ageMs <= SkyfallCore.FOLLOW_UP_WINDOW_MS else { return nil }
+        return FollowUpContext(
+            task: record.task, targetLabel: record.targetLabel,
+            targetApp: record.targetApp, ageMs: ageMs
+        )
+    }
+
+    /// The label of the decision's first click or open, for the context.
+    private static func followUpTargetLabel(_ decision: Decision) -> String? {
+        guard let action = decision.actions.first else { return nil }
+        switch action {
+        case .click(let element, _, _): return element.label
+        case .open(let app): return app.name
+        default: return nil
+        }
+    }
+
     /// Clear the voice state between replayed files (bench): VAD buffers,
     /// pending speech, partials, and any unfinished timeline.
     public func resetVoiceState() {
@@ -2307,6 +2354,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             heldFragment = nil
             pendingAsk = nil
             pendingAskLabel = nil
+            followUpRecord = nil
         }
         withLock({ voice })?.vad.reset()
     }

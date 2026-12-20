@@ -1,0 +1,31 @@
+# Calendar frontmost, 1440x900 points. Mini month, sidebar, the day view with
+# the event rows (round 11 natural-command fixtures).
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Calendar|30|0|60|24
+AXMenuBarItem|View|96|0|34|24
+AXMenuBarItem|Edit|136|0|30|24
+AXMenuBarItem|Window|172|0|54|24
+AXMenuBarItem|Help|232|0|34|24
+# Window controls
+AXButton|close button|40|60|14|14
+AXButton|minimize button|62|60|14|14
+AXButton|full screen button|84|60|14|14
+# Mini month and sidebar
+AXStaticText|December|24|110|100|22
+AXStaticText|Calendars|24|150|100|22
+AXStaticText|Work|24|176|100|22
+AXStaticText|Personal|24|202|100|22
+AXStaticText|Birthdays|24|228|100|22
+# Day view
+AXButton|New Event|700|60|90|24
+AXTextField|Search|1150|60|200|24
+AXStaticText|Standup|160|140|300|22
+AXStaticText|Design review|160|170|300|22
+AXStaticText|Team lunch|160|200|300|22
+AXStaticText|Roof inspection|160|230|300|22
+# Event detail pane
+AXStaticText|Attendees|660|140|400|22
+AXButton|Add Attendee|660|180|110|24
+AXButton|Delete Event|660|300|100|24
+AXStaticText|Event note|660|340|700|300

@@ -35,6 +35,9 @@ struct E2EClip {
     var front: String?
     var fileURL: URL
     var acceptable: [BenchAction]?
+    /// The parent clip id when this is a follow-up; the bench skips the
+    /// reset between the pair so the context carries over.
+    var followUpOf: String? = nil
 }
 
 /// One file's measured timeline: anchors, deltas and stage timings.
@@ -227,7 +230,8 @@ struct E2E: AsyncParsableCommand {
                         front: entry.front,
                         fileURL: dir.appendingPathComponent(entry.wavFileName(noise: noise)),
                         acceptable: entry.acceptableFirstActions.isEmpty
-                            ? nil : entry.acceptableFirstActions
+                            ? nil : entry.acceptableFirstActions,
+                        followUpOf: entry.followUpOf
                     )
                 }
             }
@@ -371,9 +375,12 @@ struct E2E: AsyncParsableCommand {
         for clip in clips {
             driver.treeFileOverride = clip.tree.map { resolveBenchPath($0, root: paths.root) }
             driver.frontAppOverride = clip.front.map { FrontAppInfo(name: $0, bundleId: nil) }
-            driver.resetVoiceState()
+            // A follow-up clip continues its parent's request: the reset is
+            // skipped so the front app and the recent decision carry over.
+            if clip.followUpOf == nil {
+                driver.resetVoiceState()
+            }
             let expectedRecords = driver.completedTimelineRecords.count + 1
-            let finalsBefore = tap.count()
 
             let wav = try WavFile.readMono16k(clip.fileURL)
             let pacer = ChunkPacer(onChunk: { chunk, _ in driver.injectAudio(samples: Array(chunk)) })

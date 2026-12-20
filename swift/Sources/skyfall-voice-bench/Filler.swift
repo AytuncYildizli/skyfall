@@ -37,6 +37,9 @@ struct FillerClip {
     var fileURL: URL
     var expected: [String]
     var acceptable: [BenchAction]?
+    /// The parent clip id when this is a follow-up; the bench skips the
+    /// reset between the pair so the context carries over.
+    var followUpOf: String? = nil
 }
 
 struct FillerPart: Decodable {
@@ -207,7 +210,8 @@ struct Filler: AsyncParsableCommand {
                         fileURL: dir.appendingPathComponent(entry.wavFileName(noise: noise)),
                         expected: entry.expectedRequests,
                         acceptable: entry.acceptableFirstActions.isEmpty
-                            ? nil : entry.acceptableFirstActions
+                            ? nil : entry.acceptableFirstActions,
+                        followUpOf: entry.followUpOf
                     )
                 }
             }
@@ -294,7 +298,11 @@ struct Filler: AsyncParsableCommand {
         for clip in clips {
             driver.treeFileOverride = clip.tree.map { resolveBenchPath($0, root: paths.root) }
             driver.frontAppOverride = clip.front.map { FrontAppInfo(name: $0, bundleId: nil) }
-            driver.resetVoiceState()
+            // A follow-up clip continues its parent's request: the reset is
+            // skipped so the front app and the recent decision carry over.
+            if clip.followUpOf == nil {
+                driver.resetVoiceState()
+            }
             let requestsBefore = tap.count()
             let recordsBefore = driver.completedTimelineRecords.count
 

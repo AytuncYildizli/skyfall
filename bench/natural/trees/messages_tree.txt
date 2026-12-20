@@ -1,0 +1,25 @@
+# Messages conversation list frontmost, 1440x900 points. Menu bar, sidebar,
+# the conversation list and the reading pane (round 11 natural-command
+# fixtures).
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Messages|30|0|66|24
+AXMenuBarItem|File|102|0|30|24
+AXMenuBarItem|Edit|138|0|30|24
+AXMenuBarItem|View|174|0|34|24
+AXMenuBarItem|Window|214|0|54|24
+AXMenuBarItem|Help|274|0|34|24
+# Sidebar
+AXButton|Inbox|20|80|140|24
+AXButton|Sent|20|110|140|24
+AXButton|Archived|20|140|140|24
+# Conversation list
+AXStaticText|Landlord|180|120|260|22
+AXStaticText|Dentist|180|160|260|22
+AXStaticText|Sam|180|200|260|22
+# Reading pane
+AXStaticText|Sam: coffee on Saturday?|460|120|420|22
+AXStaticText|Dentist: checking in about Friday|460|160|420|22
+AXButton|Reply|460|300|70|24
+AXButton|Forward|540|300|80|24
+AXTextField|Message|460|700|600|28
