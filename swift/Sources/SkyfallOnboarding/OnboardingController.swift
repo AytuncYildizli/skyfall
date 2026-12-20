@@ -108,7 +108,9 @@ public final class OnboardingController {
             window.center()
             self.window = window
         }
-        NSApp.activate(ignoringOtherApps: true)
+        // A real app while setup is open: Dock icon, ⌘Tab, focus returns
+        // here from the privacy prompts and System Settings.
+        if let window { WindowPresence.track(window) }
         window?.makeKeyAndOrderFront(nil)
     }
 

@@ -333,6 +333,7 @@ final class SettingsController {
 
     func show() {
         if let window {
+            WindowPresence.track(window)
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -367,8 +368,8 @@ final class SettingsController {
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
+        WindowPresence.track(window)
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
     }
 }
 
