@@ -52,19 +52,33 @@ if [[ $dry -eq 0 ]]; then
 		echo "  xcrun notarytool store-credentials '$profile' \\" >&2
 		echo "    --apple-id you@example.com --team-id TEAMID \\" >&2
 		echo "    --password <app-specific-password>" >&2
+		echo "or with an App Store Connect API team key:" >&2
+		echo "  xcrun notarytool store-credentials '$profile' --key <AuthKey.p8> --key-id <KEYID> --issuer <issuer-uuid>" >&2
 		exit 1
 	fi
 fi
 
-echo "==> notarytool submit $dmg (profile: $profile)"
-run xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait
+app="$root/build/$APP_NAME.app"
+zip="$root/build/$APP_NAME-app.zip"
+[[ -d "$app" ]] || { echo "missing $app - run scripts/build_app.sh --release and scripts/sign_app.sh first" >&2; exit 1; }
 
-echo "==> stapler staple $dmg"
+# 1. Notarize the app itself and staple its ticket, so the app passes
+#    Gatekeeper offline wherever it is copied (not only inside the DMG).
+echo "==> notarize the app ($zip, profile: $profile)"
+run rm -f "$zip"
+run ditto -c -k --keepParent "$app" "$zip"
+run xcrun notarytool submit "$zip" --keychain-profile "$profile" --wait --timeout 30m
+run xcrun stapler staple "$app"
+run rm -f "$zip"
+
+# 2. Rebuild the DMG around the stapled app (make_dmg.sh signs the image),
+#    notarize the DMG and staple it.
+echo "==> rebuild, notarize and staple $dmg"
+run "$root/scripts/make_dmg.sh"
+run xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait --timeout 30m
 run xcrun stapler staple "$dmg"
 
-echo "==> spctl --assess --type execute $dmg"
-if [[ $dry -eq 1 ]]; then
-	printf '    spctl --assess --type execute --verbose=2 %s\n' "$dmg"
-else
-	spctl --assess --type execute --verbose=2 "$dmg"
-fi
+# 3. Gatekeeper: the DMG is assessed as a signed disk image, the app as code.
+echo "==> spctl"
+run spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+run spctl --assess --type execute --verbose=2 "$app"

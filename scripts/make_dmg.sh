@@ -31,4 +31,18 @@ ln -s /Applications "$staging/Applications"
 echo "==> hdiutil create $dmg"
 hdiutil create -volname "$APP_NAME" -srcfolder "$staging" -ov -format UDZO "$dmg"
 
+# Sign the disk image itself with the same Developer ID (notarization of the
+# DMG and Gatekeeper's check of a downloaded DMG both expect a signed image).
+identity="${SIGN_IDENTITY:-}"
+if [[ -z "$identity" ]]; then
+	identity="$(security find-identity -v -p codesigning 2>/dev/null |
+		awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+fi
+if [[ -n "$identity" ]]; then
+	echo "==> codesign $dmg"
+	codesign --force --sign "$identity" --timestamp "$dmg"
+else
+	echo "==> no Developer ID identity found; DMG left unsigned" >&2
+fi
+
 ls -lh "$dmg"

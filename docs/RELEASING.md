@@ -81,6 +81,21 @@ xcrun notarytool store-credentials skyfall-notary \
   --password <app-specific-password>
 ```
 
+Or with an App Store Connect API **team** key (Users and Access → Integrations →
+App Store Connect API → Team Keys; the Issuer ID is the UUID above the keys list —
+individual keys are not accepted by notarytool without an issuer):
+
+```sh
+xcrun notarytool store-credentials skyfall-notary \
+  --key ~/.appstoreconnect/private_keys/AuthKey_<KEYID>.p8 \
+  --key-id <KEYID> --issuer <issuer-uuid>
+```
+
+`scripts/notarize.sh` then notarizes and staples the app, rebuilds and signs the
+DMG around the stapled app, notarizes and staples the DMG, and checks both with
+`spctl` (`--type open --context context:primary-signature` for the DMG,
+`--type execute` for the app).
+
 The profile name defaults to `skyfall-notary`; override with the
 `NOTARY_PROFILE` environment variable. `scripts/notarize.sh` checks the
 profile and prints these instructions when it is missing.
