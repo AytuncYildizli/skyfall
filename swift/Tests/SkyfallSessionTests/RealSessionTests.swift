@@ -556,6 +556,23 @@ final class FakeModel: Model, @unchecked Sendable {
         #expect(requestTexts(collector2.all) == ["Show me the weather"])
     }
 
+    @Test("A fragment held after the audio feed ended goes through at once")
+    func fragmentAfterEndOfAudio() async throws {
+        // The feed ended: nothing can join the fragment, so it does not wait
+        // out the window (round 11b item 7 - the whole latency tail of the
+        // natural set was fragments held across a clip's end of audio).
+        let (session, driver) = makeSession()
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.joinWindowMs = 300
+        let collector = startCollecting(session)
+        driver.endOfAudio()
+        driver.routeFinal("Show me")
+        try await collector.waitUntil { events in
+            events.contains { if case .requestStarted = $0 { true } else { false } }
+        }
+        #expect(requestTexts(collector.all) == ["Show me"])
+    }
+
     @Test("A yes/no final answers a pending confirmation instead of starting a request")
     func answerToConfirmation() async throws {
         // Preview: a spoken yes accepts the preview (nothing runs), "no"

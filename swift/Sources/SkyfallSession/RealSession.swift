@@ -277,6 +277,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// kept for the join window while the rest of the utterance may follow.
     private var heldFragment: HeldFragment?
     private var heldFragmentSeq = 0
+    /// Round 11b item 7: the audio feed ended (endOfAudio). A fragment held
+    /// from here on can never be joined - no later segment can arrive - so
+    /// it goes through at once instead of waiting out the join window.
+    private var audioEnded = false
     /// The question of a pending yes/no `ask`: the next yes/no final is its
     /// answer, not a new request.
     private var pendingAsk: String?
@@ -589,6 +593,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let proceed = withLock { () -> Bool in
             if micStarting || mic != nil { return false }
             micStarting = true
+            audioEnded = false
             return true
         }
         guard proceed else { return }
@@ -997,11 +1002,21 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let id: Int
         let window: Double
         let maxHold: Double
-        (id, window, maxHold) = withLock {
+        let ended: Bool
+        (id, window, maxHold, ended) = withLock {
             heldFragmentSeq += 1
             let newId = heldFragmentSeq
             heldFragment = HeldFragment(id: newId, text: text, heldAtMs: uptimeMs())
-            return (newId, joinWindowMs, max(maxHoldMs, joinWindowMs))
+            return (newId, joinWindowMs, max(maxHoldMs, joinWindowMs), audioEnded)
+        }
+        // Round 11b item 7: the feed ended while this fragment was being
+        // held - the end-of-audio release was queued before this final got
+        // routed, or ran and found nothing yet. Nothing can join the
+        // fragment any more, so it goes through now instead of waiting out
+        // the window.
+        if ended {
+            releaseHeldFragment(onlyIfQuiet: false)
+            return
         }
         vadDebugLog("final: fragment held (\(text))")
         Task.detached { [weak self] in
@@ -2325,8 +2340,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The audio feed ended (mic off, or a replay finished): flush the VAD's
     /// buffered tail so a segment that never saw its silence threshold still
     /// closes - a replayed fixture can end before the 300 ms of silence the
-    /// VAD waits for.
+    /// VAD waits for - and a fragment held from here on can no longer be
+    /// joined (round 11b item 7).
     public func endOfAudio() {
+        withLock { audioEnded = true }
         guard let voice = withLock({ voice }) else { return }
         if let segment = voice.vad.flush() {
             vadDebugLog("endOfAudio pop start=\(segment.start) count=\(segment.samples.count)")
@@ -2407,6 +2424,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             speculativeJob?.task.cancel()
             speculativeJob = nil
             heldFragment = nil
+            audioEnded = false
             pendingAsk = nil
             pendingAskLabel = nil
             followUpRecord = nil
