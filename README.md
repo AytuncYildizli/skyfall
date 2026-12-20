@@ -26,28 +26,44 @@ Skyfall itself never sends model inputs to a hosted service.
 
 ## The app
 
-`scripts/build_app.sh --release` assembles `build/Skyfall.app`: a menu-bar
-extra with two non-activating panels (a status bar above the Dock, an answer
-card above it), a settings window (model threshold, microphone, global
-shortcuts), and an onboarding window that walks a first-time user through:
+`scripts/build_app.sh --release` assembles and signs `build/Skyfall.app`: a
+menu-bar extra with two non-activating panels (a status bar above the Dock, an
+answer card above it), a settings window, and an onboarding window that walks
+a first-time user through:
 
 1. **Welcome** — what the agent is and what stays on the Mac.
-2. **Permissions** — Accessibility (tree walk) and Screen Recording (capture).
-3. **Download** — the required Gemma 4 E2B Core AI model (~3.2 GB), then
+2. **Download** — the required Gemma 4 E2B Core AI model (~3.2 GB), then
    choose the recommended Parakeet voice model (~500 MB) or skip voice for
-   now. Only selected files download; Settings can reopen this choice later.
-   Downloads use the URLs and SHA-256 hashes pinned in `config/models.lock`,
-   with resume, checksum verification and disk-space checks.
-4. **Prepare** — first-run device compilation (~25 s cold, cached after).
+   now. Only selected files download; "Manage downloads…" in the Skyfall menu
+   or Settings reopens this choice later. Downloads use the URLs and SHA-256
+   hashes pinned in `config/models.lock`, with resume, checksum verification
+   and disk-space checks.
+3. **Prepare** — first-run device compilation (~25 s cold, cached after).
+4. **Permissions** — Accessibility (tree walk), Screen Recording (capture,
+   requested through ScreenCaptureKit) and an optional Microphone. A Screen
+   Recording grant applies only to a new process, so the step offers a
+   relaunch once it has been requested.
 5. **Try it** — one request against the live screen.
-6. **Done** — the menu bar is live.
+6. **Start** — the menu bar is live.
+
+Settings holds the confidence presets (Cautious, Balanced, Faster) with an
+advanced slider, the confirmation toggles ("also ask before opening or
+switching apps", "also ask before routine clicks, typing, and scrolling";
+irreversible actions always confirm), the voice-input toggle, a
+last/recent-median response readout, model management ("Manage downloads…",
+"Remove downloaded models…") and the fixed shortcut list.
 
 ![Onboarding: welcome](bench/gui/onboarding/welcome-light.png)
 ![Onboarding: permissions](bench/gui/onboarding/permissions-dark.png)
 
 The bar and the card never take focus: showing, updating and clicking keeps
 the user's frontmost app frontmost, and Skyfall never appears in its own screen
-captures. A typed request field becomes key only while the user is typing.
+captures. A typed request field becomes key only while the user is typing. The
+target chip names the frontmost app and window with the request; its thumbnail
+is captured off the request path and arrives as an update. Skyfall is an
+accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,
+and becomes a regular app while the setup or Settings window is open, so focus
+can return to it from the privacy prompts and System Settings.
 
 ![Light](docs/images/demo-light.png)
 ![Dark](docs/images/demo-dark.png)
@@ -65,10 +81,13 @@ captures. A typed request field becomes key only while the user is typing.
   `.venv-litert/`.
 - **Runtime libraries:** `scripts/fetch_runtime.sh` downloads the pinned PyPI
   wheels (LiteRT-LM + Apple Core AI dispatch) and the sherpa-onnx 2.0.4
-  macOS arm64 tarball, extracts the dylibs the bundle ships into
-  `build/runtime/`, and pins their SHA-256 in `config/runtime.lock`.
+  macOS arm64 tarball, extracts the four dylibs the bundle ships into
+  `build/runtime/` (`liblitert-lm`, `libLiteRtDispatch_AppleCoreAI`,
+  `libsherpa-onnx-c-api`, `libonnxruntime`), and pins their SHA-256 in
+  `config/runtime.lock`.
 - **Voice (optional):** Parakeet TDT 0.6B v3 int8 + Silero VAD v5, also
-  pinned in `config/models.lock`; the bundle ships the sherpa-onnx c-api dylib.
+  pinned in `config/models.lock`; the bundle ships the sherpa-onnx c-api
+  dylib and its `libonnxruntime`.
 
 The first model run compiles the decode graph for the device (~25 s). With a
 warm engine the model loads in ~2–3 s from the persistent cache under
@@ -85,12 +104,16 @@ capture. `swift-argument-parser` is the only third-party package dependency.
 cd swift
 swift build -c release            # -> swift/.build/release/skyfall
 swift test                        # unit tests; real-model tests skip
-SKYFALL_REAL_MODEL=1 swift test   # + the three real-model tests
+SKYFALL_REAL_MODEL=1 swift test   # + the two real-model tests
 
 ../scripts/build_app.sh --release # -> build/Skyfall.app
 open build/Skyfall.app
 ```
 
+`build_app.sh` signs the bundle as it assembles it, so privacy grants survive
+rebuilds: `SIGN_IDENTITY`, else the keychain's first Developer ID Application
+identity, else the self-signed "Skyfall Local Development" identity from
+`scripts/setup_local_codesign.sh`, else ad-hoc (grants reset every rebuild).
 The release chain — runtime fetch, icon, bundle, Developer ID signing,
 notarization, DMG — is documented step by step in [docs/RELEASING.md](docs/RELEASING.md).
 
@@ -137,6 +160,11 @@ Vision is grounding for the click route, not a fallback for "the tree has no
 element": a miss on the tree routes to ask/decline like any other route
 answer.
 
+Repeated requests in one conversation reuse work: the live AX walk is cached
+behind an AX observer (`TreeFreshness`) until the front app's focus, window,
+value or layout notifications fire, and vision grounding/answers are cached
+by screenshot SHA-256 plus target (`VisionCache`).
+
 Irreversible words in the task or label (`delete`, `submit`, `empty trash`, …)
 set `needs_confirmation`; the cascade reports it and never auto-acts,
 regardless of confidence.
@@ -174,7 +202,17 @@ Four candidates are timed against them — Apple SpeechAnalyzer behind a Silero
 VAD gate, and sherpa-onnx running Whisper base, Moonshine tiny and Parakeet
 TDT 0.6B v3 int8 — in `bench/voice/RESULTS.md`, with every binary's SHA-256 in
 `bench/voice/ASSETS.md`. Parakeet behind the VAD gate is the recommendation:
-sub-300 ms end-of-speech-to-transcript medians inside the 300 ms threshold.
+clean-set WER 0.000 with 100 % exact paced transcripts, and a 398 ms median
+endpoint at the 300 ms VAD silence threshold.
+
+`bench/voice/E2E.md` feeds paced WAV files through the real session and times
+speech end → preview end to end. With speculation and the window thumbnail
+moved off the request path, the decision median falls 2275.7 → 293.2 ms and
+speech end → preview 2393.1 → 336.5 ms (round 10b); a stable partial that
+already completes the request closes the segment before the 300 ms silence
+threshold (early endpoint). When the voice models are missing or the default
+input is digitally silent, the bar names the missing part or the input device
+and points to "Manage downloads…" or Sound settings.
 
 ## Benchmarks
 
@@ -205,6 +243,12 @@ Recorded 2026-12-20, Apple M4 Pro, release build, 30 runs per scenario:
 
 Everyday totals (11 cases): CORRECT_INSTANT 10 · NOT_MEASURABLE_IN_PREVIEW 1.
 
+The speed table is the cascade without the reuse caches. In the round-10 run
+with `--vision-cache` against an unchanged screen, the click scenario drops
+1129 → 381 ms (runs 2–30 serve the cached point), and an observer-backed live
+AX walk drops 37 ms → 0 ms after the first walk
+(`skyfall-voice-bench tree-walk --runs 30`); `bench/voice/E2E.md` records both.
+
 A 17-task evaluation (`scripts/eval_cascade.sh`, against
 `tests/fixtures/safari_tree.txt`) reproduces the full cascade table: correct
 picks, fallthroughs, abstentions, the confirmation check and per-stage
@@ -217,18 +261,25 @@ point and `needs_confirmation` on every compared task, max |Δp| 0.00e+00.
 
 ```
 config/          app.env (bundle identity, pins), models.lock, runtime.lock
-scripts/         build, sign, notarize, dmg, icon, runtime fetch, benches
+scripts/         build, sign, notarize, dmg, icon, runtime fetch, local
+                 codesign setup, benches
 swift/
   Sources/
-    SkyfallCore/       AX walk, cascade, grammar, router, safety, model backend
+    SkyfallCore/       AX walk + observer cache, cascade, grammar, router,
+                       safety, vision cache, model backend
     SkyfallLiteRT/     dlopen bindings to liblitert-lm.dylib
-    SkyfallVoice/      sherpa-onnx bindings, VAD, voice fixtures + manifest
+    CSherpaOnnx/       C headers for the sherpa-onnx dylibs
+    SkyfallVoice/      VAD, voice engine, voice fixtures + manifest
+    SherpaLayoutProbe/ C-vs-Swift struct layout checks
     SkyfallSession/    the session layer: events, snapshots, drivers
-    SkyfallOnboarding/ download manager, models.lock parsing, onboarding UI
+    SkyfallOnboarding/ download manager, permissions, models.lock parsing,
+                       onboarding UI
     SkyfallApp/        the menu-bar app: bar, card, settings, onboarding
     skyfall/           the CLI
-  Tests/               core, session, voice suites
-bench/           everyday/speed fixtures + results, voice fixtures + RESULTS
+    skyfall-voice-bench/  voice, E2E and tree-walk benchmarks
+  Tests/               core, session, voice, onboarding suites
+bench/           everyday/speed fixtures + results, voice fixtures + RESULTS,
+                 E2E.md
 tests/fixtures/  safari tree + bench image for the eval and the tests
 docs/            RELEASING.md, parity-final.md, images/
 assets/          app icon source + .icns
@@ -238,14 +289,15 @@ assets/          app icon source + .icns
 
 `swift test` runs the core, session, voice and onboarding suites (download
 manager against a local test server, onboarding state machine, cascade and
-grammar). Three tests load the real model and skip unless
-`SKYFALL_REAL_MODEL=1`.
+grammar). Two tests (`RealModelTests`: element decision and vision grounding)
+load the real model and skip unless `SKYFALL_REAL_MODEL=1`.
 
 ## Scripts
 
 | Script | Purpose |
 |---|---|
-| `build_app.sh` | `swift build -c release` + assemble `build/Skyfall.app` |
+| `build_app.sh` | `swift build -c release` + assemble and locally sign `build/Skyfall.app` |
+| `setup_local_codesign.sh` | create the self-signed "Skyfall Local Development" identity so privacy grants survive rebuilds |
 | `fetch_runtime.sh` | pinned runtime dylibs → `build/runtime/` + `runtime.lock` |
 | `sign_app.sh` / `make_dmg.sh` / `notarize.sh` / `make_icon.sh` | the release chain (docs/RELEASING.md) |
 | `eval_cascade.sh` | the 17-task evaluation, one warm batch |

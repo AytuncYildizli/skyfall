@@ -18,7 +18,10 @@ config/models.lock      SHA-256 + URL of the model onboarding downloads
   pinned wheels from PyPI.
 - A **Developer ID Application** identity in the keychain, or accept the
   ad-hoc fallback for local verification builds (Gatekeeper will reject
-  ad-hoc builds until they are signed and notarized properly).
+  ad-hoc builds until they are signed and notarized properly). For local
+  development, run `scripts/setup_local_codesign.sh` once to create a
+  self-signed "Skyfall Local Development" identity instead: privacy grants
+  then survive rebuilds.
 - For the notarization step: the owner's Apple ID, team id and an
   app-specific password, stored once as a notarytool keychain profile
   (step 5).
@@ -58,6 +61,12 @@ Produces `build/Skyfall.app`. The script verifies `config/runtime.lock`,
 copies the four dylibs into `Contents/Frameworks/`, the icon and
 `models.lock` into `Contents/Resources/`, and writes `Info.plist` from
 `config/app.env`.
+
+`build_app.sh` also signs the bundle (local builds skip the secure timestamp
+so they work offline). Identity order: `SIGN_IDENTITY`, the keychain's first
+Developer ID Application identity, the self-signed "Skyfall Local Development"
+identity from `scripts/setup_local_codesign.sh`, then ad-hoc. Re-signing in
+step 4 replaces this with the release signature.
 
 ## 4. Sign
 
