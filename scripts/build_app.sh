@@ -12,10 +12,10 @@
 #
 # Without --release the script assembles from an existing
 # swift/.build/release/SkyfallApp (fast re-assembly); with --release it runs
-# `swift build -c release` first. Codesigned in place — ad-hoc when
-# SIGN_IDENTITY is empty, hardened runtime with the entitlements file when a
-# Developer ID identity is set; scripts/sign_app.sh and scripts/notarize.sh
-# do the release pass on top.
+# `swift build -c release` first. Codesigned in place — using the persistent
+# local identity when available, otherwise ad-hoc. Set SIGN_IDENTITY to use a
+# distribution identity; scripts/sign_app.sh and scripts/notarize.sh do the
+# release pass on top.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -169,9 +169,22 @@ PLIST
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 echo "==> codesign"
-sign_args=(--force --sign "${SIGN_IDENTITY:--}")
-if [[ -n "$SIGN_IDENTITY" ]]; then
-	sign_args+=(--options runtime --timestamp)
+sign_identity="${SIGN_IDENTITY:-}"
+local_identity="Skyfall Local Development"
+if [[ -z "$sign_identity" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$local_identity\""; then
+	sign_identity="$local_identity"
+	echo "    using persistent local signing identity"
+fi
+
+sign_args=(--force --sign "${sign_identity:--}")
+if [[ -n "$sign_identity" ]]; then
+	sign_args+=(--options runtime)
+	# Local identities have no timestamp server. Distribution identities do.
+	[[ "$sign_identity" == "$local_identity" ]] || sign_args+=(--timestamp)
+	for dylib in "$app"/Contents/Frameworks/*.dylib; do
+		[[ -f "$dylib" ]] || continue
+		codesign --force --sign "$sign_identity" --options runtime "$dylib"
+	done
 	[[ -f "$entitlements" ]] && sign_args+=(--entitlements "$entitlements")
 fi
 codesign "${sign_args[@]}" "$app"
