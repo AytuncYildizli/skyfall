@@ -571,6 +571,7 @@ final class FocusTest {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let demo: Bool
+    private let voiceHealth = VoiceHealth()
     private let focusTest: Bool
     private let logEvents: Bool
     /// Debug-only (live capture for the design review): leaves the panels'
@@ -712,9 +713,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the real session starts muted until the voice engine reports in.
         if demo { initialSnapshot.micEnabled = true }
         store.snapshot = initialSnapshot
+        voiceHealth.reset()
+        let checkVoice = !demo
         eventTask = Task { [weak self] in
             for await event in newSession.events {
                 self?.store.snapshot.apply(event)
+                if checkVoice, let self {
+                    // Missing voice models / a silent microphone: say so on
+                    // the bar, with the fix.
+                    self.voiceHealth.process(event, snapshot: &self.store.snapshot, modelsRoot: SkyfallCore.modelRoot())
+                }
                 if self?.logEvents == true {
                     // stderr: unbuffered, so the log keeps its order even
                     // when the run exits through a pipe.
@@ -892,6 +900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Demo mode", action: #selector(toggleDemo), keyEquivalent: "").target = self
         if onboarding != nil {
+            menu.addItem(withTitle: "Manage downloads…", action: #selector(manageDownloads), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Run onboarding again…", action: #selector(rerunOnboarding), keyEquivalent: "").target = self
         }
         menu.addItem(.separator())
@@ -968,5 +977,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func rerunOnboarding() {
         onboarding?.show()
+    }
+
+    /// The onboarding window at its download step: install or repair models
+    /// (the bar points here when voice models are missing).
+    @objc private func manageDownloads() {
+        onboarding?.show(startingAt: .download)
     }
 }

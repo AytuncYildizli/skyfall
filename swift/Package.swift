@@ -58,7 +58,7 @@ let package = Package(
         ),
         // Round 7: the session layer and the agent app.
         .target(name: "SkyfallSession", dependencies: ["SkyfallCore", "SkyfallVoice"]),
-        .executableTarget(name: "SkyfallApp", dependencies: ["SkyfallSession", "SkyfallOnboarding"]),
+        .executableTarget(name: "SkyfallApp", dependencies: ["SkyfallSession", "SkyfallOnboarding", "SkyfallVoice"]),
         .testTarget(name: "SkyfallCoreTests", dependencies: ["SkyfallCore"]),
         .testTarget(name: "SkyfallVoiceTests", dependencies: ["SkyfallVoice", "SherpaLayoutProbe"]),
         .testTarget(name: "SkyfallSessionTests", dependencies: ["SkyfallSession"]),
