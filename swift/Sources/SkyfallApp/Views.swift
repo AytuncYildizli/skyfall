@@ -22,15 +22,25 @@ public struct SkyfallBarView: View {
     public var onStop: () -> Void = {}
     /// Bring the target app/window forward (the ↗ arrow).
     public var onReveal: () -> Void = {}
+    /// Resume a live plan paused by physical takeover (explicit action only).
+    public var onResume: () -> Void = {}
+    /// Undo the latest live action where the platform allows it.
+    public var onUndo: () -> Void = {}
 
-    public init(snapshot: SessionSnapshot, onStop: @escaping () -> Void = {}, onReveal: @escaping () -> Void = {}) {
+    public init(
+        snapshot: SessionSnapshot, onStop: @escaping () -> Void = {},
+        onReveal: @escaping () -> Void = {}, onResume: @escaping () -> Void = {},
+        onUndo: @escaping () -> Void = {}
+    ) {
         self.snapshot = snapshot
         self.onStop = onStop
         self.onReveal = onReveal
+        self.onResume = onResume
+        self.onUndo = onUndo
     }
 
     public var body: some View {
-        if snapshot.isActive() || snapshot.state == .listening {
+        if snapshot.isActive() || snapshot.state == .listening || snapshot.liveMode {
             bar
         } else {
             SkyfallOrbView(state: snapshot.state)
@@ -50,6 +60,17 @@ public struct SkyfallBarView: View {
             }
             .accessibilityElement()
             .accessibilityLabel("Skyfall")
+
+            if snapshot.liveMode {
+                Text("Live")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.red))
+                    .accessibilityLabel("Live mode on")
+                    .accessibilityIdentifier("skyfall.live-badge")
+            }
 
             Divider().frame(height: 30)
 
@@ -76,7 +97,36 @@ public struct SkyfallBarView: View {
             WaveformView(level: snapshot.inputLevel, muted: !snapshot.micEnabled)
                 .frame(width: 62, height: 26)
 
-            if snapshot.request != nil {
+            if snapshot.paused {
+                Button(action: onResume) {
+                    Text("Resume")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .help("Resume the paused live plan")
+                .accessibilityLabel("Resume live plan")
+            }
+
+            if let offer = snapshot.undoOffer {
+                Button(action: onUndo) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(offer.shortcut.map { "\(offer.label) \($0)" } ?? offer.label)
+                            .font(.callout)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help(offer.label)
+                .accessibilityLabel(offer.label)
+            }
+
+            if snapshot.request != nil || snapshot.paused {
                 StopButtonView(onStop: onStop)
             }
         }
@@ -303,11 +353,16 @@ public struct SkyfallCardView: View {
     public var snapshot: SessionSnapshot
     public var confirm: () -> Void = {}
     public var cancel: () -> Void = {}
+    public var undo: () -> Void = {}
 
-    public init(snapshot: SessionSnapshot, confirm: @escaping () -> Void = {}, cancel: @escaping () -> Void = {}) {
+    public init(
+        snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
+        cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {}
+    ) {
         self.snapshot = snapshot
         self.confirm = confirm
         self.cancel = cancel
+        self.undo = undo
     }
 
     public var body: some View {
@@ -330,20 +385,25 @@ public struct SkyfallCardView: View {
             ActionBodyView(action: snapshot.proposedAction, confirm: confirm, cancel: cancel)
 
             if snapshot.confirming {
-                ConfirmStripView(action: snapshot.proposedAction, confirm: confirm, cancel: cancel)
+                ConfirmStripView(
+                    action: snapshot.proposedAction, details: snapshot.confirmDetails,
+                    liveMode: snapshot.liveMode,
+                    confirm: confirm, cancel: cancel
+                )
             }
 
             StepTrackerView(steps: snapshot.steps)
 
             Divider()
 
-            // Footer: undo (disabled in preview mode) + the local-model badge.
+            // Footer: undo (live actions where the platform allows it) +
+            // the local-model badge.
             HStack {
-                Button(action: {}) {
+                Button(action: undo) {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.uturn.backward")
                             .font(.system(size: 10, weight: .semibold))
-                        Text("Undo last action")
+                        Text(snapshot.undoOffer.map { "\($0.label) (\($0.shortcut ?? "Undo"))" } ?? "Undo last action")
                             .font(.callout)
                     }
                     .foregroundStyle(Color.accentColor)
@@ -352,10 +412,12 @@ public struct SkyfallCardView: View {
                 // still blocks clicks, keeps the help text and the AX state,
                 // but the accent does not dim (mock).
                 .buttonStyle(UndoLinkButtonStyle())
-                .disabled(true)
-                .help("Nothing to undo in preview mode")
+                .disabled(snapshot.undoOffer == nil)
+                .help(snapshot.undoOffer.map { "\($0.label) in \($0.appName ?? "the app")" } ?? "Nothing to undo")
                 .accessibilityLabel("Undo last action")
-                .accessibilityValue("Disabled: nothing to undo in preview mode")
+                .accessibilityValue(
+                    snapshot.undoOffer.map { "\($0.label)" } ?? "Disabled: nothing to undo"
+                )
 
                 Spacer()
 
@@ -490,10 +552,15 @@ private struct ActionBodyRow: View {
 /// injected).
 struct ConfirmStripView: View {
     var action: ProposedAction?
+    var details: ConfirmationDetails?
+    var liveMode: Bool = false
     var confirm: () -> Void
     var cancel: () -> Void
 
     private var confirmTitle: String {
+        if let details {
+            return "Confirm: \(details.summary)?"
+        }
         let name = action?.label ?? action?.visionTarget ?? "the action"
         switch action?.kind {
         case .some(.key): return "Confirm press \(action?.keys ?? "")?"
@@ -518,16 +585,23 @@ struct ConfirmStripView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Cancel confirmation")
-            Button(action: confirm) {
-                Text("Confirm")
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.accentColor))
-                    .foregroundStyle(.white)
+            if liveMode {
+                HardwareConfirmControl(action: confirm)
+                    .frame(width: 78, height: 24)
+                    .accessibilityLabel("Confirm click")
+                    .accessibilityHint("Needs a physical click or key press")
+            } else {
+                Button(action: confirm) {
+                    Text("Confirm")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Confirm click")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Confirm click")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -535,6 +609,78 @@ struct ConfirmStripView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.primary.opacity(0.05))
         )
+    }
+}
+
+/// Live-mode confirm control: only a hardware mouse click or key press
+/// activates it. AXPress and AppleScript return false and do nothing.
+private struct HardwareConfirmControl: NSViewRepresentable {
+    var action: () -> Void
+
+    func makeNSView(context: Context) -> HardwareConfirmNSView {
+        let view = HardwareConfirmNSView()
+        view.onConfirm = action
+        return view
+    }
+
+    func updateNSView(_ nsView: HardwareConfirmNSView, context: Context) {
+        nsView.onConfirm = action
+    }
+}
+
+final class HardwareConfirmNSView: NSView {
+    var onConfirm: (() -> Void)?
+
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Confirm click")
+        setAccessibilityEnabled(true)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        NSColor.controlAccentColor.setFill()
+        path.fill()
+        let text = "Confirm" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = text.size(withAttributes: attrs)
+        let origin = NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)
+        text.draw(at: origin, withAttributes: attrs)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard Self.isHardware(event) else { return }
+        onConfirm?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard Self.isHardware(event) else { return }
+        if event.keyCode == 36 || event.keyCode == 49 || event.keyCode == 76 {
+            onConfirm?()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        false
+    }
+
+    static func isHardware(_ event: NSEvent) -> Bool {
+        guard let cg = event.cgEvent else { return false }
+        let tag = cg.getIntegerValueField(.eventSourceUserData)
+        let state = Int32(cg.getIntegerValueField(.eventSourceStateID))
+        return !LiveConfirmationGate.isSoftwareEvent(userData: tag, sourceStateID: state)
     }
 }
 

@@ -112,12 +112,15 @@ final class PanelController {
         let barView = SkyfallBarView(
             snapshot: SessionSnapshot(),
             onStop: { PanelController.stopRequested?() },
-            onReveal: { PanelController.revealRequested?() }
+            onReveal: { PanelController.revealRequested?() },
+            onResume: { PanelController.resumeRequested?() },
+            onUndo: { PanelController.undoRequested?() }
         )
         let cardView = SkyfallCardView(
             snapshot: SessionSnapshot(),
             confirm: { PanelController.confirmRequested?() },
-            cancel: { PanelController.cancelRequested?() }
+            cancel: { PanelController.cancelRequested?() },
+            undo: { PanelController.undoRequested?() }
         )
         barHost = NSHostingView(rootView: barView)
         cardHost = NSHostingView(rootView: cardView)
@@ -144,6 +147,8 @@ final class PanelController {
     static var revealRequested: (() -> Void)?
     static var confirmRequested: (() -> Void)?
     static var cancelRequested: (() -> Void)?
+    static var resumeRequested: (() -> Void)?
+    static var undoRequested: (() -> Void)?
 
     func update(
         bar: SkyfallBarView, card: SkyfallCardView, pointer: PointerPreviewView?,
@@ -332,16 +337,27 @@ final class SettingsController {
     var confirmRoutineActions = UserDefaults.standard.bool(forKey: "skyfall.confirmRoutineActions") {
         didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
     }
+    var liveMode: Bool = LiveSettings().liveMode
     var lastActionMs: Double?
     var medianActionMs: Double?
     var onThresholdChange: ((Double) -> Void)?
     var onMicToggle: ((Bool) -> Void)?
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
+    var onLiveModeToggle: ((Bool) -> Void)?
     /// Round 9: onboarding re-run and model removal (nil when the app
     /// launched without onboarding, e.g. demo/focus-test).
     var onRerunOnboarding: (() -> Void)?
     var onRemoveModels: (() -> String)?
     var removalMessage: String?
+
+    /// The window a one-time explanation sheet attaches to.
+    var sheetWindow: NSWindow? {
+        window
+    }
+
+    func refresh() {
+        host?.rootView = makeView()
+    }
 
     func show() {
         if let window {
@@ -384,6 +400,7 @@ final class SettingsController {
                 self.confirmRoutineActions = $0
                 self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
             }),
+            liveMode: Binding(get: { self.liveMode }, set: { self.onLiveModeToggle?($0) }),
             lastActionMs: lastActionMs,
             medianActionMs: medianActionMs,
             removalMessage: Binding(get: { self.removalMessage }, set: {
@@ -406,6 +423,7 @@ private struct SettingsView: View {
     @Binding var micEnabled: Bool
     @Binding var confirmAppLaunches: Bool
     @Binding var confirmRoutineActions: Bool
+    @Binding var liveMode: Bool
     let lastActionMs: Double?
     let medianActionMs: Double?
     @Binding var removalMessage: String?
@@ -458,6 +476,16 @@ private struct SettingsView: View {
                     .foregroundStyle(.secondary)
 
                 Divider()
+                sectionTitle("Live control")
+                Toggle("Live mode", isOn: $liveMode)
+                Label(
+                    "Live mode lets Skyfall perform actions. You can pause it by taking over the mouse or keyboard, and stop it at any time. Irreversible actions need a physical click or key press.",
+                    systemImage: "hand.raised"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                Divider()
                 sectionTitle("Voice")
                 Toggle("Voice input", isOn: $micEnabled)
 
@@ -493,6 +521,7 @@ private struct SettingsView: View {
                 sectionTitle("Shortcuts")
                 shortcutRow("Type a request…", "Menu: Type a request…")
                 shortcutRow("Cancel request", "Esc Esc (twice within 600 ms)")
+                shortcutRow("Global stop", "⇧⌘Esc · Esc while acting")
             }
             .padding(20)
         }
@@ -535,6 +564,104 @@ private struct SettingsView: View {
             Spacer()
             Text(keys).font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+// MARK: - Action log
+
+/// The local action log window: read and clear the JSONL file under
+/// `~/Library/Application Support/Skyfall`. Never leaves the Mac.
+@MainActor
+final class ActionLogController {
+    private var window: NSWindow?
+    private var textView: NSTextView?
+    private let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
+
+    func show() {
+        if window == nil { makeWindow() }
+        reload()
+        window?.center()
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWindow() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 460),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered, defer: true
+        )
+        window.title = "Skyfall Action Log"
+        window.isReleasedWhenClosed = false
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        textView.autoresizingMask = [.width]
+        scroll.documentView = textView
+
+        let pathLabel = NSTextField(labelWithString: "Stored locally at ~/Library/Application Support/Skyfall/action-log.jsonl")
+        pathLabel.font = .systemFont(ofSize: 11)
+        pathLabel.textColor = .secondaryLabelColor
+        pathLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let clearButton = NSButton(title: "Clear log", target: self, action: #selector(clearLog))
+        clearButton.bezelStyle = .rounded
+        clearButton.translatesAutoresizingMaskIntoConstraints = false
+        let closeButton = NSButton(title: "Close", target: self, action: #selector(closeWindow))
+        closeButton.bezelStyle = .rounded
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = NSView()
+        content.addSubview(scroll)
+        content.addSubview(pathLabel)
+        content.addSubview(clearButton)
+        content.addSubview(closeButton)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            scroll.bottomAnchor.constraint(equalTo: pathLabel.topAnchor, constant: -10),
+            pathLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            pathLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+            clearButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
+            clearButton.centerYAnchor.constraint(equalTo: pathLabel.centerYAnchor),
+            closeButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            closeButton.centerYAnchor.constraint(equalTo: pathLabel.centerYAnchor),
+        ])
+        window.contentView = content
+        self.window = window
+        self.textView = textView
+    }
+
+    private func reload() {
+        let entries = ActionLog.shared.entries()
+        if entries.isEmpty {
+            textView?.string = "No actions logged yet."
+            return
+        }
+        textView?.string = entries.map { entry in
+            let target = entry.target.map { " target=\($0)" } ?? ""
+            let app = entry.app.map { " app=\($0)" } ?? ""
+            return "\(formatter.string(from: entry.timestamp))  [\(entry.result)]\(app)\(target)\n  request: \(entry.request)\n  action: \(entry.action)"
+        }.joined(separator: "\n\n")
+    }
+
+    @objc private func clearLog() {
+        ActionLog.shared.clear()
+        reload()
+    }
+
+    @objc private func closeWindow() {
+        window?.orderOut(nil)
     }
 }
 
@@ -682,6 +809,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panels: PanelController
     private var field = RequestFieldController()
     private var settings = SettingsController()
+    private var actionLog = ActionLogController()
+    private var liveSettings = LiveSettings()
     private var focusTestRunner: FocusTest?
     /// Round 9: first-run onboarding (live launches only).
     private var onboarding: OnboardingController?
@@ -693,8 +822,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tickTimer: Timer?
     private var subscriptions: [AnyCancellable] = []
 
-    // Global Esc-Esc-Esc... (double tap within 600 ms) cancel monitor.
+    // Global Esc-Esc-Esc... (double tap within 600 ms) cancel monitor,
+    // Esc while acting, and the global stop hotkey.
     private var globalMonitor: Any?
+    private var localMonitor: Any?
     private var lastEsc: Date?
 
     init(
@@ -719,6 +850,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.revealRequested = { [weak self] in self?.revealTarget() }
         PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
         PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }
+        PanelController.resumeRequested = { [weak self] in self?.resumeAction() }
+        PanelController.undoRequested = { [weak self] in self?.undoAction() }
 
         field.submit = { [weak self] text in self?.submitRequest(text) }
         settings.onThresholdChange = { [weak self] value in
@@ -729,6 +862,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let real = self?.driver as? RealSession else { return }
             real.confirmAppLaunches = confirmApps
             real.confirmRoutineActions = confirmRoutine
+        }
+        settings.liveMode = liveSettings.liveMode
+        settings.onLiveModeToggle = { [weak self] enabled in
+            self?.requestLiveModeChange(enabled)
         }
 
         installGlobalMonitor()
@@ -848,11 +985,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func stopRequest() {
-        session?.cancelCurrentRequest()
+        session?.globalStop()
     }
 
     private func confirmAction() {
-        session?.confirmPendingRequest()
+        _ = session?.confirmPendingRequest()
+    }
+
+    private func resumeAction() {
+        session?.resumeLiveRequest()
+    }
+
+    private func undoAction() {
+        _ = session?.undoLastAction()
     }
 
     private func revealTarget() {
@@ -870,12 +1015,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let bar = SkyfallBarView(
             snapshot: snapshot,
             onStop: { [weak self] in self?.stopRequest() },
-            onReveal: { [weak self] in self?.revealTarget() }
+            onReveal: { [weak self] in self?.revealTarget() },
+            onResume: { [weak self] in self?.resumeAction() },
+            onUndo: { [weak self] in self?.undoAction() }
         )
         let card = SkyfallCardView(
             snapshot: snapshot,
             confirm: { [weak self] in self?.confirmAction() },
-            cancel: { [weak self] in self?.session?.cancelCurrentRequest() }
+            cancel: { [weak self] in self?.session?.cancelCurrentRequest() },
+            undo: { [weak self] in self?.undoAction() }
         )
         let pointer: PointerPreviewView?
         if snapshot.isActive(), let action = snapshot.proposedAction {
@@ -888,7 +1036,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bar: bar, card: card, pointer: pointer,
             targetPid: snapshot.target?.pid ?? 0, hasPointer: hasPointer
         )
-        if snapshot.isActive() || snapshot.state == .listening {
+        if snapshot.isActive() || snapshot.state == .listening || snapshot.liveMode {
             panels.showBar()
         }
         if snapshot.isActive() {
@@ -971,16 +1119,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return } // Esc
             MainActor.assumeIsolated {
-                guard let self else { return }
-                let now = Date()
-                if let last = self.lastEsc, now.timeIntervalSince(last) < 0.6 {
-                    self.lastEsc = nil
-                    self.stopRequest()
-                } else {
-                    self.lastEsc = now
-                }
+                self?.handleEscapeKey(modifiers: event.modifierFlags)
             }
         }
+        // Local monitor for when one of Skyfall's own windows is key (settings,
+        // typed-request field, action log).
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            let handled = MainActor.assumeIsolated { self?.handleEscapeKey(modifiers: event.modifierFlags) ?? false }
+            return handled ? nil : event
+        }
+    }
+
+    /// Global stop hotkey (⇧⌘Esc), Esc while acting in live mode, and the
+    /// existing double-Esc cancel in preview.
+    @discardableResult
+    private func handleEscapeKey(modifiers: NSEvent.ModifierFlags) -> Bool {
+        let hotkey = modifiers.contains(.command) && modifiers.contains(.shift)
+        if hotkey {
+            stopRequest()
+            return true
+        }
+        if store.snapshot.liveMode && store.snapshot.isActive() {
+            stopRequest()
+            return true
+        }
+        let now = Date()
+        if let last = lastEsc, now.timeIntervalSince(last) < 0.6 {
+            lastEsc = nil
+            stopRequest()
+        } else {
+            lastEsc = now
+        }
+        return false
     }
 
     // MARK: Menu bar extra
@@ -993,6 +1164,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Mute microphone", action: #selector(toggleMute), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Live mode", action: #selector(toggleLiveMode), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Action log…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Demo mode", action: #selector(toggleDemo), keyEquivalent: "").target = self
@@ -1018,6 +1193,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let demoItem = menu.items.first(where: { $0.title == "Demo mode" || $0.title == "Demo mode ✓" }) {
             demoItem.title = demo ? "Demo mode ✓" : "Demo mode"
         }
+        if let liveItem = menu.items.first(where: { $0.title == "Live mode" }) {
+            liveItem.state = snapshot.liveMode ? .on : .off
+        }
+        if let stopItem = menu.items.first(where: { $0.title == "Stop" }) {
+            stopItem.isEnabled = snapshot.request != nil || snapshot.paused
+        }
     }
 
     @objc private func toggleBar() {
@@ -1026,6 +1207,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleMute() {
         setMicEnabled(!store.snapshot.micEnabled)
+    }
+
+    // MARK: Live control
+
+    private func requestLiveModeChange(_ enabled: Bool) {
+        if !enabled {
+            applyLiveMode(false)
+            return
+        }
+        if liveSettings.explanationSeen {
+            applyLiveMode(true)
+            return
+        }
+        openSettings()
+        let alert = NSAlert()
+        alert.messageText = "Turn on live mode?"
+        alert.informativeText = """
+        Live mode lets Skyfall perform actions on your Mac.
+
+        • Take over the mouse or keyboard at any time to pause it.
+        • Stop it with the Stop button, Esc while acting, or ⇧⌘Esc.
+        • Irreversible actions need a physical click or key press.
+        • Undo is offered after actions where the app allows it.
+        • Every action is logged locally on this Mac only.
+        """
+        alert.addButton(withTitle: "Turn On")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            let accepted = response == .alertFirstButtonReturn
+            if accepted {
+                self?.liveSettings.explanationSeen = true
+                self?.applyLiveMode(true)
+            } else {
+                self?.settings.liveMode = false
+                self?.settings.refresh()
+            }
+        }
+        if let window = settings.sheetWindow {
+            alert.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            completion(alert.runModal())
+        }
+    }
+
+    private func applyLiveMode(_ enabled: Bool) {
+        liveSettings.liveMode = enabled
+        settings.liveMode = enabled
+        settings.refresh()
+        if let session {
+            session.setLiveMode(enabled)
+        } else {
+            store.snapshot.liveMode = enabled
+        }
+        updateMenuState(snapshot: store.snapshot)
+    }
+
+    @objc private func toggleLiveMode() {
+        requestLiveModeChange(!store.snapshot.liveMode)
+    }
+
+    @objc private func menuStop() {
+        stopRequest()
+    }
+
+    @objc private func showActionLog() {
+        actionLog.show()
     }
 
     private func setMicEnabled(_ enabled: Bool) {
@@ -1046,6 +1294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
+        settings.liveMode = store.snapshot.liveMode
         settings.threshold = (driver as? RealSession)?.threshold ?? 0.5
         let performance = (driver as? RealSession)?.performanceSummary
         settings.lastActionMs = performance?.lastMs
