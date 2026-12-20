@@ -22,6 +22,7 @@ public struct OnboardingRootView: View {
 
     @State private var current: OnboardingStep
     @State private var permissions: PermissionSnapshot
+    @State private var screenRecordingRequested = false
     @State private var progress: [String: DownloadProgress]
     @State private var phase: DownloadPhase?
     @State private var runningArtifact: String?
@@ -197,55 +198,116 @@ public struct OnboardingRootView: View {
     }
 
     private var downloadStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Download the model")
-                .font(.system(size: 20, weight: .semibold))
-            Text("About \(controller.lock.model.first.map(\.sizeLabel) ?? "several GB") downloads from Hugging Face, verified with SHA-256 before it is used.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Choose your models")
+                    .font(.system(size: 20, weight: .semibold))
+                Text("About \(controller.lock.model.first.map(\.sizeLabel) ?? "several GB") downloads from Hugging Face, verified with SHA-256 before it is used.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
 
-            ForEach(selectedArtifacts) { artifact in
-                artifactCard(artifact)
-            }
+                ForEach(controller.lock.model) { artifact in
+                    artifactCard(artifact)
+                }
 
-            Toggle("Also download the voice models (Parakeet + VAD)", isOn: Binding(
-                get: { state.includeVoice },
-                set: { state.setIncludeVoice($0) }
-            ))
-            .disabled(busy)
-            .toggleStyle(.checkbox)
-
-            if selectedArtifacts.contains(where: \.gated) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("These files are gated: paste a Hugging Face access token (stored in the Keychain).")
-                        .font(.system(size: 12))
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Voice recognition")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Choose one voice option. You can change this later in Settings.")
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    SecureField("hf_…", text: $tokenDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 380)
+                    voiceChoice(
+                        title: "Parakeet TDT 0.6B int8",
+                        detail: "Recommended · best result in Skyfall’s voice benchmark · about \(voiceDownloadSize)",
+                        selected: state.includeVoice
+                    ) { state.setIncludeVoice(true) }
+                    voiceChoice(
+                        title: "Skip voice for now",
+                        detail: "Use typed requests. Add voice recognition later from Settings.",
+                        selected: !state.includeVoice
+                    ) { state.setIncludeVoice(false) }
                 }
-            }
 
-            if let downloadError {
-                Text(downloadError)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer()
-
-            HStack(spacing: 10) {
-                Button(busy ? "Pause" : (downloadsVerified ? "Re-download" : "Download")) {
-                    if busy { controller.manager.pause() } else { runDownloads() }
+                if state.includeVoice {
+                    ForEach(controller.lock.voice) { artifact in
+                        artifactCard(artifact)
+                    }
                 }
-                .disabled(busy == false && (downloadsVerified || !termsSatisfied))
-                if busy {
-                    Button("Resume") { runDownloads() }
-                        .disabled(runningArtifact == nil)
+
+                if selectedArtifacts.contains(where: \.gated) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("These files are gated: paste a Hugging Face access token (stored in the Keychain).")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        SecureField("hf_…", text: $tokenDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 380)
+                    }
+                }
+
+                if let downloadError {
+                    Text(downloadError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 10) {
+                    Button(busy ? "Pause" : (downloadsVerified ? "Re-download" : "Download")) {
+                        if busy { controller.manager.pause() } else { runDownloads() }
+                    }
+                    .disabled(busy == false && (downloadsVerified || !termsSatisfied))
+                    if busy {
+                        Button("Resume") { runDownloads() }
+                            .disabled(runningArtifact == nil)
+                    }
                 }
             }
         }
+        .scrollIndicators(.automatic)
+    }
+
+    private var voiceDownloadSize: String {
+        let bytes = controller.lock.voice.reduce(Int64(0)) { $0 + $1.bytes }
+        let mb = Double(bytes) / 1_000_000
+        return String(format: "%.0f MB download", mb)
+    }
+
+    private func voiceChoice(
+        title: String, detail: String, selected: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.primary.opacity(selected ? 0.07 : 0.035))
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func artifactCard(_ artifact: ModelArtifact) -> some View {
@@ -381,8 +443,11 @@ public struct OnboardingRootView: View {
                 granted: permissions.screenRecording,
                 required: true,
                 open: { controller.permissions.openScreenRecordingSettings() },
-                request: { controller.permissions.requestScreenRecording() },
-                footnote: "Applies after a relaunch."
+                request: {
+                    screenRecordingRequested = true
+                    controller.permissions.requestScreenRecording()
+                },
+                footnote: "Turn on Skyfall in Screen & System Audio Recording (if it is missing, click + and add Skyfall.app), then relaunch."
             )
             permissionRow(
                 title: "Microphone",
@@ -392,7 +457,10 @@ public struct OnboardingRootView: View {
                 request: { Task { _ = await controller.permissions.requestMicrophone() } }
             )
 
-            if permissions.screenRecording {
+            // macOS applies a Screen Recording grant only to a new process:
+            // offer the relaunch once it has been requested and is still not
+            // visible to this one.
+            if screenRecordingRequested && !permissions.screenRecording {
                 Button("Relaunch Skyfall now") { controller.permissions.relaunch() }
             }
             Spacer()
@@ -518,6 +586,14 @@ public struct OnboardingRootView: View {
     private func scanInstalled() {
         guard controller.shouldRunInstalledScan(),
               !busy, runningArtifact == nil else { return }
+        // A recorded "verified" whose files are gone (removed by hand, or
+        // marked by the old shared-folder check) goes back to pending and
+        // through the scan again.
+        for artifact in selectedArtifacts where state.downloadStatuses[artifact.id] == .verified {
+            if !controller.manager.isPresent(artifact, modelsRoot: controller.modelsRoot) {
+                state.setDownloadStatus(.pending, for: artifact.id)
+            }
+        }
         let pending = selectedArtifacts.filter {
             state.downloadStatuses[$0.id] != .verified && checking[$0.id] == nil
         }

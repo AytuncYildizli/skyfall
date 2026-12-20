@@ -33,8 +33,10 @@ shortcuts), and an onboarding window that walks a first-time user through:
 
 1. **Welcome** — what the agent is and what stays on the Mac.
 2. **Permissions** — Accessibility (tree walk) and Screen Recording (capture).
-3. **Download** — the Gemma 4 E2B Core AI model (~3.2 GB) and the optional
-   voice stack, from the URLs and SHA-256 hashes pinned in `config/models.lock`,
+3. **Download** — the required Gemma 4 E2B Core AI model (~3.2 GB), then
+   choose the recommended Parakeet voice model (~500 MB) or skip voice for
+   now. Only selected files download; Settings can reopen this choice later.
+   Downloads use the URLs and SHA-256 hashes pinned in `config/models.lock`,
    with resume, checksum verification and disk-space checks.
 4. **Prepare** — first-run device compilation (~25 s cold, cached after).
 5. **Try it** — one request against the live screen.

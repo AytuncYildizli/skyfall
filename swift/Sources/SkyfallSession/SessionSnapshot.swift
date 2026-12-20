@@ -58,6 +58,12 @@ public struct SessionSnapshot: Sendable {
         switch event {
         case let .state(state):
             self.state = state
+            // Idle and listening again: a progress line from before ("Loading
+            // voice model…") is over; fall back to the default "Listening…".
+            // Errors stay until something replaces them.
+            if state == .listening, request == nil, !statusIsError {
+                statusText = nil
+            }
         case let .inputLevel(level):
             inputLevel = level
         case let .transcriptPartial(text):

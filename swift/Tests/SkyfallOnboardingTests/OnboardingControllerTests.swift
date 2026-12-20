@@ -168,12 +168,13 @@ final class OnboardingControllerTests: XCTestCase {
     }
 
     func testArchiveInstalledWhenDirectoryHoldsFiles() async throws {
-        let voice = modelsRoot.appendingPathComponent("voice/sherpa")
+        // The archive's single top-level directory, named after the archive.
+        let voice = modelsRoot.appendingPathComponent("voice/sherpa/sherpa")
         let subject = try controller([
             artifact(id: "voice", group: "voice", dest: "voice/sherpa", archive: "sherpa.tar.bz2")
         ])
-        // An extracted archive is installed when its directory holds files —
-        // no hashing needed.
+        // An extracted archive is installed when its extracted directory
+        // holds files — no hashing needed.
         try FileManager.default.createDirectory(at: voice, withIntermediateDirectories: true)
         try Data("dylib".utf8).write(to: voice.appendingPathComponent("libsherpa.dylib"))
         let full = await subject.checkInstalled(
@@ -187,6 +188,50 @@ final class OnboardingControllerTests: XCTestCase {
             subject.artifacts(includeVoice: true)
         ) { _, _ in }
         XCTAssertEqual(empty["voice"], false)
+    }
+
+    func testArchiveInSharedFolderNotInstalledBySiblings() async throws {
+        // Parakeet's dest is the shared voice/ folder. Other artifacts' files
+        // there (the VAD model, the runtime) must not count as Parakeet.
+        let voice = modelsRoot.appendingPathComponent("voice")
+        try FileManager.default.createDirectory(
+            at: voice.appendingPathComponent("sherpa-onnx"), withIntermediateDirectories: true)
+        try Data("vad".utf8).write(to: voice.appendingPathComponent("silero_vad_v5.onnx"))
+        let parakeet = artifact(
+            id: "parakeet", group: "voice", dest: "voice", archive: "parakeet-int8.tar.bz2")
+        let subject = try controller([parakeet])
+
+        let before = await subject.checkInstalled(subject.artifacts(includeVoice: true)) { _, _ in }
+        XCTAssertEqual(before["parakeet"], false, "sibling files are not the extracted model")
+        XCTAssertFalse(subject.manager.isPresent(parakeet, modelsRoot: modelsRoot))
+
+        let extracted = voice.appendingPathComponent("parakeet-int8")
+        try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: true)
+        try Data("encoder".utf8).write(to: extracted.appendingPathComponent("encoder.int8.onnx"))
+        let after = await subject.checkInstalled(subject.artifacts(includeVoice: true)) { _, _ in }
+        XCTAssertEqual(after["parakeet"], true)
+        XCTAssertTrue(subject.manager.isPresent(parakeet, modelsRoot: modelsRoot))
+    }
+
+    func testRemovingSharedFolderArchiveKeepsSiblings() throws {
+        let voice = modelsRoot.appendingPathComponent("voice")
+        let parakeet = artifact(
+            id: "parakeet", group: "voice", dest: "voice", archive: "parakeet-int8.tar.bz2")
+        let subject = try controller([parakeet])
+        let extracted = voice.appendingPathComponent("parakeet-int8")
+        try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: true)
+        try Data("encoder".utf8).write(to: extracted.appendingPathComponent("encoder.int8.onnx"))
+        // A file in voice/ that is not part of this lock (e.g. a user's own).
+        try Data("keep".utf8).write(to: voice.appendingPathComponent("notes.txt"))
+
+        _ = subject.removeDownloadedModels()
+
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: extracted.path), "the extracted model is removed")
+        XCTAssertTrue(
+            fm.fileExists(atPath: voice.appendingPathComponent("notes.txt").path),
+            "the shared folder's other contents survive"
+        )
     }
 
     // MARK: Removal
@@ -207,7 +252,7 @@ final class OnboardingControllerTests: XCTestCase {
         try Data(repeating: 7, count: 500).write(to: modelStaging)
         // The extracted archive directory and the archive's staged file.
         let sherpa = modelsRoot
-            .appendingPathComponent("voice/sherpa/sherpa-onnx-v2.0.4")
+            .appendingPathComponent("voice/sherpa/sherpa")
         try FileManager.default.createDirectory(at: sherpa, withIntermediateDirectories: true)
         try Data("dylib bytes".utf8).write(
             to: sherpa.appendingPathComponent("libsherpa.dylib"))

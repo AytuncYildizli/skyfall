@@ -111,18 +111,51 @@ public final class DownloadManager: @unchecked Sendable {
         modelsRoot.appendingPathComponent(artifact.dest)
     }
 
+    /// Where an artifact's content lives once installed: the single file, or
+    /// the archive's top-level directory inside `dest` (archives carry one
+    /// top-level directory named after the archive).
+    ///
+    /// `dest` alone says nothing for an archive: the Parakeet archive
+    /// extracts into the shared `voice/` folder, which also holds the VAD
+    /// model and the runtime. Checking `dest` marked Parakeet installed
+    /// before it was ever downloaded.
+    public func installedURL(_ artifact: ModelArtifact, modelsRoot: URL) -> URL {
+        let dest = destination(artifact, modelsRoot: modelsRoot)
+        guard let archive = artifact.archive else { return dest }
+        return dest.appendingPathComponent(Self.archiveStem(archive))
+    }
+
+    /// The archive's file name without its archive extension — the name of
+    /// the single top-level directory it extracts.
+    public static func archiveStem(_ name: String) -> String {
+        for suffix in [".tar.bz2", ".tbz2", ".tar.gz", ".tgz", ".tar"] where name.hasSuffix(suffix) {
+            return String(name.dropLast(suffix.count))
+        }
+        return name
+    }
+
+    /// A cheap presence check (no hashing): the archive's extracted directory
+    /// holds files, or the single file exists at its expected size. Used to
+    /// notice a recorded "verified" status whose files have since gone.
+    public func isPresent(_ artifact: ModelArtifact, modelsRoot: URL) -> Bool {
+        let url = installedURL(artifact, modelsRoot: modelsRoot)
+        if artifact.archive != nil {
+            let entries = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+            return !entries.isEmpty
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? nil
+        return size == artifact.bytes
+    }
+
     /// Already installed: a single-file artifact whose destination exists with
-    /// a matching SHA-256, or an archive whose destination directory holds
+    /// a matching SHA-256, or an archive whose extracted directory holds
     /// files. Re-onboarding — or a model copied in by hand — must not
     /// re-download.
     public func isInstalled(_ artifact: ModelArtifact, modelsRoot: URL) -> Bool {
-        let dest = destination(artifact, modelsRoot: modelsRoot)
         if artifact.archive != nil {
-            guard let entries = try? FileManager.default.contentsOfDirectory(
-                atPath: dest.path
-            ) else { return false }
-            return !entries.isEmpty
+            return isPresent(artifact, modelsRoot: modelsRoot)
         }
+        let dest = destination(artifact, modelsRoot: modelsRoot)
         guard FileManager.default.fileExists(atPath: dest.path) else { return false }
         return Self.sha256OfFile(dest) == artifact.sha256
     }
@@ -203,13 +236,14 @@ public final class DownloadManager: @unchecked Sendable {
         let task = session.dataTask(with: request)
         delegate.attach(to: task)
         activeTask.withLock { $0 = task }
-        task.resume()
 
-        // Pump the delegate queue until the task completes.
+        // Install the continuation before resuming: a cached or very fast
+        // response can complete on the delegate queue immediately.
         try await withTaskCancellationHandler(
             operation: {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     delegate.completion = continuation
+                    task.resume()
                 }
             },
             onCancel: {

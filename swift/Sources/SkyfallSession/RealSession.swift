@@ -64,6 +64,32 @@ final class CancelFlag: @unchecked Sendable {
     }
 }
 
+/// A decision prepared from a stable partial. It is only consumed after the
+/// final transcript normalizes to the same text.
+private struct SpeculativeResult: @unchecked Sendable {
+    let target: TargetInfo
+    let decision: Decision
+    let timings: Timings
+    /// The tree the decide ran against: a changed tree re-runs safety.
+    let treeFingerprint: String
+}
+
+private struct SpeculativeJob: Sendable {
+    let normalizedText: String
+    let startedAt: Double
+    let task: Task<SpeculativeResult?, Never>
+}
+
+/// A partial counts as a complete request when the instant-layer grammar
+/// parses it, or it opens with a verb and carries an object (round 10).
+func isCompleteRequest(_ text: String) -> Bool {
+    if SkyfallCore.parseRequest(text) != nil { return true }
+    let words = SkyfallCore.words(text)
+    guard words.count >= 2 else { return false }
+    return SkyfallCore.SELECTION_VERBS.contains(words[0])
+        || SkyfallCore.OPERATION_VERBS.contains(words[0])
+}
+
 /// The step-tracker title of one planned action.
 private func stepTitle(_ action: PlannedAction) -> String {
     switch action {
@@ -107,6 +133,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var treeFileOverride: URL?
     /// A screen image for the vision stage instead of a live capture.
     public var visionImageOverride: URL?
+    /// Round 10 phase 3: the AXObserver-backed tree freshness cache.
+    private let treeFreshness = TreeFreshness()
     /// Front-app override for the instant layer (tests).
     public var frontAppOverride: FrontAppInfo?
     /// Confidence floor for the model stage, like `ActArgs.threshold`.
@@ -115,10 +143,22 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// still confirmed by the cascade regardless of these preferences.
     public var confirmAppLaunches = false
     public var confirmRoutineActions = false
+    /// The thumbnail provider: `TargetReader.thumbnail` in production, a test's
+    /// image in tests. A provider set alongside the fixture-tree or front-app
+    /// override still captures — the override is the test seam.
+    public var thumbnailProvider: (@Sendable (Int32) async -> NSImage?)?
 
     /// Where the models live: the bundle's `models/` or the repo's (round 9).
     private let modelsRoot: URL
     private let ownPid = Int32(ProcessInfo.processInfo.processIdentifier)
+    private let vadDebugEnabled = ProcessInfo.processInfo.environment["SKYFALL_VAD_DEBUG"] != nil
+
+    private func vadDebugLog(_ message: String) {
+        guard vadDebugEnabled else { return }
+        FileHandle.standardError.write(
+            "[\(String(format: "%.1f", uptimeMs()))] \(message)\n".data(using: .utf8)!
+        )
+    }
 
     private let lock = NSLock()
     private var mic: MicSource?
@@ -147,6 +187,33 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var lastPartialMs: Double = 0
     private var lastLevelMs: Double = 0
     private var partialGeneration = 0
+    /// Absolute input samples since the current VAD was created/reset.
+    private var audioSamplesProcessed = 0
+    private var lastPartialText: String?
+    private var samePartialCount = 0
+    private var earlyEndpointTriggered = false
+    private var speculativeJob: SpeculativeJob?
+    /// The target chip last sent: a thumbnail capture that lands late must not
+    /// overwrite a newer chip for a different target.
+    private var currentTarget: TargetInfo?
+    /// The partial cadence in ms; the stable-partial speculation (round 10)
+    /// needs a 250 ms cadence, the round-6 design used 1 s.
+    public var partialIntervalMs: Double = 1000
+    /// A partial decode still running: a new partial is dropped while it does.
+    private var partialDecoding = false
+    /// VAD silence threshold in ms: 300 is round 6's recommendation; the
+    /// early-endpoint measurement runs 200.
+    public var vadSilenceMs: Double = 300
+    /// Round 10 phase 2: close the segment early on a stable complete
+    /// partial (the endpoint fires on text stability, not VAD silence).
+    public var earlyEndpoint: Bool = false
+    /// Round 10 phase 2: run a speculative decide from the stable partial
+    /// while the utterance is still open.
+    public var speculativeDecide: Bool = false
+
+    // Round 10: the per-utterance stage timeline.
+    var timeline: UtteranceTimeline?
+    private var completedTimelines: [UtteranceRecord] = []
 
     public init(micEnabled: Bool = true, modelsRoot: URL? = nil) {
         self.micEnabled = micEnabled
@@ -178,6 +245,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     public func cancelCurrentRequest() {
         guard let active = withLock({ request }) else { return }
+        vadDebugLog("cancel: \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         if active.pendingConfirm {
             // Nothing is in flight; the pending confirmation is cancelled.
             withLock { request = nil }
@@ -200,7 +268,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             stopped.0?.stop()
             stopped.1?.reset()
-            withLock { pendingSpeech.removeAll() }
+            withLock {
+                pendingSpeech.removeAll()
+                partialDecoding = false
+                timeline = nil
+                audioSamplesProcessed = 0
+                lastPartialText = nil
+                samePartialCount = 0
+                earlyEndpointTriggered = false
+                speculativeJob?.task.cancel()
+                speculativeJob = nil
+            }
             send(.inputLevel(0))
             send(.state(.micMuted))
         }
@@ -272,8 +350,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if let existing = withLock({ voice }) { return existing }
         send(.statusText("Loading voice model…"))
         let root = self.modelsRoot
+        let silenceMs = self.vadSilenceMs
         let loaded = await Task.detached(priority: .userInitiated) {
-            try? VoiceEngine(modelsRoot: root)
+            try? VoiceEngine(modelsRoot: root, silenceMs: silenceMs)
         }.value
         guard let loaded else {
             send(.error("voice stack unavailable (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"))
@@ -297,23 +376,43 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 send(.inputLevel(rms))
             }
             guard let voice else { return }
+            if timeline == nil {
+                timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
+            }
             voice.vad.accept(samples)
+            audioSamplesProcessed += samples.count
+            if vadDebugEnabled, voice.vad.hasSegment {
+                vadDebugLog("hasSegment true")
+            }
             if voice.vad.hasSegment {
-                pendingSpeech.removeAll()
-                // Completed segments: pop here (fast), transcribe on the
-                // segment queue (the recognizer blocks for ~80 ms).
+                // The endpoint: a completed segment is queued (the VAD's
+                // Empty is inverted, so hasSegment is only true once the
+                // segment closes). Pop here (fast), transcribe on the
+                // segment queue (the recognizer blocks for ~80 ms); the
+                // segment's sample indices give the speech start and end.
                 while voice.vad.hasSegment, let segment = voice.vad.popSegment() {
                     segments.append(segment)
+                    vadDebugLog("pop start=\(segment.start) count=\(segment.samples.count)")
+                    timeline?.noteSegment(
+                        startSample: segment.start,
+                        endSample: segment.start + segment.samples.count
+                    )
+                    timeline?.noteEndpoint(at: timeline!.mark(now))
                 }
             } else {
                 pendingSpeech.append(contentsOf: samples)
-                // A speculative partial every second while speech buffers.
-                if now - lastPartialMs > 1000, pendingSpeech.count > 16000 {
+                // A speculative partial on the cadence while speech buffers;
+                // a decode still running drops the new partial.
+                if now - lastPartialMs > partialIntervalMs, pendingSpeech.count > 16000, !partialDecoding {
                     lastPartialMs = now
                     partialGeneration += 1
                     generation = partialGeneration
+                    // The whole utterance so far, not the drained remainder:
+                    // the next partial re-decodes everything the user has
+                    // said, so the text grows monotonically and stability is
+                    // two identical partials in a row on the cadence.
                     partial = pendingSpeech
-                    pendingSpeech.removeAll()
+                    partialDecoding = true
                 }
             }
         }
@@ -333,25 +432,177 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func processPartial(_ samples: [Float], generation: Int) {
-        guard withLock({ partialGeneration }) == generation else { return }
+        defer { withLock { partialDecoding = false } }
+        guard withLock({ partialGeneration }) == generation else {
+            vadDebugLog("partial drop: stale gen \(generation)")
+            return
+        }
+        let started = uptimeMs()
         guard let text = try? voice?.recognizer.transcribe(samples) else { return }
+        let decodeMs = uptimeMs() - started
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        send(.transcriptPartial(trimmed))
+        handleDecodedPartial(trimmed, decodeMs: decodeMs, started: started)
+    }
+
+    /// Stability detection, the speculation gate and the early endpoint, from
+    /// one decoded partial transcript (the mic cadence or the test seam).
+    func handleDecodedPartial(_ text: String, decodeMs: Double, started: Double) {
+        var stable = false
+        withLock {
+            if timeline == nil {
+                timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
+            }
+            guard let timeline else { return }
+            let at = timeline.mark(started)
+            timeline.notePartial(at: at, decodeMs: decodeMs, text: text, textEnabled: StageLog.shared.textEnabled)
+            let normalized = SkyfallVoice.normalizeText(text)
+            if !normalized.isEmpty, normalized == lastPartialText {
+                samePartialCount += 1
+            } else {
+                lastPartialText = normalized
+                samePartialCount = normalized.isEmpty ? 0 : 1
+                // A differing partial cancels a running speculation: the
+                // utterance is still growing.
+                if let speculativeJob, !normalized.isEmpty,
+                    speculativeJob.normalizedText != normalized
+                {
+                    speculativeJob.task.cancel()
+                    self.speculativeJob = nil
+                    timeline.speculation = "cancelled"
+                }
+            }
+            stable = samePartialCount >= 2
+            if stable { timeline.noteStable(at: at) }
+        }
+        send(.transcriptPartial(text))
+        guard stable else { return }
+        // Speculate and close early only on a complete request: a stable
+        // fragment ("open calculator") of a longer one must not decide.
+        guard isCompleteRequest(text) else { return }
+
+        if speculativeDecide { startSpeculativeDecision(text: text) }
+        if earlyEndpoint { closeEndpointEarly() }
+    }
+
+    /// Begin one background cascade when the partial is stable. A later
+    /// matching final transcript can reuse this result; a mismatch discards it.
+    private func startSpeculativeDecision(text: String) {
+        let normalized = SkyfallVoice.normalizeText(text)
+        guard !normalized.isEmpty else { return }
+        // Never speculate on irreversible requests: they wait for the final
+        // transcript (round 10 phase 2).
+        guard !SkyfallCore.needsConfirmation(task: normalized, label: "") else { return }
+        withLock {
+            guard request == nil, speculativeJob == nil else { return }
+            let startedAt = uptimeMs()
+            let task = Task.detached(priority: .userInitiated) { [weak self] () -> SpeculativeResult? in
+                guard let self else { return nil }
+                return await self.prepareSpeculativeDecision(text: text)
+            }
+            speculativeJob = SpeculativeJob(normalizedText: normalized, startedAt: startedAt, task: task)
+            timeline?.speculation = "started"
+        }
+    }
+
+    /// Force the VAD to emit its current speech before its normal silence
+    /// timeout. Called only after two identical partials.
+    private func closeEndpointEarly() {
+        let segment: [Float]? = withLock {
+            guard !earlyEndpointTriggered, let voice else { return nil }
+            earlyEndpointTriggered = true
+            // An empty flush means the VAD holds no speech yet: no endpoint,
+            // the VAD closes the segment itself when the silence arrives.
+            guard let segment = voice.vad.flush(), !segment.samples.isEmpty else { return nil }
+            timeline?.noteSegment(
+                startSample: segment.start,
+                endSample: segment.start + segment.samples.count
+            )
+            if let timeline { timeline.noteEndpoint(at: timeline.mark(uptimeMs())) }
+            return segment.samples
+        }
+        if let segment {
+            segmentQueue.async { [weak self] in self?.processSegment(segment) }
+        }
+    }
+
+    /// Run the same target/tree/cascade work as a request, without publishing
+    /// events. The result is cached until the matching final transcript arrives.
+    private func prepareSpeculativeDecision(text: String) async -> SpeculativeResult? {
+        let target = await TargetReader.read(excludePid: ownPid)
+        var timings = Timings()
+        var elements: [Element]
+        do {
+            if let treeFile = treeFileOverride {
+                elements = try parseTreeFile(treeFile)
+            } else {
+                let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
+                elements = tree.tree.elements
+                timings.axWalkMs = tree.walkMs
+            }
+        } catch { return nil }
+        if elements.count > maxModelIds { elements = shortlist(elements, task: text) }
+        let frontApp = frontAppOverride ?? (
+            target.pid > 0
+                ? FrontAppInfo(
+                    name: target.appName,
+                    bundleId: NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
+                )
+                : nil
+        )
+        var model: (any Model)? = modelOverride
+        do {
+            let decision = try cascadeDecide(
+                ActArgs(
+                    task: text, treeFile: treeFileOverride, image: visionImageOverride,
+                    threshold: threshold, noVision: true, shortlist: nil,
+                    model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                ),
+                elements: elements, frontApp: frontApp, model: &model,
+                timings: &timings, totalStarted: DispatchTime.now()
+            )
+            return SpeculativeResult(
+                target: target, decision: decision, timings: timings,
+                treeFingerprint: SkyfallCore.treeFingerprint(elements)
+            )
+        } catch { return nil }
     }
 
     private func processSegment(_ samples: [Float]) {
-        guard let text = try? voice?.recognizer.transcribe(samples) else { return }
+        guard !samples.isEmpty else { return }
+        let started = uptimeMs()
+        guard let text = try? voice?.recognizer.transcribe(samples) else {
+            vadDebugLog("segment: transcribe threw")
+            return
+        }
+        vadDebugLog("segment decode \(Int(uptimeMs() - started)) ms: \(text.prefix(40))")
+        let decodeMs = uptimeMs() - started
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        withLock {
+            timeline?.noteFinal(
+                at: started, decodeMs: decodeMs,
+                text: trimmed, textEnabled: StageLog.shared.textEnabled
+            )
+            lastPartialText = nil
+            samePartialCount = 0
+            earlyEndpointTriggered = false
+        }
         send(.transcriptFinal(trimmed))
         // Barge-in stop words (round 6's three): stop or wait. SkyfallCore
         // has its own internal STOP_WORDS for rule matching; qualify.
         if SkyfallVoice.STOP_WORDS.contains(trimmed.lowercased()) {
             cancelCurrentRequest()
+            // A stop word can arrive with no request in flight (barge-in
+            // before any submit): seal here or the timeline never closes.
+            withLock { sealTimelineLocked(reason: "stop") }
             return
         }
-        guard !withLock({ request != nil }) else { return }
+        if let active = withLock({ request }) {
+            vadDebugLog("segment: request already active, dropped (active \(active.info.id.prefix(8)): \(active.info.text.prefix(30)))")
+            return
+        }
         submitRequest(trimmed)
     }
 
@@ -361,17 +612,32 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public func submitRequest(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard let active = withLock({ () -> ActiveRequest? in
+        guard let (active, speculative) = withLock({ () -> (ActiveRequest, SpeculativeJob?)? in
             if request != nil { return nil }
             let active = ActiveRequest(info: RequestInfo(id: UUID().uuidString, text: trimmed))
             request = active
-            return active
-        }) else { return }
+            // A typed request has no mic timeline; the speech anchors stay
+            // unset and the decision anchors carry the latency.
+            let started = self.timeline ?? UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
+            self.timeline = started
+            let candidate = speculativeJob
+            let matching = candidate.flatMap {
+                $0.normalizedText == SkyfallVoice.normalizeText(trimmed) ? $0 : nil
+            }
+            speculativeJob = nil
+            if speculativeDecide { started.speculation = matching == nil ? "miss" : "pending" }
+            started.noteDecisionStart(at: started.mark(matching?.startedAt ?? uptimeMs()))
+            self.vadDebugLog("submit: \(trimmed.prefix(40))")
+            return (active, candidate)
+        }) else {
+            vadDebugLog("submit dropped: request active")
+            return
+        }
 
         send(.state(.acting))
         send(.requestStarted(id: active.info.id, text: active.info.text))
         Task.detached(priority: .userInitiated) { [weak self] in
-            await self?.runRequest(active)
+            await self?.runRequest(active, speculative: speculative)
         }
     }
 
@@ -379,6 +645,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         withLock {
             if request?.info.id == active.info.id { request = nil }
         }
+        vadDebugLog("finish \(status): \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         send(.responseDone(status))
     }
 
@@ -387,8 +654,44 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         finish(active, .failed)
     }
 
-    private func runRequest(_ active: ActiveRequest) async {
+    /// Send the target chip, record it as the current one, and start the
+    /// thumbnail capture off the critical path: the decision never waits for
+    /// it. When the image lands, an updated `.target` replaces the chip; on
+    /// timeout the chip simply keeps its name. A fixture tree or a front-app
+    /// override (bench, eval) skips the capture: those runs have no Screen
+    /// Recording grant.
+    private func emitTarget(_ target: TargetInfo) {
+        withLock { currentTarget = target }
+        send(.target(target))
+        let provider = thumbnailProvider
+        guard target.pid > 0,
+            provider != nil || (treeFileOverride == nil && frontAppOverride == nil)
+        else { return }
+        let pid = target.pid
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            let image: NSImage?
+            if let provider {
+                image = await provider(pid)
+            } else {
+                image = await TargetReader.thumbnail(pid: pid)
+            }
+            guard let image else { return }
+            // A stale capture must not overwrite a newer chip.
+            guard let current = withLock({ currentTarget }), current.pid == pid else { return }
+            var updated = current
+            updated.windowThumbnail = image
+            send(.target(updated))
+        }
+    }
+
+    private func runRequest(_ active: ActiveRequest, speculative: SpeculativeJob? = nil) async {
         let requestStartedAt = DispatchTime.now().uptimeNanoseconds
+        // Every exit seals the timeline: a proposal waits for the renderer's
+        // handoff (with a grace period), anything else seals at once.
+        defer {
+            withLock { sealTimelineLocked(reason: "request") }
+    }
         func cancelled() -> Bool { active.cancelled.isSet }
         func checkCancelled() -> Bool {
             if cancelled() {
@@ -401,69 +704,128 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // Stage: Understand — the request was received.
         send(.stepsUpdated([Step(title: "Understand", status: .completed)]))
 
-        // The target chip: frontmost app, window title, thumbnail.
-        let target = await TargetReader.read(excludePid: ownPid)
-        send(.target(target))
-        if checkCancelled() { return }
-        send(.statusText("Finding target…"))
-        send(.progress(0.2))
-
-        // The tree: live AX walk (own panels excluded) or a fixture file.
-        var elements: [Element]
-        do {
-            if let treeFile = treeFileOverride {
-                elements = try parseTreeFile(treeFile)
-            } else {
-                elements = try liveTree(excludePid: ownPid).elements
-            }
-        } catch {
-            fail(active, "screen walk failed (\(error))")
-            return
-        }
-        if elements.count > maxModelIds {
-            elements = shortlist(elements, task: active.info.text)
-        }
-        send(.stepsUpdated([
-            Step(title: "Understand", status: .completed),
-            Step(title: "Find target", status: .current),
-        ]))
-        if checkCancelled() { return }
-        // The cascade may call the model; show it while it decides.
-        send(.stepsUpdated([
-            Step(title: "Understand", status: .completed),
-            Step(title: "Find target", status: .current, detail: "model"),
-        ]))
-
-        // The cascade itself: instant layer, rule match, router and route turns.
-        let frontApp = frontAppOverride ?? (
-            target.pid > 0
-                ? FrontAppInfo(
-                    name: target.appName,
-                    bundleId: NSRunningApplication(
-                        processIdentifier: target.pid
-                    )?.bundleIdentifier
-                )
-                : nil
-        )
-        var model: (any Model)? = modelOverride
+        var target: TargetInfo
         var timings = Timings()
         var decision: Decision
-        do {
-            decision = try cascadeDecide(
-                ActArgs(
+        var precomputed: SpeculativeResult?
+        var discardedDecision: Decision?
+        if let speculative {
+            let result = await speculative.task.value
+            if speculative.normalizedText == SkyfallVoice.normalizeText(active.info.text) {
+                precomputed = result
+            }
+            if precomputed == nil {
+                discardedDecision = result?.decision
+                withLock {
+                    timeline?.speculation = "miss"
+                    timeline?.noteDecisionStart(at: timeline?.mark(uptimeMs()) ?? 0)
+                }
+            } else {
+                withLock { timeline?.speculation = "hit" }
+            }
+        }
+
+        if let precomputed {
+            target = precomputed.target
+            timings = precomputed.timings
+            decision = precomputed.decision
+            emitTarget(target)
+            // The tree may have moved while the user spoke: re-run the
+            // safety checks when it changed since the speculation.
+            let fresh: [Element]
+            do {
+                if let treeFile = treeFileOverride {
+                    fresh = try parseTreeFile(treeFile)
+                } else {
+                    fresh = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid).tree.elements
+                }
+            } catch {
+                fresh = []
+            }
+            if SkyfallCore.treeFingerprint(fresh) != precomputed.treeFingerprint {
+                var recheckModel: (any Model)? = modelOverride
+                let recheckArgs = ActArgs(
                     task: active.info.text, treeFile: treeFileOverride,
                     image: visionImageOverride, threshold: threshold, noVision: false,
                     shortlist: nil,
                     model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                    litertLib: nil,
-                    dispatchDir: nil, front: nil, noSafetyCheck: false
-                ),
-                elements: elements, frontApp: frontApp, model: &model,
-                timings: &timings, totalStarted: DispatchTime.now()
+                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                )
+                decision.needsConfirmation = (try? SkyfallCore.safetyRecheck(
+                    decision, freshElements: fresh, args: recheckArgs,
+                    model: &recheckModel, timings: &timings
+                )) ?? decision.needsConfirmation
+            }
+        } else {
+            // The target chip: frontmost app, window title; the thumbnail
+            // arrives as an update, off the decision path.
+            target = await TargetReader.read(excludePid: ownPid)
+            emitTarget(target)
+            send(.statusText("Finding target…"))
+            send(.progress(0.2))
+            if checkCancelled() { return }
+
+            // The tree: live AX walk (own panels excluded) or a fixture file.
+            var elements: [Element]
+            do {
+                if let treeFile = treeFileOverride {
+                    elements = try parseTreeFile(treeFile)
+                } else {
+                    let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
+                    elements = tree.tree.elements
+                    timings.axWalkMs = tree.walkMs
+                }
+            } catch {
+                fail(active, "screen walk failed (\(error))")
+                return
+            }
+            if elements.count > maxModelIds { elements = shortlist(elements, task: active.info.text) }
+            send(.stepsUpdated([
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .current),
+            ]))
+            if checkCancelled() { return }
+            send(.stepsUpdated([
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .current, detail: "model"),
+            ]))
+
+            let frontApp = frontAppOverride ?? (
+                target.pid > 0
+                    ? FrontAppInfo(
+                        name: target.appName,
+                        bundleId: NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
+                    )
+                    : nil
             )
-        } catch {
-            fail(active, "cascade failed (\(error))")
-            return
+            var model: (any Model)? = modelOverride
+            do {
+                decision = try cascadeDecide(
+                    ActArgs(
+                        task: active.info.text, treeFile: treeFileOverride,
+                        image: visionImageOverride, threshold: threshold, noVision: false,
+                        shortlist: nil,
+                        model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+                        litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                    ),
+                    elements: elements, frontApp: frontApp, model: &model,
+                    timings: &timings, totalStarted: DispatchTime.now()
+                )
+            } catch {
+                fail(active, "cascade failed (\(error))")
+                return
+            }
+        }
+        // finish() records the wall time on the decision's own copy of the
+        // timings; carry it onto the inout copy the timeline logs.
+        timings.totalMs = decision.timings.totalMs
+        withLock { timeline?.noteDecisionReady(timings: timings) }
+        if let discardedDecision {
+            // A discarded speculation: would it have shown something
+            // different from the final decision? It must not be shown.
+            let differs = discardedDecision.element?.id != decision.element?.id
+                || discardedDecision.stage != decision.stage
+            withLock { timeline?.speculationDiffers = differs }
         }
         if !decision.needsConfirmation, let firstAction = decision.actions.first {
             switch firstAction {
@@ -515,6 +877,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 needsConfirmation: decision.needsConfirmation
             )
         ))
+        withLock { timeline?.notePreviewSent() }
         send(.progress(0.75))
         send(.statusText(actionSummary(first)))
 
@@ -525,6 +888,122 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         send(.progress(1.0))
         finish(active, .completed)
+    }
+
+    // MARK: Timeline seams (round 10: the WAV-replay bench, the app renderer)
+
+    /// Load the voice engine without starting the mic (bench / WAV replay).
+    public func prepareVoice() async throws -> VoiceEngine {
+        if let existing = withLock({ voice }) { return existing }
+        let root = modelsRoot
+        let silenceMs = vadSilenceMs
+        let loaded = try await Task.detached(priority: .userInitiated) {
+            try VoiceEngine(modelsRoot: root, silenceMs: silenceMs)
+        }.value
+        withLock { voice = loaded }
+        return loaded
+    }
+
+    /// Feed one 16 kHz mono chunk as if the mic produced it (bench / WAV
+    /// replay): the level and the samples go through the real mic path.
+    public func injectAudio(samples: [Float]) {
+        var sum = 0.0
+        for sample in samples { sum += Double(sample) * Double(sample) }
+        let rms = sqrt(sum / Double(max(1, samples.count)))
+        handleMic(samples: samples, rms: rms)
+    }
+
+    /// The audio feed ended (mic off, or a replay finished): flush the VAD's
+    /// buffered tail so a segment that never saw its silence threshold still
+    /// closes - a replayed fixture can end before the 300 ms of silence the
+    /// VAD waits for.
+    public func endOfAudio() {
+        guard let voice = withLock({ voice }) else { return }
+        guard let segment = voice.vad.flush() else { return }
+        vadDebugLog("endOfAudio pop start=\(segment.start) count=\(segment.samples.count)")
+        let now = uptimeMs()
+        withLock {
+            timeline?.noteSegment(
+                startSample: segment.start,
+                endSample: segment.start + segment.samples.count
+            )
+            timeline?.noteEndpoint(at: timeline!.mark(now))
+        }
+        segmentQueue.async { [weak self] in
+            self?.processSegment(segment.samples)
+        }
+    }
+
+    /// Clear the voice state between replayed files (bench): VAD buffers,
+    /// pending speech, partials, and any unfinished timeline.
+    public func resetVoiceState() {
+        vadDebugLog("reset")
+        withLock {
+            pendingSpeech.removeAll()
+            partialDecoding = false
+            partialGeneration += 1
+            lastPartialMs = uptimeMs()
+            timeline = nil
+            audioSamplesProcessed = 0
+            lastPartialText = nil
+            samePartialCount = 0
+            earlyEndpointTriggered = false
+            speculativeJob?.task.cancel()
+            speculativeJob = nil
+        }
+        withLock({ voice })?.vad.reset()
+    }
+
+    /// The completed utterance timelines, in order (bench / debug).
+    public var completedTimelineRecords: [UtteranceRecord] {
+        withLock { completedTimelines }
+    }
+
+    /// The renderer (the app's panels, the bench's event consumer) has shown
+    /// the proposal: the timeline records the handoff and seals.
+    public func notePreviewRendered() {
+        withLock {
+            guard let timeline, timeline.previewSent, timeline.previewShownMs == nil,
+                !timeline.sealed
+            else {
+                vadDebugLog("rendered: no-op (sent=\(timeline?.previewSent ?? false) shown=\(timeline?.previewShownMs ?? -1))")
+                return
+            }
+            timeline.previewShownMs = timeline.mark(uptimeMs())
+            sealTimelineLocked(reason: "rendered")
+        }
+    }
+
+    /// Seal the current timeline into a record (under the lock). A proposal
+    /// whose renderer has not reported yet gets one grace period; the grace
+    /// seal records whatever anchors exist.
+    private func sealTimelineLocked(
+        target: UtteranceTimeline? = nil, reason: String = "?"
+    ) {
+        guard let timeline = target ?? self.timeline, !timeline.sealed else { return }
+        vadDebugLog("seal via \(reason): sent=\(timeline.previewSent) shown=\(timeline.previewShownMs ?? -1)")
+        if timeline.previewSent && timeline.previewShownMs == nil {
+            guard !timeline.graceScheduled else { return }
+            timeline.graceScheduled = true
+            // The grace seals this timeline, not whatever is current when it
+            // fires: the next file may already have started its own.
+            let pending = timeline
+            Task.detached { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                self?.withLock { self?.sealTimelineLocked(target: pending, reason: "grace") }
+            }
+            return
+        }
+        timeline.sealed = true
+        vadDebugLog(
+            "sealed [\(reason)]: speech=\(timeline.speechStartMs ?? -1) end=\(timeline.speechEndMs ?? -1) "
+                + "endpoint=\(timeline.endpointMs ?? -1) final=\(timeline.finalMs ?? -1) "
+                + "preview=\(timeline.previewShownMs ?? -1)"
+        )
+        let record = timeline.makeRecord(textEnabled: StageLog.shared.textEnabled)
+        completedTimelines.append(record)
+        if self.timeline === timeline { self.timeline = nil }
+        StageLog.shared.record(record)
     }
 
     // MARK: Voice check (--real-check): a fixture WAV through VAD + ASR

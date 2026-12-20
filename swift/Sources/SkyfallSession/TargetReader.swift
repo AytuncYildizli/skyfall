@@ -8,15 +8,22 @@ import ScreenCaptureKit
 // TargetReader — the target chip's content: frontmost app, focused window
 // title, and a small window thumbnail via ScreenCaptureKit.
 //
+// The read is the cheap half only — the app, its pid, icon and window title —
+// so the chip goes out with the request and the decision never waits for a
+// capture. The thumbnail is a separate call (`thumbnail(pid:)`), started
+// alongside the decision and sent as an updated `.target` when it lands.
+//
 // The thumbnail is skipped (chip kept) when Screen Recording permission is
 // missing: `SCShareableContent.current` then reports no windows for the app,
 // and the capture never produces a frame.
 // ---------------------------------------------------------------------------
 
 public enum TargetReader {
-    /// Read the frontmost application's icon, name, focused window title and
-    /// (if permitted) a window thumbnail. `excludePid` skips Skyfall's own
-    /// panels when they somehow end up frontmost.
+    /// Read the frontmost application's icon, name and focused window title.
+    /// No thumbnail: the decision path sends the chip immediately and the
+    /// thumbnail arrives later as an updated `.target` (or never).
+    /// `excludePid` skips Skyfall's own panels when they somehow end up
+    /// frontmost.
     public static func read(excludePid: Int32? = nil) async -> TargetInfo {
         var app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication
         if let excludePid, app?.processIdentifier == excludePid {
@@ -30,10 +37,8 @@ public enum TargetReader {
             appName: app.localizedName ?? "unknown",
             pid: pid,
             icon: app.icon,
-            // Both reads are raced against a deadline: a hung ScreenCaptureKit
-            // enumeration or an unresponsive app's AX server must not stall
-            // the request pipeline — the chip simply loses the extra.
-            windowThumbnail: await race(seconds: 2.5) { await thumbnail(pid: pid) },
+            // Raced against a deadline: an unresponsive app's AX server must
+            // not stall the request pipeline — the chip simply loses the title.
             location: await race(seconds: 2.5) { windowTitle(pid: pid) }
         )
     }

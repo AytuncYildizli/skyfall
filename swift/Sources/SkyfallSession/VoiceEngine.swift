@@ -39,7 +39,10 @@ public final class VoiceEngine: @unchecked Sendable {
     public let recognizer: SherpaRecognizer
     public let vad: SherpaVad
 
-    public init(modelsRoot: URL) throws {
+    /// - Parameter silenceMs: the VAD silence threshold that closes a
+    ///   segment; 300 is round 6's recommendation, the early-endpoint
+    ///   measurement runs 200.
+    public init(modelsRoot: URL, silenceMs: Double = 300) throws {
         guard let libraryPath = sherpaLibraryPath(modelsRoot: modelsRoot) else {
             throw VoiceEngineError.sherpaLibraryMissing
         }
@@ -58,6 +61,9 @@ public final class VoiceEngine: @unchecked Sendable {
             throw VoiceEngineError.vadModelMissing
         }
         // Round 6's recommendation: 300 ms of silence closes a segment.
-        vad = try SherpaVad(library: library, vadModel: vadModel, settings: VadSettings(minSilenceDuration: 0.3))
+        vad = try SherpaVad(
+            library: library, vadModel: vadModel,
+            settings: VadSettings(minSilenceDuration: Float(silenceMs / 1000))
+        )
     }
 }

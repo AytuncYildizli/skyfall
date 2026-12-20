@@ -65,15 +65,15 @@ final class MicSource {
                 pcmFormat: outputFormat,
                 frameCapacity: AVAudioFrameCount(Double(input.count) * ratio) + 16
             )!
-            var consumed = false
+            var suppliedInput = false
             converter.convert(to: outputBuffer, error: nil) { _, status in
-                if consumed {
-                    status.pointee = .haveData
-                    return inputBuffer
+                guard !suppliedInput else {
+                    status.pointee = .noDataNow
+                    return nil
                 }
-                consumed = true
-                status.pointee = .endOfStream
-                return nil
+                suppliedInput = true
+                status.pointee = .haveData
+                return inputBuffer
             }
             if let channel = outputBuffer.floatChannelData {
                 out.append(contentsOf: UnsafeBufferPointer(start: channel[0], count: Int(outputBuffer.frameLength)))
