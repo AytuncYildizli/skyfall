@@ -96,6 +96,9 @@ public struct UtteranceRecord: Sendable {
     /// How the utterance ended for speculation (round 10): hit, miss,
     /// cancelled, or nil when no speculation ran.
     public var speculation: String?
+    /// A discarded speculation that would have shown a different decision
+    /// from the final one (round 10 phase 2).
+    public var speculationDiffers: Bool?
 
     public init() {}
 
@@ -118,6 +121,7 @@ public struct UtteranceRecord: Sendable {
             ("preview_shown_ms", opt(previewShownMs)),
             ("input_ack_ms", opt(inputAckMs)),
             ("speculation", speculation.map { JSONValue.string($0) } ?? .null),
+            ("speculation_differs", speculationDiffers.map { JSONValue.bool($0) } ?? .null),
         ])
     }
 }
@@ -153,6 +157,8 @@ final class UtteranceTimeline: @unchecked Sendable {
     var sealed = false
     /// Speculation outcome (round 10 phase 2).
     var speculation: String?
+    /// A discarded speculation that would have differed (round 10 phase 2).
+    var speculationDiffers: Bool?
     /// Placeholder for the live-mode input acknowledge.
     private(set) var inputAckMs: Double?
 
@@ -221,6 +227,7 @@ final class UtteranceTimeline: @unchecked Sendable {
         record.previewShownMs = previewShownMs
         record.inputAckMs = inputAckMs
         record.speculation = speculation
+        record.speculationDiffers = speculationDiffers
         return record
     }
 }
@@ -238,8 +245,12 @@ public final class StageLog: @unchecked Sendable {
     /// Write the JSONL log (default off).
     public var logEnabled: Bool { defaults.bool(forKey: "skyfall.timelineLog") }
 
+    /// Force text on or off; nil follows the preference (the bench turns it
+    /// on so the cutoff report can compare finals against commands).
+    public var textOverride: Bool?
+
     /// Keep transcript text; otherwise length + hash (default: hash only).
-    public var textEnabled: Bool { defaults.bool(forKey: "skyfall.timelineText") }
+    public var textEnabled: Bool { textOverride ?? defaults.bool(forKey: "skyfall.timelineText") }
 
     /// The JSONL log: one line per completed utterance.
     public var logURL: URL {

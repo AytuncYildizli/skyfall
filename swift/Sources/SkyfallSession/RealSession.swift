@@ -133,6 +133,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var treeFileOverride: URL?
     /// A screen image for the vision stage instead of a live capture.
     public var visionImageOverride: URL?
+    /// Round 10 phase 3: the AXObserver-backed tree freshness cache.
+    private let treeFreshness = TreeFreshness()
     /// Front-app override for the instant layer (tests).
     public var frontAppOverride: FrontAppInfo?
     /// Confidence floor for the model stage, like `ActArgs.threshold`.
@@ -218,6 +220,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     public func cancelCurrentRequest() {
         guard let active = withLock({ request }) else { return }
+        vadDebugLog("cancel: \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         if active.pendingConfirm {
             // Nothing is in flight; the pending confirmation is cancelled.
             withLock { request = nil }
@@ -379,8 +382,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     lastPartialMs = now
                     partialGeneration += 1
                     generation = partialGeneration
+                    // The whole utterance so far, not the drained remainder:
+                    // the next partial re-decodes everything the user has
+                    // said, so the text grows monotonically and stability is
+                    // two identical partials in a row on the cadence.
                     partial = pendingSpeech
-                    pendingSpeech.removeAll()
                     partialDecoding = true
                 }
             }
@@ -480,7 +486,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let segment: [Float]? = withLock {
             guard !earlyEndpointTriggered, let voice else { return nil }
             earlyEndpointTriggered = true
-            guard let segment = voice.vad.flush() else { return nil }
+            // An empty flush means the VAD holds no speech yet: no endpoint,
+            // the VAD closes the segment itself when the silence arrives.
+            guard let segment = voice.vad.flush(), !segment.samples.isEmpty else { return nil }
             timeline?.noteSegment(
                 startSample: segment.start,
                 endSample: segment.start + segment.samples.count
@@ -503,8 +511,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if let treeFile = treeFileOverride {
                 elements = try parseTreeFile(treeFile)
             } else {
-                let tree = try liveTree(excludePid: ownPid)
-                elements = tree.elements
+                let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
+                elements = tree.tree.elements
                 timings.axWalkMs = tree.walkMs
             }
         } catch { return nil }
@@ -537,6 +545,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func processSegment(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
         let started = uptimeMs()
         guard let text = try? voice?.recognizer.transcribe(samples) else {
             vadDebugLog("segment: transcribe threw")
@@ -565,8 +574,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             withLock { sealTimelineLocked(reason: "stop") }
             return
         }
-        guard !withLock({ request != nil }) else {
-            vadDebugLog("segment: request already active, dropped")
+        if let active = withLock({ request }) {
+            vadDebugLog("segment: request already active, dropped (active \(active.info.id.prefix(8)): \(active.info.text.prefix(30)))")
             return
         }
         submitRequest(trimmed)
@@ -611,6 +620,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         withLock {
             if request?.info.id == active.info.id { request = nil }
         }
+        vadDebugLog("finish \(status): \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         send(.responseDone(status))
     }
 
@@ -641,12 +651,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var timings = Timings()
         var decision: Decision
         var precomputed: SpeculativeResult?
+        var discardedDecision: Decision?
         if let speculative {
             let result = await speculative.task.value
             if speculative.normalizedText == SkyfallVoice.normalizeText(active.info.text) {
                 precomputed = result
             }
             if precomputed == nil {
+                discardedDecision = result?.decision
                 withLock {
                     timeline?.speculation = "miss"
                     timeline?.noteDecisionStart(at: timeline?.mark(uptimeMs()) ?? 0)
@@ -668,7 +680,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 if let treeFile = treeFileOverride {
                     fresh = try parseTreeFile(treeFile)
                 } else {
-                    fresh = try liveTree(excludePid: ownPid).elements
+                    fresh = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid).tree.elements
                 }
             } catch {
                 fresh = []
@@ -701,8 +713,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 if let treeFile = treeFileOverride {
                     elements = try parseTreeFile(treeFile)
                 } else {
-                    let tree = try liveTree(excludePid: ownPid)
-                    elements = tree.elements
+                    let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
+                    elements = tree.tree.elements
                     timings.axWalkMs = tree.walkMs
                 }
             } catch {
@@ -750,6 +762,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // timings; carry it onto the inout copy the timeline logs.
         timings.totalMs = decision.timings.totalMs
         withLock { timeline?.noteDecisionReady(timings: timings) }
+        if let discardedDecision {
+            // A discarded speculation: would it have shown something
+            // different from the final decision? It must not be shown.
+            let differs = discardedDecision.element?.id != decision.element?.id
+                || discardedDecision.stage != decision.stage
+            withLock { timeline?.speculationDiffers = differs }
+        }
         if checkCancelled() { return }
 
         // The planned steps, then the first one as the preview.

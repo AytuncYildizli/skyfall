@@ -96,6 +96,10 @@ struct E2EFileResult: Sendable {
             "speculation",
             record?.speculation.map { JSONValue.string($0) } ?? .null
         ))
+        fields.append((
+            "speculation_differs",
+            record?.speculationDiffers.map { JSONValue.bool($0) } ?? .null
+        ))
         return .object(fields)
     }
 }
@@ -130,6 +134,9 @@ struct E2E: AsyncParsableCommand {
     @Flag(help: "Speculative decide from the stable partial (round 10 phase 2).")
     var speculation: Bool = false
 
+    @Option(help: "Measurement set: the paced latency set, or the manifest's accuracy set (every fixture).")
+    var set: String = "latency"
+
     @Option(help: "Only the first N files (quick runs).")
     var limit: Int = 0
 
@@ -148,10 +155,16 @@ struct E2E: AsyncParsableCommand {
         // The same latency set the streamed bench measures: one voice at the
         // default rate, clean plus pink noise, fed at real time.
         let files: [ManifestEntry] = {
-            guard let first = manifest.entries.first else { return [] }
-            let all = manifest.entries.filter {
-                $0.voice == first.voice && $0.ratePercent == first.ratePercent
-                    && ($0.noise == "clean" || $0.noise == "pink")
+            let all: [ManifestEntry]
+            if set == "accuracy" {
+                // The round 6 accuracy set: every fixture, every voice.
+                all = manifest.entries
+            } else {
+                guard let first = manifest.entries.first else { return [] }
+                all = manifest.entries.filter {
+                    $0.voice == first.voice && $0.ratePercent == first.ratePercent
+                        && ($0.noise == "clean" || $0.noise == "pink")
+                }
             }
             return limit > 0 ? Array(all.prefix(limit)) : all
         }()
@@ -164,6 +177,8 @@ struct E2E: AsyncParsableCommand {
         // The real session: mic off (WAV replay feeds it), the fixture trees,
         // one model spawn reused across every file.
         let driver = RealSession(micEnabled: false, modelsRoot: modelsRoot)
+        // The cutoff report compares finals against commands: keep the text.
+        StageLog.shared.textOverride = true
         driver.vadSilenceMs = vadSilenceMs
         driver.partialIntervalMs = partialIntervalMs
         driver.earlyEndpoint = earlyEndpoint
@@ -206,6 +221,10 @@ struct E2E: AsyncParsableCommand {
                     tap.noteFinal(text)
                 } else if case .proposedAction = event {
                     driver.notePreviewRendered()
+                    // Preview-only bench: nobody presses confirm, and a
+                    // request waiting on confirmation would otherwise stay
+                    // active and eat the next file's final transcript.
+                    driver.confirmPendingRequest()
                 }
             }
         }
@@ -217,6 +236,11 @@ struct E2E: AsyncParsableCommand {
         }
 
         var results = [E2EFileResult]()
+        // Sidecar: one JSON line per finished file, appended as each completes,
+        // so a run killed before the final write still leaves its work on disk.
+        let sidecarURL = URL(fileURLWithPath: resultsURL.path + ".jsonl")
+        FileManager.default.createFile(atPath: sidecarURL.path, contents: nil)
+        let sidecar = try FileHandle(forWritingTo: sidecarURL)
         for entry in files {
             let spec = specsByText[entry.command]
             driver.treeFileOverride = spec?.tree.map { paths.repoRoot.appendingPathComponent($0) }
@@ -247,6 +271,8 @@ struct E2E: AsyncParsableCommand {
             )
             _ = finals
             results.append(result)
+            let line = JSON.stringify(.array([result.jsonValue]), sortedKeys: true)
+            try sidecar.write(contentsOf: Data(line.utf8) + Data([0x0A]))
 
             let total = result.deltas.first { $0.0 == "total" }?.1
             print(String(
@@ -280,10 +306,16 @@ struct E2E: AsyncParsableCommand {
         }
         // The speculation outcomes: how many stable partials speculated, and
         // how the finals resolved them.
-        let speculationCounts = results.reduce(into: [String: Int]()) { counts, result in
+        var speculationCounts = results.reduce(into: [String: Int]()) { counts, result in
             guard let outcome = result.record?.speculation else { return }
             counts[outcome, default: 0] += 1
         }
+        // Discarded speculations that would have shown a different decision:
+        // the count the overlay must never display.
+        let differsAfterMiss = results.filter {
+            $0.record?.speculation == "miss" && $0.record?.speculationDiffers == true
+        }.count
+        speculationCounts["differs_after_miss"] = differsAfterMiss
         let stageKeys = ["loadMs", "axWalkMs", "ruleMs", "prepareMs", "decideMs", "routeMs",
             "safetyMs", "verifyMs", "captureMs", "groundMs", "answerMs", "totalMs"]
         var stageMedians = [(String, JSONValue)]()
