@@ -51,10 +51,16 @@ public final class Permissions: @unchecked Sendable {
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
-    /// Prompt for screen recording; the grant only applies after a relaunch.
+    /// Ask macOS to register Skyfall for screen capture. Tahoe may not add an
+    /// app to the privacy list until the user adds it there, so open that pane
+    /// after the request as the next step. The grant only applies after relaunch.
     @discardableResult
     public func requestScreenRecording() -> Bool {
-        CGRequestScreenCaptureAccess()
+        let granted = CGRequestScreenCaptureAccess()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            self.openScreenRecordingSettings()
+        }
+        return granted
     }
 
     /// Prompt for the microphone (AVCaptureDevice's own dialog).

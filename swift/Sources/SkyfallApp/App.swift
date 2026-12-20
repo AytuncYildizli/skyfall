@@ -787,7 +787,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if snapshot.isActive() {
             panels.showCard()
-            if hasPointer { panels.showPointer() } else { panels.hidePointer() }
+            if hasPointer {
+                panels.showPointer()
+                // The proposal is on screen: the session records the preview
+                // handoff and seals the utterance timeline (round 10).
+                if let real = driver as? RealSession {
+                    real.notePreviewRendered()
+                }
+            } else {
+                panels.hidePointer()
+            }
             startTick()
         } else {
             panels.hideCard()

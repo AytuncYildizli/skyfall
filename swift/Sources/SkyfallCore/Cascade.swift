@@ -20,7 +20,7 @@ public enum Stage: String, Sendable {
     }
 }
 
-public struct Timings {
+public struct Timings: Sendable {
     public var loadMs: Double?
     public var axWalkMs: Double?
     public var ruleMs: Double?
@@ -547,6 +547,37 @@ func safetyQuestion(
         return "Did you mean \(element.label)? Reply yes or no."
     }
     return nil
+}
+
+/// Fingerprint of a walked tree: tells whether the screen changed between a
+/// speculative decide and the moment its result is consumed (round 10).
+public func treeFingerprint(_ elements: [Element]) -> String {
+    elements.map { "\($0.id)\u{1f}\($0.role)\u{1f}\($0.label)" }.joined(separator: "\u{1e}")
+}
+
+/// Re-run the safety checks for an already-decided element against a fresh
+/// tree: a speculative decision is consumed with them only when the tree
+/// changed since it was speculated (round 10 phase 2). Returns whether the
+/// action needs confirmation now.
+public func safetyRecheck(
+    _ decision: Decision, freshElements: [Element], args: ActArgs,
+    model: inout (any Model)?, timings: inout Timings
+) throws -> Bool {
+    guard let element = decision.element,
+        let index = freshElements.firstIndex(where: { $0.id == element.id })
+    else { return decision.needsConfirmation }
+    if model == nil {
+        model = try spawnModel(
+            model: args.model, litertLib: args.litertLib, dispatchDir: args.dispatchDir
+        )
+    }
+    let modelElements = freshElements.map { ModelElement(role: $0.role, label: $0.label) }
+    var note: String?
+    let question = try safetyQuestion(
+        index: index, element: freshElements[index], model: model!,
+        modelElements: modelElements, args: args, note: &note, timings: &timings
+    )
+    return question != nil ? true : decision.needsConfirmation
 }
 
 /// Append a story line to the decision note.

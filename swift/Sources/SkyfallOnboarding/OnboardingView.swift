@@ -382,7 +382,7 @@ public struct OnboardingRootView: View {
                 required: true,
                 open: { controller.permissions.openScreenRecordingSettings() },
                 request: { controller.permissions.requestScreenRecording() },
-                footnote: "Applies after a relaunch."
+                footnote: "If Skyfall is missing, click + and add Skyfall.app. Then relaunch."
             )
             permissionRow(
                 title: "Microphone",

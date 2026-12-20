@@ -1,0 +1,408 @@
+import AppKit
+import ArgumentParser
+import Foundation
+import SkyfallCore
+import SkyfallSession
+import SkyfallVoice
+
+// ---------------------------------------------------------------------------
+// latency-e2e — the paced WAV set through the real session pipeline
+// ---------------------------------------------------------------------------
+//
+// Each fixture WAV is fed through RealSession's mic path (injectAudio) at
+// real time by the ChunkPacer; VAD, the recognizer, the stop words, the
+// request pipeline and the cascade all run as they do live. The session's
+// utterance timeline records every anchor; the bench consumes the events and
+// reports the handoff (proposedAction -> notePreviewRendered).
+// ---------------------------------------------------------------------------
+
+/// One file's measured timeline: anchors, deltas and stage timings.
+struct E2EFileResult: Sendable {
+    var id: String
+    var command: String
+    var group: String
+    var voice: String
+    var noise: String
+    var tree: String?
+    var finalText: TextMark?
+    var record: UtteranceRecord?
+    var timedOut: Bool
+
+    private func delta(_ end: Double?, _ start: Double?) -> Double? {
+        guard let end, let start else { return nil }
+        return end - start
+    }
+
+    /// The measured deltas in ms (nil when an anchor is missing).
+    var deltas: [(String, Double?)] {
+        guard let record else { return [] }
+        return [
+            ("endpoint", delta(record.endpointMs, record.speechEndMs)),
+            ("final", delta(record.finalMs, record.endpointMs)),
+            ("decision_start", delta(record.decisionStartMs, record.finalMs)),
+            ("decision", delta(record.decisionReadyMs, record.decisionStartMs)),
+            ("preview", delta(record.previewShownMs, record.decisionReadyMs)),
+            ("speech_end_to_preview", delta(record.previewShownMs, record.speechEndMs)),
+            ("total", delta(record.previewShownMs, record.speechStartMs)),
+        ]
+    }
+
+    var jsonValue: JSONValue {
+        var fields: [(String, JSONValue)] = [
+            ("id", .string(id)),
+            ("command", .string(command)),
+            ("group", .string(group)),
+            ("voice", .string(voice)),
+            ("noise", .string(noise)),
+            ("tree", tree.map { JSONValue.string($0) } ?? .null),
+            ("timed_out", .bool(timedOut)),
+            ("final_text", finalText?.jsonValue ?? .null),
+        ]
+        let anchors: [(String, Double?)]
+        if let record {
+            anchors = [
+                ("speech_start_ms", record.speechStartMs),
+                ("speech_end_ms", record.speechEndMs),
+                ("stable_ms", record.stableMs),
+                ("endpoint_ms", record.endpointMs),
+                ("final_ms", record.finalMs),
+                ("final_decode_ms", record.finalDecodeMs),
+                ("decision_start_ms", record.decisionStartMs),
+                ("decision_ready_ms", record.decisionReadyMs),
+                ("preview_shown_ms", record.previewShownMs),
+            ]
+        } else {
+            anchors = [
+                ("speech_start_ms", nil), ("speech_end_ms", nil), ("stable_ms", nil),
+                ("endpoint_ms", nil), ("final_ms", nil), ("final_decode_ms", nil),
+                ("decision_start_ms", nil), ("decision_ready_ms", nil),
+                ("preview_shown_ms", nil),
+            ]
+        }
+        fields.append((
+            "anchors_ms",
+            .object(anchors.map { ($0.0, $0.1.map { JSONValue.number($0) } ?? .null) })
+        ))
+        fields.append((
+            "deltas_ms",
+            .object(deltas.map { ($0.0, $0.1.map { JSONValue.number($0) } ?? .null) })
+        ))
+        fields.append((
+            "partials",
+            .array((record?.partials ?? []).map { $0.jsonValue })
+        ))
+        fields.append(("stages", record?.stages?.jsonValue ?? .null))
+        fields.append((
+            "speculation",
+            record?.speculation.map { JSONValue.string($0) } ?? .null
+        ))
+        return .object(fields)
+    }
+}
+
+/// The idle probe's readings: they cross the detached sampler's boundary.
+final class IdleReadings: @unchecked Sendable {
+    let lock = NSLock()
+    var values: [(cpuMs: Double, wallMs: Double, rss: Double, footprint: Double)] = []
+}
+
+struct E2E: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "latency-e2e",
+        abstract: "Feed the paced WAV set through the real session pipeline and record the stage timeline."
+    )
+
+    @Option(help: "Results JSON path (absolute, or relative to the repo root).")
+    var out: String?
+
+    @Option(help: "Seconds of silence for the continuous-listening CPU/RSS probe.")
+    var idleSeconds: Double = 10
+
+    @Option(help: "VAD silence threshold in ms (200 with the early endpoint).")
+    var vadSilenceMs: Double = 300
+
+    @Option(help: "Speculative partial cadence in ms.")
+    var partialIntervalMs: Double = 250
+
+    @Flag(help: "Early endpoint: close the segment on a stable complete partial (round 10 phase 2).")
+    var earlyEndpoint: Bool = false
+
+    @Flag(help: "Speculative decide from the stable partial (round 10 phase 2).")
+    var speculation: Bool = false
+
+    @Option(help: "Only the first N files (quick runs).")
+    var limit: Int = 0
+
+    func resolve(_ path: String, root: URL) -> URL {
+        path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+    }
+
+    func run() async throws {
+        // The session walks the live AX tree and captures; CoreGraphics needs
+        // the app first (CGS_REQUIRE_INIT), like the test suites do.
+        _ = await MainActor.run { NSApplication.shared }
+        let paths = BenchPaths()
+        let resultsURL = resolve(out ?? "bench/voice/results-latency-e2e.json", root: paths.root)
+        let manifest = try VoiceManifest.load(paths.manifestFile)
+
+        // The same latency set the streamed bench measures: one voice at the
+        // default rate, clean plus pink noise, fed at real time.
+        let files: [ManifestEntry] = {
+            guard let first = manifest.entries.first else { return [] }
+            let all = manifest.entries.filter {
+                $0.voice == first.voice && $0.ratePercent == first.ratePercent
+                    && ($0.noise == "clean" || $0.noise == "pink")
+            }
+            return limit > 0 ? Array(all.prefix(limit)) : all
+        }()
+        var specsByText = [String: CommandSpec]()
+        for spec in commandSpecs() { specsByText[spec.text] = spec }
+
+        let modelsRoot = paths.repoRoot.appendingPathComponent("models")
+        print("latency-e2e: \(files.count) files, vad \(Int(vadSilenceMs)) ms, partials every \(Int(partialIntervalMs)) ms")
+
+        // The real session: mic off (WAV replay feeds it), the fixture trees,
+        // one model spawn reused across every file.
+        let driver = RealSession(micEnabled: false, modelsRoot: modelsRoot)
+        driver.vadSilenceMs = vadSilenceMs
+        driver.partialIntervalMs = partialIntervalMs
+        driver.earlyEndpoint = earlyEndpoint
+        driver.speculativeDecide = speculation
+        let session = SkyfallSession(driver: driver)
+        _ = try await driver.prepareVoice()
+        let model = try spawnModel(
+            model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+            litertLib: nil, dispatchDir: nil
+        )
+        driver.modelOverride = model
+
+        // The event consumer: the finals the pipeline saw, and the preview
+        // handoff (the renderer's notePreviewRendered).
+        final class EventTap: @unchecked Sendable {
+            let lock = NSLock()
+            var finals: [String] = []
+            var finalCount = 0
+            func noteFinal(_ text: String) {
+                lock.lock()
+                finals.append(text)
+                finalCount += 1
+                lock.unlock()
+            }
+            func count() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return finalCount
+            }
+            func since(_ count: Int) -> [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return Array(finals.suffix(from: min(count, finals.count)))
+            }
+        }
+        let tap = EventTap()
+        let consumer = Task.detached {
+            for await event in session.events {
+                if case .transcriptFinal(let text) = event {
+                    tap.noteFinal(text)
+                } else if case .proposedAction = event {
+                    driver.notePreviewRendered()
+                }
+            }
+        }
+
+        // Idle probe: continuous listening over silence, sampled every 250 ms.
+        var idle: JSONValue?
+        if idleSeconds > 0 {
+            idle = try await idleProbe(driver: driver, seconds: idleSeconds)
+        }
+
+        var results = [E2EFileResult]()
+        for entry in files {
+            let spec = specsByText[entry.command]
+            driver.treeFileOverride = spec?.tree.map { paths.repoRoot.appendingPathComponent($0) }
+            driver.resetVoiceState()
+            let expectedRecords = driver.completedTimelineRecords.count + 1
+            let finalsBefore = tap.count()
+
+            let wav = try WavFile.read(paths.wavDir.appendingPathComponent(entry.file))
+            let pacer = ChunkPacer(onChunk: { chunk, _ in driver.injectAudio(samples: Array(chunk)) })
+            _ = pacer.run(wav.samples)
+            // The feed ends like a mic turning off: flush the VAD tail so a
+            // fixture that ends before the silence threshold still closes.
+            driver.endOfAudio()
+
+            // The request runs after the feed ends; wait for the timeline to
+            // seal (the preview grace adds up to a second).
+            let deadline = uptimeMs() + 60_000
+            while driver.completedTimelineRecords.count < expectedRecords, uptimeMs() < deadline {
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            let sealed = driver.completedTimelineRecords.count >= expectedRecords
+            let record = sealed ? driver.completedTimelineRecords.last : nil
+            let finals = tap.since(finalsBefore)
+            let result = E2EFileResult(
+                id: entry.id, command: entry.command, group: entry.group,
+                voice: entry.voice, noise: entry.noise, tree: spec?.tree,
+                finalText: record?.finalText, record: record, timedOut: !sealed
+            )
+            _ = finals
+            results.append(result)
+
+            let total = result.deltas.first { $0.0 == "total" }?.1
+            print(String(
+                format: "%@/%d  %@  %@  total %@  decision %@  preview %@",
+                entry.id, files.count, String(entry.command.prefix(24)), entry.noise,
+                total.map { String(format: "%.0f ms", $0) } ?? "—",
+                result.deltas.first { $0.0 == "decision" }?.1.map { String(format: "%.0f ms", $0) } ?? "—",
+                result.deltas.first { $0.0 == "preview" }?.1.map { String(format: "%.0f ms", $0) } ?? "—"
+            ))
+        }
+        consumer.cancel()
+
+        // The summary: median and p95 across files, per delta and per stage.
+        func summarize(_ key: String, _ values: [Double?]) -> JSONValue {
+            let present = values.compactMap { $0 }
+            guard !present.isEmpty else { return .null }
+            return .object([
+                ("median_ms", .number(median(present))),
+                ("p95_ms", .number(percentile(present, 0.95))),
+                ("n", .int(present.count)),
+            ])
+        }
+        let deltaKeys = ["endpoint", "final", "decision_start", "decision", "preview",
+            "speech_end_to_preview", "total"]
+        var medianDeltas = [(String, JSONValue)]()
+        var p95Deltas = [(String, JSONValue)]()
+        for key in deltaKeys {
+            let values = results.map { result in result.deltas.first { $0.0 == key }?.1 }
+            medianDeltas.append((key, summarize(key, values)))
+            p95Deltas.append((key, summarize(key, values)))
+        }
+        // The speculation outcomes: how many stable partials speculated, and
+        // how the finals resolved them.
+        let speculationCounts = results.reduce(into: [String: Int]()) { counts, result in
+            guard let outcome = result.record?.speculation else { return }
+            counts[outcome, default: 0] += 1
+        }
+        let stageKeys = ["loadMs", "axWalkMs", "ruleMs", "prepareMs", "decideMs", "routeMs",
+            "safetyMs", "verifyMs", "captureMs", "groundMs", "answerMs", "totalMs"]
+        var stageMedians = [(String, JSONValue)]()
+        for key in stageKeys {
+            let values = results.compactMap { result -> Double? in
+                guard let stages = result.record?.stages else { return nil }
+                switch key {
+                case "loadMs": return stages.loadMs
+                case "axWalkMs": return stages.axWalkMs
+                case "ruleMs": return stages.ruleMs
+                case "prepareMs": return stages.prepareMs
+                case "decideMs": return stages.decideMs
+                case "routeMs": return stages.routeMs
+                case "safetyMs": return stages.safetyMs
+                case "verifyMs": return stages.verifyMs
+                case "captureMs": return stages.captureMs
+                case "groundMs": return stages.groundMs
+                case "answerMs": return stages.answerMs
+                default: return stages.totalMs
+                }
+            }
+            stageMedians.append((key, summarize(key, values)))
+        }
+
+        let document: JSONValue = .object([
+            ("args", .object([
+                ("vad_silence_ms", .number(vadSilenceMs)),
+                ("partial_interval_ms", .number(partialIntervalMs)),
+                ("early_endpoint", .bool(earlyEndpoint)),
+                ("speculation", .bool(speculation)),
+                ("idle_seconds", .number(idleSeconds)),
+                ("limit", .int(limit)),
+            ])),
+            ("machine", .object([
+                ("machine", .string(cpuBrand())),
+                ("os", .string(ProcessInfo.processInfo.operatingSystemVersionString)),
+                ("cores", .int(ProcessInfo.processInfo.activeProcessorCount)),
+                ("date", .string(isoDate())),
+            ])),
+            ("idle", idle ?? .null),
+            ("summary", .object([
+                ("files", .int(results.count)),
+                ("timed_out", .int(results.filter { $0.timedOut }.count)),
+                ("median_ms", .object(medianDeltas)),
+                ("p95_ms", .object(p95Deltas)),
+                ("stages_median_ms", .object(stageMedians)),
+                ("speculation", .object(
+                    speculationCounts.keys.sorted().map { ($0, .int(speculationCounts[$0] ?? 0)) }
+                )),
+            ])),
+            ("files", .array(results.map { $0.jsonValue })),
+        ])
+        try JSON.stringify(document, sortedKeys: true).write(
+            to: resultsURL, atomically: true, encoding: .utf8
+        )
+        print("wrote \(resultsURL.path)")
+
+        // The table.
+        print("")
+        print(String(
+            format: "%-26@ %8@ %8@ %8@ %8@ %8@",
+            "file", "endpoint", "final", "decision", "preview", "total"
+        ))
+        for result in results {
+            func cell(_ key: String) -> String {
+                result.deltas.first { $0.0 == key }?.1.map { String(format: "%.0f", $0) } ?? "—"
+            }
+            print(String(
+                format: "%-26@ %8@ %8@ %8@ %8@ %8@",
+                result.id, cell("endpoint"), cell("final"), cell("decision"), cell("preview"), cell("total")
+            ))
+        }
+    }
+
+    /// Feed silence for `seconds` at real time while sampling CPU/RSS every
+    /// 250 ms — the continuous-listening cost of the pipeline.
+    func idleProbe(driver: RealSession, seconds: Double) async throws -> JSONValue {
+        let silence = [Float](repeating: 0, count: Int(seconds * 16000))
+        let readings = IdleReadings()
+        let sampler = Task.detached {
+            var lastCpu = ProcessMetrics.cpuSeconds()
+            var lastWall = uptimeMs()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                let cpu = ProcessMetrics.cpuSeconds()
+                let wall = uptimeMs()
+                readings.lock.withLock {
+                    readings.values.append((
+                        cpuMs: (cpu - lastCpu) * 1000, wallMs: wall - lastWall,
+                        rss: ProcessMetrics.residentMiB(), footprint: ProcessMetrics.footprintMiB()
+                    ))
+                }
+                lastCpu = cpu
+                lastWall = wall
+            }
+        }
+        let probePacer = ChunkPacer(onChunk: { chunk, _ in driver.injectAudio(samples: Array(chunk)) })
+        _ = probePacer.run(silence)
+        sampler.cancel()
+        await sampler.value
+
+        let samples = readings.lock.withLock { readings.values }
+        func stats(_ values: [Double]) -> JSONValue {
+            guard !values.isEmpty else {
+                return .object([("avg", .null), ("min", .null), ("max", .null)])
+            }
+            return .object([
+                ("avg", .number(values.reduce(0, +) / Double(values.count))),
+                ("min", .number(values.min()!)),
+                ("max", .number(values.max()!)),
+            ])
+        }
+        let cpuPct = samples.map { $0.wallMs > 0 ? $0.cpuMs / $0.wallMs * 100 : 0 }
+        return .object([
+            ("seconds", .number(seconds)),
+            ("samples", .int(samples.count)),
+            ("cpu_pct", stats(cpuPct)),
+            ("rss_mib", stats(samples.map { $0.rss })),
+            ("footprint_mib", stats(samples.map { $0.footprint })),
+        ])
+    }
+}

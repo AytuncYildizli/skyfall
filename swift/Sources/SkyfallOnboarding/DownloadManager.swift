@@ -203,13 +203,14 @@ public final class DownloadManager: @unchecked Sendable {
         let task = session.dataTask(with: request)
         delegate.attach(to: task)
         activeTask.withLock { $0 = task }
-        task.resume()
 
-        // Pump the delegate queue until the task completes.
+        // Install the continuation before resuming: a cached or very fast
+        // response can complete on the delegate queue immediately.
         try await withTaskCancellationHandler(
             operation: {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     delegate.completion = continuation
+                    task.resume()
                 }
             },
             onCancel: {

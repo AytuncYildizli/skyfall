@@ -44,6 +44,9 @@ let package = Package(
             dependencies: [
                 "SkyfallVoice",
                 "SkyfallCore",
+                // Round 10: the latency-e2e bench feeds WAVs through the
+                // real session pipeline.
+                "SkyfallSession",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),

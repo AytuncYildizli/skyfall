@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import Testing
 import SkyfallCore
-import SkyfallSession
+@testable import SkyfallSession
 
 // ---------------------------------------------------------------------------
 // RealSession — the cascade pipeline behind the event stream, driven with a
@@ -18,6 +18,9 @@ final class FakeModel: Model, @unchecked Sendable {
 
     var decideResult = ModelDecision(index: nil, p: 0)
     var groundResult = GroundPoint(y: 500, x: 500, raw: "fake")
+    /// How often `decide` was called: the speculation seam's observable.
+    private var decideCounter = 0
+    var decideCalls: Int { decideCounter }
     /// The router's answer; the click route then calls `decide`.
     var routeDecision = RouteDecision(route: .click, p: 0.95)
     /// The consistency check's answer; the click route accepts `decide` only
@@ -37,6 +40,7 @@ final class FakeModel: Model, @unchecked Sendable {
     func ensureReady() throws -> Double { loadMs }
     func prepare(_ elements: [ModelElement]) throws -> Double { 0.5 }
     func decide(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
+        decideCounter += 1
         awaitGate()
         return decideResult
     }
@@ -283,6 +287,93 @@ final class FakeModel: Model, @unchecked Sendable {
         // Exactly one requestStarted: the second submit was ignored.
         let starts = collector.all.eventsSatisfying { if case .requestStarted = $0 { true } else { false } }
         #expect(starts.count == 1)
+    }
+
+    // MARK: Speculation (round 10)
+
+    @Test("isCompleteRequest: grammar parse or verb plus object")
+    func completeRequestGate() {
+        #expect(isCompleteRequest("open calculator"))
+        #expect(isCompleteRequest("delete the Q3 receipts"))
+        #expect(isCompleteRequest("Reload this page"))
+        #expect(!isCompleteRequest("the blue"))
+        #expect(!isCompleteRequest(""))
+    }
+
+    @Test("A stable partial speculates and the matching final reuses the result")
+    func speculationHit() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.speculativeDecide = true
+        let collector = startCollecting(session)
+
+        // Two identical partials: stable, and a complete request - the
+        // cascade runs in the background.
+        driver.handleDecodedPartial("Open the weather forecast", decodeMs: 1, started: 0)
+        driver.handleDecodedPartial("Open the weather forecast", decodeMs: 1, started: 1)
+
+        driver.submitRequest("Open the weather forecast")
+        try await collector.waitUntil { $0.lastResponse() != nil }
+
+        let events = collector.all
+        #expect(events.lastResponse() == .completed)
+        #expect(driver.timeline?.speculation == "hit")
+        // The final reused the speculation: decide ran once, for it.
+        #expect(model.decideCalls == 1)
+    }
+
+    @Test("A differing partial cancels the speculation; the final runs the cascade")
+    func speculationCancelledByDifferingPartial() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.speculativeDecide = true
+        let collector = startCollecting(session)
+
+        driver.handleDecodedPartial("Open the weather forecast", decodeMs: 1, started: 0)
+        driver.handleDecodedPartial("Open the weather forecast", decodeMs: 1, started: 1)
+        // The speculation runs in the background; let it finish.
+        try await collector.waitUntil { _ in model.decideCalls >= 1 }
+        // The utterance keeps growing: the running speculation is cancelled.
+        driver.handleDecodedPartial("Open the weather forecast in Safari", decodeMs: 1, started: 2)
+        #expect(driver.timeline?.speculation == "cancelled")
+
+        driver.submitRequest("Open the weather forecast in Safari")
+        try await collector.waitUntil { $0.lastResponse() != nil }
+
+        #expect(collector.all.lastResponse() == .completed)
+        #expect(driver.timeline?.speculation == "miss")
+        // The final ran the cascade itself, on top of the cancelled one.
+        #expect(model.decideCalls >= 2)
+    }
+
+    @Test("An irreversible request never speculates")
+    func speculationSkipsIrreversible() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.speculativeDecide = true
+        let collector = startCollecting(session)
+
+        driver.handleDecodedPartial("Delete the Q3 receipts", decodeMs: 1, started: 0)
+        driver.handleDecodedPartial("Delete the Q3 receipts", decodeMs: 1, started: 1)
+        // Stable and complete, but "delete" is irreversible: no speculation.
+        #expect(driver.timeline?.speculation == nil)
+        #expect(model.decideCalls == 0)
+
+        driver.submitRequest("Delete the Q3 receipts")
+        try await collector.waitUntil { $0.contains { if case .confirmRequest = $0 { true } else { false } } }
+        session.confirmPendingRequest()
+        try await collector.waitUntil { $0.lastResponse() != nil }
+        #expect(collector.all.lastResponse() == .completed)
+        #expect(model.decideCalls == 1)
     }
 }
 
