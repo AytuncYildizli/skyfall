@@ -7,7 +7,9 @@ import SkyfallLiteRT
 
 /// The search scenario's task and the labels that count as its search field.
 let SEARCH_TASK = "Search the web for pizza"
-let SEARCH_FIELD_LABELS = ["Search the web", "Search Google or enter address"]
+let SEARCH_FIELD_LABELS = [
+    "Search the web", "Search Google or enter address", "Smart Search Field",
+]
 /// The click scenario's task and the pixel box the Search button occupies.
 let CLICK_TASK = "Click the blue Search button"
 let SEARCH_BUTTON_BOX: (Double, Double, Double, Double) = (680.0, 286.0, 821.0, 351.0)

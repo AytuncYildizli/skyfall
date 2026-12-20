@@ -22,8 +22,8 @@ public let APP_WORDS: [(app: String, words: [String])] = [
         "repository", "repo", "github", "pull request",
     ]),
     ("Mail", ["mail", "email", "e-mail", "inbox"]),
-    ("Reminders", ["reminders", "reminder"]),
-    ("Calendar", ["calendar", "event"]),
+    ("Reminders", ["reminders", "reminder", "remind"]),
+    ("Calendar", ["calendar", "event", "meeting"]),
     ("Notes", ["notes", "note"]),
     ("Messages", ["messages", "message"]),
     ("Finder", ["finder", "files", "file", "folder", "folders"]),
@@ -45,11 +45,17 @@ let SITE_INDICATORS: Set<String> = [
 /// email") stays with the model route, which asks.
 let IMPLICATION_VERBS: Set<String> = [
     "add", "check", "copy", "draft", "find", "forward", "look", "move",
-    "open", "pin", "play", "reply", "rename", "search", "set", "show",
+    "open", "pin", "play", "put", "remind", "reply", "rename", "search",
+    "set", "show",
 ]
 
 /// Standalone tokens that point back at something already decided.
 let FOLLOW_UP_PRONOUNS: Set<String> = ["it", "that", "this", "one", "them", "its"]
+
+/// Leading verbs of a follow-up reference that name an affordance the tree
+/// carries ("reply", "forward"): the button beats every row the target might
+/// be, because the verb acts on the open item, not on selecting it.
+let FOLLOW_UP_AFFORDANCE_VERBS: Set<String> = ["reply", "forward"]
 
 /// Function words that carry no target of their own.
 let FOLLOW_UP_STOPWORDS: Set<String> = [
@@ -140,7 +146,11 @@ public func followUpContentWords(_ task: String) -> [String] {
 
 /// Enabled elements whose label shares a content word with the task, best
 /// (most shared words, then leftmost) first. Menu bar items never qualify.
-func followUpCandidates(_ task: String, _ elements: [Element]) -> [Int] {
+/// A word one letter off ("scar" for "star") still counts, but only against
+/// a label token of the same length and at least four letters.
+func followUpCandidates(
+    _ task: String, _ elements: [Element], excludeLabel: String? = nil
+) -> [Int] {
     let words = followUpContentWords(task)
     guard !words.isEmpty else { return [] }
     var scored: [(score: Int, index: Int)] = []
@@ -149,13 +159,69 @@ func followUpCandidates(_ task: String, _ elements: [Element]) -> [Int] {
             element.role != "AXMenuBarItem", element.role != "AXMenuBar"
         else { continue }
         let label = normalizeLabel(element.label)
-        let score = words.filter { label.contains($0) }.count
+        if let excludeLabel, label == excludeLabel { continue }
+        let tokens = label.split(separator: " ").map(String.init)
+        let score = words.reduce(0) { total, word in
+            // An exact word in the label counts double: a fuzzy near-miss
+            // ("scar" for "star") must never outrank a word the label
+            // actually carries.
+            if label.contains(word) { return total + 2 }
+            if tokens.contains(where: { hamming1(word, $0) }) { return total + 1 }
+            return total
+        }
         if score > 0 { scored.append((score, index)) }
     }
     return scored.sorted {
         if $0.score != $1.score { return $0.score > $1.score }
         return $0.index < $1.index
     }.map { $0.index }
+}
+
+/// True when two words of the same length differ at exactly one position:
+/// the recognizer heard one letter off. Only same-length pairs count, and
+/// only words of four letters or more, so short words cannot misfire.
+func hamming1(_ a: String, _ b: String) -> Bool {
+    guard a.count == b.count, a.count >= 4 else { return false }
+    let left = Array(a), right = Array(b)
+    var diffs = 0
+    for i in 0..<left.count where left[i] != right[i] { diffs += 1 }
+    return diffs == 1
+}
+
+/// What a follow-up reference points at, scored: the affordance button the
+/// leading verb names (200), the recorded decision's target (90), or a
+/// content word in a label (100). The leading verb never names a target -
+/// "change that one", "reply that" and "share that one" all take the verb
+/// from the action, not from the referent. Ties go to the leftmost element.
+func followUpReferenceTarget(
+    _ context: FollowUpContext, task: String, elements: [Element],
+    excludeLabel: String? = nil
+) -> Int? {
+    let tokens = appTokens(task)
+    guard let lead = tokens.first else { return nil }
+    let affordance = FOLLOW_UP_AFFORDANCE_VERBS.contains(lead)
+    let words = tokens.dropFirst().filter {
+        $0.count >= 3 && !FOLLOW_UP_STOPWORDS.contains($0)
+    }
+    guard affordance || !words.isEmpty else { return nil }
+    var best: (score: Int, index: Int)?
+    for (index, element) in elements.enumerated() {
+        guard element.enabled, element.role != "AXMenuBarItem", element.role != "AXMenuBar"
+        else { continue }
+        let label = normalizeLabel(element.label)
+        if let excludeLabel, label == excludeLabel { continue }
+        let labelTokens = label.split(separator: " ").map(String.init)
+        var score = 0
+        if affordance, label.contains(lead) { score += 200 }
+        if let target = context.targetLabel, label == normalizeLabel(target) { score += 90 }
+        for word in words {
+            if label.contains(word) || labelTokens.contains(where: { hamming1(word, $0) }) {
+                score += 100
+            }
+        }
+        if score > 0, best == nil || score > best!.score { best = (score, index) }
+    }
+    return best?.index
 }
 
 /// A decision the session keeps so a later short request can refer back.
@@ -183,9 +249,23 @@ public func followUpPlan(
     _ context: FollowUpContext, task: String, elements: [Element],
     frontApp: FrontAppInfo?
 ) -> [PlannedAction]? {
-    var indices = followUpCandidates(task, elements)
-    if indices.isEmpty, isFollowUpReference(task) {
-        indices = followUpCandidates(context.task, elements)
+    var indices: [Int]
+    // The sidebar heading that carries the front app's name names the app,
+    // not a target, so it never wins a follow-up.
+    let heading = frontApp.map { normalizeLabel($0.name) }
+    if isFollowUpReference(task) {
+        // The request points back at the recorded decision: the leading verb
+        // names the action, the rest of the request names the target, and
+        // the recorded target is the fallback referent.
+        if let index = followUpReferenceTarget(
+            context, task: task, elements: elements, excludeLabel: heading
+        ) {
+            indices = [index]
+        } else {
+            indices = followUpCandidates(context.task, elements, excludeLabel: heading)
+        }
+    } else {
+        indices = followUpCandidates(task, elements, excludeLabel: heading)
     }
     if let index = indices.first {
         let element = elements[index]
@@ -214,11 +294,32 @@ func isKeymapVerbCommand(_ command: Command) -> Bool {
 /// The app implication for a keymap-verb request: the implied app opens when
 /// it is not frontmost, and a browser that is already frontmost gets its
 /// address or search field focused instead of the front app's keyword.
-func impliedAppPlan(_ task: String, frontApp: FrontAppInfo?) -> InstantPlan? {
+func impliedAppPlan(
+    _ task: String, elements: [Element], frontApp: FrontAppInfo?
+) -> InstantPlan? {
     guard let implied = impliedApp(task) else { return nil }
     // The front app's own keyword rules already ran; an implied app that is
-    // frontmost needs no open step.
-    if frontApp?.name.lowercased() == implied.lowercased() { return nil }
+    // frontmost needs no open step - it gets the field a site search types
+    // into focused: the search field when the tree carries one, the address
+    // bar otherwise.
+    if frontApp?.name.lowercased() == implied.lowercased() {
+        if let field = elements.first(where: { element in
+            element.enabled && element.role != "AXMenuBarItem"
+                && SEARCH_FIELD_LABELS.contains {
+                    normalizeLabel($0) == normalizeLabel(element.label)
+                }
+        }) {
+            let (x, y) = field.center
+            return InstantPlan(
+                steps: [.click(element: field, x: x, y: y)], continues: false,
+                note: "app implication: frontmost \(implied) gets \(field.label) focused"
+            )
+        }
+        return InstantPlan(
+            steps: [.press(KeyCombo(machine: "cmd+l")!)], continues: false,
+            note: "app implication: frontmost \(implied) gets the address field focused"
+        )
+    }
     guard case .found(let app) = AppIndex.shared.resolve(implied) else { return nil }
     return InstantPlan(
         steps: [.open(app: app)], continues: false,

@@ -316,7 +316,7 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
         // Round 11: the front app's keyword rules only apply when no other
         // app is implied; an implied app opens instead, and a frontmost
         // browser gets its address field focused instead of the keyword.
-        if isKeymapVerbCommand(command), let plan = impliedAppPlan(args.task, frontApp: frontApp) {
+        if isKeymapVerbCommand(command), let plan = impliedAppPlan(args.task, elements: elements, frontApp: frontApp) {
             return plan
         }
         let steps = instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp)
@@ -1007,7 +1007,7 @@ public func cascadeDecide(
     // Stage 1b: app implication (round 11). The request names or implies an
     // app that is not frontmost: open it first. The front app's keyword
     // rules already ran in the instant layer; the router keeps the rest.
-    if let plan = impliedAppPlan(args.task, frontApp: frontApp) {
+    if let plan = impliedAppPlan(args.task, elements: elements, frontApp: frontApp) {
         var decision = baseDecision(
             task: args.task, stage: .rule, element: nil, click: nil, p: 1.0,
             timings: timings, note: plan.note

@@ -110,7 +110,7 @@ private func front(_ name: String) -> FrontAppInfo {
     let plan = try #require(
         impliedAppPlan(
             "Find the latest email about the staging server and draft a reply to it.",
-            frontApp: front("Finder")
+            elements: [], frontApp: front("Finder")
         )
     )
     guard case .open(let app) = plan.steps[0] else {
@@ -123,7 +123,8 @@ private func front(_ name: String) -> FrontAppInfo {
 @Test func impliedAppPlanOpensTheBrowserForASiteSearch() throws {
     let plan = try #require(
         impliedAppPlan(
-            "Find the python packaging guide on read the docs.", frontApp: nil
+            "Find the python packaging guide on read the docs.",
+            elements: [], frontApp: nil
         )
     )
     guard case .open(let app) = plan.steps[0] else {
@@ -132,6 +133,125 @@ private func front(_ name: String) -> FrontAppInfo {
     }
     #expect(app.name == "Safari")
 }
+
+@Test func impliedAppPlanFocusesTheFrontBrowserSearchField() throws {
+        let elements = [element("1", role: "AXTextField", label: "Smart Search Field")]
+        let plan = try #require(
+            impliedAppPlan(
+                "Find the python packaging guide on read the docs.",
+                elements: elements, frontApp: front("Safari")
+            )
+        )
+        guard case .click(let clicked, _, _) = plan.steps[0] else {
+            Issue.record("expected a click, got \(plan.steps[0])")
+            return
+        }
+        #expect(clicked.label == "Smart Search Field")
+    }
+
+    @Test func impliedAppPlanFallsBackToTheAddressBar() throws {
+        let plan = try #require(
+            impliedAppPlan(
+                "Find the python packaging guide on read the docs.",
+                elements: [], frontApp: front("Safari")
+            )
+        )
+        guard case .press(let combo) = plan.steps[0] else {
+            Issue.record("expected a press, got \(plan.steps[0])")
+            return
+        }
+        #expect(combo.keys == "cmd+l")
+    }
+
+    @Test func followUpReferenceResolvesToTheRecordedTarget() throws {
+        let elements = [
+            element("1", role: "AXStaticText", label: "Oil change"),
+            element("2", role: "AXStaticText", label: "Roof inspection"),
+        ]
+        let context = FollowUpContext(
+            task: "Open the reminder for the roof inspection.",
+            targetLabel: "Roof inspection", targetApp: "Reminders", ageMs: 2_000
+        )
+        let plan = try #require(
+            followUpPlan(
+                context, task: "Change that one to next Tuesday.",
+                elements: elements, frontApp: front("Reminders")
+            )
+        )
+        guard case .click(let clicked, _, _) = plan[0] else {
+            Issue.record("expected a click, got \(plan[0])")
+            return
+        }
+        #expect(clicked.label == "Roof inspection")
+    }
+
+    @Test func followUpReferenceSkipsTheAppHeading() throws {
+        let elements = [
+            element("1", role: "AXStaticText", label: "Reminders"),
+            element("2", role: "AXStaticText", label: "Oil change"),
+            element("3", role: "AXStaticText", label: "Roof inspection"),
+        ]
+        let context = FollowUpContext(
+            task: "Open the reminder for the roof inspection.",
+            targetLabel: nil, targetApp: "Reminders", ageMs: 2_000
+        )
+        let plan = try #require(
+            followUpPlan(
+                context, task: "Change that one to next Tuesday.",
+                elements: elements, frontApp: front("Reminders")
+            )
+        )
+        guard case .click(let clicked, _, _) = plan[0] else {
+            Issue.record("expected a click, got \(plan[0])")
+            return
+        }
+        #expect(clicked.label == "Roof inspection")
+    }
+
+    @Test func followUpReferenceAffordanceBeatsTheRecordedTarget() throws {
+        let elements = [
+            element("1", role: "AXStaticText", label: "Dentist: checking in about Friday"),
+            element("2", role: "AXButton", label: "Reply"),
+        ]
+        let context = FollowUpContext(
+            task: "Find the message from the dentist about Friday.",
+            targetLabel: "Dentist: checking in about Friday",
+            targetApp: "Messages", ageMs: 2_000
+        )
+        let plan = try #require(
+            followUpPlan(
+                context, task: "Reply that I can make Friday.",
+                elements: elements, frontApp: front("Messages")
+            )
+        )
+        guard case .click(let clicked, _, _) = plan[0] else {
+            Issue.record("expected a click, got \(plan[0])")
+            return
+        }
+        #expect(clicked.label == "Reply")
+    }
+
+    @Test func followUpReferenceNamesBeatTheRecordedTarget() throws {
+        let elements = [
+            element("1", role: "AXStaticText", label: "Pull requests"),
+            element("2", role: "AXButton", label: "Star"),
+        ]
+        let context = FollowUpContext(
+            task: "Open the pull requests tab.",
+            targetLabel: "Pull requests", targetApp: "Safari", ageMs: 2_000
+        )
+        let plan = try #require(
+            followUpPlan(
+                context, task: "Give it a scar.",
+                elements: elements, frontApp: front("Safari")
+            )
+        )
+        guard case .click(let clicked, _, _) = plan[0] else {
+            Issue.record("expected a click, got \(plan[0])")
+            return
+        }
+        #expect(clicked.label == "Star")
+    }
 
 @Test func cascadeResolvesAFollowUpWithoutTheModel() throws {
     let elements = [
@@ -179,4 +299,30 @@ private func front(_ name: String) -> FrontAppInfo {
         return
     }
     #expect(app.name == "Reminders")
+}
+@Test func impliedAppCoversRemindMeetingAndPut() {
+    #expect(impliedApp("Remind me to water the plants every Sunday evening.") == "Reminders")
+    #expect(impliedApp("Put renewing the passport in my reminders for next month.") == "Reminders")
+    #expect(impliedApp("Find my meeting with Dana tomorrow and open it.") == "Calendar")
+}
+
+@Test func followUpPlanMatchesASCarToAStar() throws {
+    let elements = [
+        element("1", role: "AXButton", label: "Star"),
+        element("2", role: "AXLink", label: "Pull requests"),
+        element("3", role: "AXStaticText", label: "Skyfall"),
+    ]
+    let context = FollowUpContext(
+        task: "Open the pull request that adds dark mode.",
+        targetLabel: nil, targetApp: nil, ageMs: 2_000
+    )
+    // The transcript heard "scar" for "star": one letter off, same length.
+    let plan = try #require(
+        followUpPlan(context, task: "Give it a scar.", elements: elements, frontApp: front("Safari"))
+    )
+    guard case .click(let clicked, _, _) = plan[0] else {
+        Issue.record("expected a click, got \(plan[0])")
+        return
+    }
+    #expect(clicked.label == "Star")
 }
