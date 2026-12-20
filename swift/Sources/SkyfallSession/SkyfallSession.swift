@@ -21,8 +21,35 @@ public protocol SessionDriver: AnyObject {
     /// Microphone on/off (menu bar extra, settings).
     func setMicEnabled(_ enabled: Bool)
     /// Confirm the pending proposed action (preview mode: nothing is
-    /// injected, the request simply completes).
-    func confirmPendingRequest()
+    /// injected, the request simply completes). Live mode requires hardware
+    /// proof from the event tap; returns whether the confirmation was accepted.
+    @discardableResult
+    func confirmPendingRequest() -> Bool
+    /// Voice "yes": confirms reversible confirmations only. Irreversible ones
+    /// are refused.
+    @discardableResult
+    func confirmPendingRequestByVoice() -> Bool
+    /// Stop everything now (releases held inputs; works during inference).
+    func globalStop()
+    /// Resume a paused live request (explicit user action only).
+    func resumeLiveRequest()
+    /// Undo the latest live action where the platform allows it.
+    @discardableResult
+    func undoLastAction() -> Bool
+    /// Live mode on/off.
+    func setLiveMode(_ enabled: Bool)
+}
+
+public extension SessionDriver {
+    @discardableResult
+    func confirmPendingRequest() -> Bool { false }
+    @discardableResult
+    func confirmPendingRequestByVoice() -> Bool { false }
+    func globalStop() { cancelCurrentRequest() }
+    func resumeLiveRequest() {}
+    @discardableResult
+    func undoLastAction() -> Bool { false }
+    func setLiveMode(_ enabled: Bool) {}
 }
 
 /// Thread-safe by construction: the snapshot lives behind an NSLock, the
@@ -87,9 +114,37 @@ public final class SkyfallSession: @unchecked Sendable {
         driver?.setMicEnabled(enabled)
     }
 
-    /// Confirm the pending proposed action.
-    public func confirmPendingRequest() {
-        driver?.confirmPendingRequest()
+    /// Confirm the pending proposed action (hardware-only in live mode).
+    @discardableResult
+    public func confirmPendingRequest() -> Bool {
+        driver?.confirmPendingRequest() ?? false
+    }
+
+    /// Voice confirmation: reversible actions only.
+    @discardableResult
+    public func confirmPendingRequestByVoice() -> Bool {
+        driver?.confirmPendingRequestByVoice() ?? false
+    }
+
+    /// Stop immediately, releasing any held inputs (works during inference).
+    public func globalStop() {
+        driver?.globalStop()
+    }
+
+    /// Resume a paused live request (explicit action only).
+    public func resumeLiveRequest() {
+        driver?.resumeLiveRequest()
+    }
+
+    /// Undo the latest live action where possible.
+    @discardableResult
+    public func undoLastAction() -> Bool {
+        driver?.undoLastAction() ?? false
+    }
+
+    /// Switch live mode on/off.
+    public func setLiveMode(_ enabled: Bool) {
+        driver?.setLiveMode(enabled)
     }
 
     /// The active driver (nil only before the first send).

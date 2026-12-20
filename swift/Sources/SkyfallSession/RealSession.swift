@@ -13,31 +13,46 @@ import SkyfallVoice
 // so the overlay shows the request's *actual* stages: Understand (request
 // received) → Find target (rule / model / vision) → Preview action (the
 // proposed click shown on screen). Stages that did not run never become
-// steps. Preview only: nothing is injected.
+// steps. Preview is the default: nothing is injected unless live mode is on.
 // ---------------------------------------------------------------------------
 
-/// One in-flight request's mutable state.
+/// One in-flight request's mutable state (request pipeline + live plan).
 final class ActiveRequest: @unchecked Sendable {
     let info: RequestInfo
     let cancelled = CancelFlag()
-    /// Set by the request pipeline when the proposed action needs confirmation.
     private let lock = NSLock()
-    private var pendingConfirmValue = false
+
+    // Confirmation.
+    var pendingConfirm = false
+    var confirmationIrreversible = false
+    var confirmationGeneration = 0
+    var confirmationTask: Task<Void, Never>?
+    var hardwareProof: HardwareProof?
+    var approvedIndex: Int?
+
+    // Live plan.
+    var plan: [PlannedAction] = []
+    var planIndex = 0
+    var target: TargetInfo?
+    var decision: Decision?
+    var expectedAppName: String?
+    var expectedPid: Int32 = 0
+    var actionCount = 0
+    var currentTaskText: String
+    var continuationText: String?
+    var paused = false
+    var executing = false
+    var executionGeneration = 0
 
     init(info: RequestInfo) {
         self.info = info
+        self.currentTaskText = info.text
     }
 
-    var pendingConfirm: Bool {
+    func withLock<T>(_ body: (ActiveRequest) -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        return pendingConfirmValue
-    }
-
-    func setPendingConfirm(_ value: Bool) {
-        lock.lock()
-        pendingConfirmValue = value
-        lock.unlock()
+        return body(self)
     }
 }
 
@@ -148,6 +163,39 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// override still captures — the override is the test seam.
     public var thumbnailProvider: (@Sendable (Int32) async -> NSImage?)?
 
+    // MARK: Live control injectables (round 12)
+
+    /// Live-mode preferences (persisted; OFF by default).
+    public let liveSettings: LiveSettings
+    /// The local action log (Application Support/Skyfall).
+    public let actionLog: ActionLog
+    /// Pause-latency samples (event -> paused and released).
+    public let pauseMetrics = LivePauseMetrics()
+    /// Tests: injected event poster instead of real CGEvents.
+    public var eventPosterOverride: InputPosting?
+    /// Tests: injected event tap instead of the listen-only CGEventTap.
+    public var eventTapOverride: EventTapInstalling?
+    /// Tests: injected screen probe instead of the live AX tree.
+    public var screenProbeOverride: LiveScreenProbe?
+    /// Tests/app: the front app as (pid, name) for per-step verification.
+    public var liveFrontAppProvider: (@Sendable () -> (pid: Int32, name: String)?)?
+    /// Tests: deterministic app launching for `open` actions.
+    public var liveAppOpener: (@Sendable (AppRef) async -> LiveOpenedApp)?
+    /// Tests: called right after one action posts, before settle waiting.
+    public var liveEventPostedHook: (@Sendable (PlannedAction, Int, Int) -> Void)?
+    /// Tests: fixed target chip instead of reading the frontmost app.
+    public var targetOverride: TargetInfo?
+    /// Tests: a scripted decision for a continuation request ("add 2 and 2").
+    public var followUpDecisionProvider: (@Sendable (String) async -> Decision?)?
+    /// Confirmation auto-cancel timeout (15 s in production).
+    public var confirmationTimeoutMs: Double = 15_000
+    /// How recent a hardware event must be to confirm (500 ms).
+    public var hardwareProofWindowMs: Double = 500
+    /// Wait for an AX notification after each step (1.5 s at most).
+    public var settleTimeoutMs: Double = 1500
+    /// Settle poll granularity.
+    public var settlePollMs: Double = 8
+
     /// Where the models live: the bundle's `models/` or the repo's (round 9).
     private let modelsRoot: URL
     private let ownPid = Int32(ProcessInfo.processInfo.processIdentifier)
@@ -167,6 +215,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var micStarting = false
     private var request: ActiveRequest?
     private var recentResponseTimesMs: [Double] = []
+    private var liveModeValue: Bool
+    private var liveInputStorage: LiveInputController?
+    private var liveTap: EventTapInstalling?
+    private var tapInstalled = false
+    private var undoState: (offer: UndoOffer, appName: String?, requestText: String)?
+    private lazy var defaultScreenProbe = TreeFreshnessProbe(treeFreshness)
 
     /// End-to-end time from request submission to the proposed action.
     public var performanceSummary: (lastMs: Double?, medianMs: Double?) {
@@ -215,10 +269,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     var timeline: UtteranceTimeline?
     private var completedTimelines: [UtteranceRecord] = []
 
-    public init(micEnabled: Bool = true, modelsRoot: URL? = nil) {
+    public init(
+        micEnabled: Bool = true, modelsRoot: URL? = nil,
+        liveSettings: LiveSettings = LiveSettings(),
+        actionLog: ActionLog = .shared
+    ) {
         self.micEnabled = micEnabled
         self.modelsRoot = modelsRoot ?? SkyfallCore.modelRoot()
+        self.liveSettings = liveSettings
+        self.actionLog = actionLog
+        self.liveModeValue = liveSettings.liveMode
     }
+
+    /// True while live mode is on.
+    public var liveMode: Bool { withLock { liveModeValue } }
 
     private func send(_ event: SessionEvent) {
         session?.send(event)
@@ -236,6 +300,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     // MARK: SessionDriver
 
     public func start() async {
+        if liveMode {
+            configureLiveTap()
+            send(.liveMode(true))
+        }
         if micEnabled {
             await startMic()
         } else {
@@ -245,15 +313,82 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     public func cancelCurrentRequest() {
         guard let active = withLock({ request }) else { return }
+        if liveMode {
+            globalStop()
+            return
+        }
         vadDebugLog("cancel: \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
-        if active.pendingConfirm {
-            // Nothing is in flight; the pending confirmation is cancelled.
-            withLock { request = nil }
-            send(.responseDone(.cancelled))
+        if active.withLock({ $0.pendingConfirm }) {
+            // Preview: nothing is in flight; the pending confirmation is cancelled.
+            finish(active, .cancelled)
             return
         }
         active.cancelled.set()
         send(.state(.stopping))
+    }
+
+    public func setLiveMode(_ enabled: Bool) {
+        withLock {
+            liveModeValue = enabled
+            liveSettings.liveMode = enabled
+        }
+        if enabled {
+            configureLiveTap()
+            send(.liveMode(true))
+        } else {
+            if let tap = withLock({ () -> EventTapInstalling? in
+                let tap = liveTap
+                tapInstalled = false
+                return tap
+            }) {
+                tap.stop()
+            }
+            let released = withLock { liveInputStorage?.releaseAllHeld() }?.count ?? 0
+            _ = released
+            if let active = withLock({ request }) {
+                active.withLock {
+                    $0.cancelled.set()
+                    $0.executionGeneration += 1
+                    $0.executing = false
+                    $0.paused = false
+                    $0.pendingConfirm = false
+                    $0.confirmationTask?.cancel()
+                    $0.confirmationTask = nil
+                }
+                finish(active, .cancelled)
+            }
+            withLock { undoState = nil }
+            send(.liveMode(false))
+            send(.undoOffer(nil))
+        }
+    }
+
+    /// Global stop: cancels any in-flight request (including during model
+    /// inference), releases held inputs, and ends the plan at once.
+    public func globalStop() {
+        if !liveMode {
+            cancelCurrentRequest()
+            return
+        }
+        let released = withLock { liveInputStorage?.releaseAllHeld() }?.count ?? 0
+        guard let active = withLock({ request }) else { return }
+        active.withLock {
+            $0.cancelled.set()
+            $0.executionGeneration += 1
+            $0.executing = false
+            $0.pendingConfirm = false
+            $0.paused = false
+            $0.confirmationTask?.cancel()
+            $0.confirmationTask = nil
+        }
+        withLock { sealTimelineLocked(reason: "global-stop", force: true) }
+        send(.statusText(released > 0 ? "Stopped — released \(released) held input(s)" : "Stopped"))
+        actionLog.record(ActionLogEntry(
+            request: active.info.text, action: "Stop", target: nil,
+            app: active.withLock { $0.expectedAppName },
+            result: released > 0 ? "stopped (released \(released) held input)" : "stopped"
+        ))
+        finish(active, .cancelled)
     }
 
     public func setMicEnabled(_ enabled: Bool) {
@@ -284,13 +419,121 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
-    public func confirmPendingRequest() {
-        guard let active = withLock({ request }), active.pendingConfirm else { return }
-        withLock { request = nil }
-        // Preview mode: confirmation completes the request; nothing is
-        // injected either way.
-        send(.progress(1.0))
-        send(.responseDone(.completed))
+    @discardableResult
+    public func confirmPendingRequest() -> Bool {
+        guard let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) else {
+            return false
+        }
+        if !liveMode {
+            // Preview: confirmation completes the request; nothing is injected.
+            withLock { request = nil }
+            active.withLock {
+                $0.pendingConfirm = false
+                $0.confirmationTask?.cancel()
+                $0.confirmationTask = nil
+            }
+            send(.progress(1.0))
+            send(.responseDone(.completed))
+            return true
+        }
+        let now = LiveClock.nowMs()
+        let proof = active.withLock { $0.hardwareProof }
+        guard let proof, now - proof.timestampMs <= hardwareProofWindowMs else {
+            send(.statusText("Confirmation needs a physical click or key press"))
+            send(.error("Confirmation refused: hardware input required"))
+            return false
+        }
+        active.withLock {
+            $0.hardwareProof = nil
+            $0.pendingConfirm = false
+            $0.confirmationTask?.cancel()
+            $0.confirmationTask = nil
+            $0.approvedIndex = $0.planIndex
+            $0.confirmationGeneration += 1
+        }
+        send(.confirmResolved)
+        return startOrResumeConfirmed(active)
+    }
+
+    @discardableResult
+    public func confirmPendingRequestByVoice() -> Bool {
+        guard let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) else {
+            return false
+        }
+        let irreversible = active.withLock { $0.confirmationIrreversible }
+        if irreversible {
+            send(.statusText("Irreversible actions need a click or key press"))
+            return false
+        }
+        active.withLock {
+            $0.pendingConfirm = false
+            $0.confirmationTask?.cancel()
+            $0.confirmationTask = nil
+            $0.approvedIndex = $0.planIndex
+            $0.confirmationGeneration += 1
+        }
+        if !liveMode {
+            withLock { request = nil }
+            send(.progress(1.0))
+            send(.responseDone(.completed))
+            return true
+        }
+        send(.confirmResolved)
+        return startOrResumeConfirmed(active)
+    }
+
+    /// Resume a paused live plan. Only an explicit call does this.
+    public func resumeLiveRequest() {
+        guard liveMode, let active = withLock({ request }) else { return }
+        let canResume: Int? = active.withLock {
+            guard $0.paused, !$0.pendingConfirm, !$0.cancelled.isSet else { return nil }
+            $0.paused = false
+            $0.executing = true
+            $0.executionGeneration += 1
+            return $0.executionGeneration
+        }
+        guard let generation = canResume else { return }
+        send(.livePaused(nil))
+        send(.state(.acting))
+        send(.statusText("Resumed"))
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            let outcome = await self.executeLivePlan(active, generation: generation)
+            await self.handleLiveOutcome(outcome, active: active)
+        }
+    }
+
+    /// Undo the latest live action where the platform allows it.
+    @discardableResult
+    public func undoLastAction() -> Bool {
+        guard liveMode else { return false }
+        guard let state = withLock({ undoState }) else { return false }
+        let combo: KeyCombo
+        let label: String
+        switch state.offer.kind {
+        case .typing:
+            guard let c = KeyCombo(machine: "cmd+z") else { return false }
+            combo = c
+            label = "Undo typing"
+        case .reopenTab:
+            guard let c = KeyCombo(machine: "cmd+shift+t") else { return false }
+            combo = c
+            label = "Reopen tab"
+        case .putBack:
+            guard let c = KeyCombo(machine: "cmd+z") else { return false }
+            combo = c
+            label = "Put Back"
+        }
+        liveInput().press(combo)
+        actionLog.record(ActionLogEntry(
+            request: state.requestText,
+            action: "undo: \(label) (\(state.offer.shortcut ?? combo.display))",
+            target: state.offer.label, app: state.appName, result: "undone"
+        ))
+        withLock { undoState = nil }
+        send(.undoOffer(nil))
+        send(.statusText("\(label) — \(state.offer.shortcut ?? combo.display)"))
+        return true
     }
 
     // MARK: Microphone
@@ -590,6 +833,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             earlyEndpointTriggered = false
         }
         send(.transcriptFinal(trimmed))
+        let spoken = trimmed.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) {
+            if ["yes", "confirm", "do it", "go ahead"].contains(spoken) {
+                _ = confirmPendingRequestByVoice()
+                return
+            }
+            if ["no", "cancel", "don't", "dont", "never mind"].contains(spoken) {
+                cancelCurrentRequest()
+                return
+            }
+        }
         // Barge-in stop words (round 6's three): stop or wait. SkyfallCore
         // has its own internal STOP_WORDS for rule matching; qualify.
         if SkyfallVoice.STOP_WORDS.contains(trimmed.lowercased()) {
@@ -616,6 +870,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if request != nil { return nil }
             let active = ActiveRequest(info: RequestInfo(id: UUID().uuidString, text: trimmed))
             request = active
+            undoState = nil
             // A typed request has no mic timeline; the speech anchors stay
             // unset and the decision anchors carry the latency.
             let started = self.timeline ?? UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
@@ -642,9 +897,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func finish(_ active: ActiveRequest, _ status: ResponseStatus) {
-        withLock {
-            if request?.info.id == active.info.id { request = nil }
+        let shouldFinish = withLock { () -> Bool in
+            guard request?.info.id == active.info.id else { return false }
+            request = nil
+            return true
         }
+        active.withLock {
+            $0.pendingConfirm = false
+            $0.confirmationTask?.cancel()
+            $0.confirmationTask = nil
+            $0.executing = false
+            $0.paused = false
+        }
+        guard shouldFinish else { return }
         vadDebugLog("finish \(status): \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         send(.responseDone(status))
     }
@@ -690,8 +955,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // Every exit seals the timeline: a proposal waits for the renderer's
         // handoff (with a grace period), anything else seals at once.
         defer {
-            withLock { sealTimelineLocked(reason: "request") }
-    }
+            withLock {
+                // A live plan awaiting a confirmation, paused for takeover or
+                // sleeping between steps keeps the timeline open: handleLiveOutcome
+                // (or stop/timeout) seals it after input_ack is recorded.
+                if liveModeValue, request != nil, timeline?.sealed == false {
+                    return
+                }
+                sealTimelineLocked(reason: "request")
+            }
+        }
         func cancelled() -> Bool { active.cancelled.isSet }
         func checkCancelled() -> Bool {
             if cancelled() {
@@ -759,7 +1032,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } else {
             // The target chip: frontmost app, window title; the thumbnail
             // arrives as an update, off the decision path.
-            target = await TargetReader.read(excludePid: ownPid)
+            if let override = targetOverride {
+                target = override
+            } else {
+                target = await TargetReader.read(excludePid: ownPid)
+            }
             emitTarget(target)
             send(.statusText("Finding target…"))
             send(.progress(0.2))
@@ -827,6 +1104,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 || discardedDecision.stage != decision.stage
             withLock { timeline?.speculationDiffers = differs }
         }
+        // Capture whether the cascade's first action is inherently
+        // irreversible before preference confirmations are layered on: voice
+        // "yes" may confirm reversible actions only.
+        let cascadeIrreversible = decision.needsConfirmation
+            || (decision.actions.first.map {
+                liveActionIsIrreversible($0, task: active.info.text, frontAppName: target.appName)
+            } ?? false)
         if !decision.needsConfirmation, let firstAction = decision.actions.first {
             switch firstAction {
             case .open:
@@ -881,13 +1165,838 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.progress(0.75))
         send(.statusText(actionSummary(first)))
 
+        if liveMode, let first = decision.actions.first, !isConversational(first) {
+            active.withLock {
+                $0.plan = decision.actions
+                $0.planIndex = 0
+                $0.target = target
+                $0.decision = decision
+                $0.expectedAppName = target.appName
+                $0.expectedPid = target.pid
+                $0.actionCount = 0
+                $0.currentTaskText = active.info.text
+                $0.continuationText = continuationRemainder(decision)
+                $0.approvedIndex = nil
+                $0.paused = false
+                $0.executing = false
+            }
+            if decision.needsConfirmation || cascadeIrreversible {
+                active.withLock {
+                    $0.pendingConfirm = true
+                    $0.confirmationIrreversible = cascadeIrreversible
+                    $0.hardwareProof = nil
+                    $0.confirmationGeneration += 1
+                }
+                scheduleConfirmationTimeout(active)
+                send(.confirmDetails(liveConfirmationDetails(
+                    first, appName: target.appName
+                )))
+                send(.confirmRequest)
+                return
+            }
+            let generation: Int = active.withLock {
+                $0.executing = true
+                $0.executionGeneration += 1
+                return $0.executionGeneration
+            }
+            let outcome = await executeLivePlan(active, generation: generation)
+            await handleLiveOutcome(outcome, active: active)
+            return
+        }
         if decision.needsConfirmation {
-            active.setPendingConfirm(true)
+            active.withLock { $0.pendingConfirm = true }
             send(.confirmRequest)
             return
         }
         send(.progress(1.0))
         finish(active, .completed)
+    }
+
+    // MARK: Live control (round 12)
+
+    private enum LiveRunOutcome {
+        case done
+        case paused
+        case stopped
+        case rateLimited
+        case verificationFailed(String)
+        case waitingConfirmation
+        case failed(String)
+        case superseded
+    }
+
+    private enum LiveVerifyError: Error {
+        case failed(String)
+        case interrupted
+
+        var reason: String {
+            switch self {
+            case .failed(let reason): return reason
+            case .interrupted: return "interrupted"
+            }
+        }
+    }
+
+    private struct LivePostResult {
+        var ok: Bool
+        var message: String
+    }
+
+    private func isConversational(_ action: PlannedAction) -> Bool {
+        switch action {
+        case .answer, .decline, .ask: return true
+        default: return false
+        }
+    }
+
+    /// Test seam: the controller holding inputs (and posting through the
+    /// injected poster).
+    func liveInputController() -> LiveInputController { liveInput() }
+
+    private func liveInput() -> LiveInputController {
+        withLock {
+            if let existing = liveInputStorage { return existing }
+            let poster = eventPosterOverride ?? CGEventPoster()
+            let controller = LiveInputController(poster: poster)
+            liveInputStorage = controller
+            return controller
+        }
+    }
+
+    private func liveScreen() -> LiveScreenProbe {
+        if let override = screenProbeOverride { return override }
+        return defaultScreenProbe
+    }
+
+    private func configureLiveTap() {
+        let tap: EventTapInstalling? = withLock {
+            if liveTap == nil {
+                liveTap = eventTapOverride ?? CGEventTapMonitor()
+            }
+            if tapInstalled { return nil }
+            tapInstalled = true
+            return liveTap
+        }
+        guard let tap else { return }
+        let ok = tap.start { [weak self] event in
+            self?.handleTapEvent(event)
+        }
+        if !ok {
+            withLock { tapInstalled = false }
+        }
+    }
+
+    /// Listen-only event handling: physical takeover pauses an executing
+    /// plan at once and releases every held input; a hardware click/key
+    /// press while a confirmation is pending is the only valid proof.
+    private func handleTapEvent(_ event: TapEvent) {
+        let live = liveMode
+        guard live else { return }
+        guard let active = withLock({ request }) else { return }
+        if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
+            globalStop()
+            return
+        }
+        if active.withLock({ $0.pendingConfirm }) {
+            if LiveConfirmationGate.isHardwareConfirmEvent(event) {
+                active.withLock {
+                    $0.hardwareProof = HardwareProof(
+                        type: event.type, timestampMs: event.timestampMs, location: event.location
+                    )
+                }
+                // A hardware key press is itself the confirmation. A click
+                // still has to land on the confirm control, which then calls
+                // confirmPendingRequest with this proof.
+                if event.type == .keyDown {
+                    _ = confirmPendingRequest()
+                }
+            } else if !event.isHardware {
+                // A tagged/Skyfall or non-HID synthetic event never proves a
+                // confirmation, and clears any proof so a stale click cannot
+                // stand in for a person.
+                active.withLock { $0.hardwareProof = nil }
+            }
+            return
+        }
+        guard event.isPhysicalTakeoverInput else { return }
+        let shouldPause = active.withLock { $0.executing && !$0.paused && !$0.cancelled.isSet }
+        guard shouldPause else { return }
+        active.withLock {
+            $0.paused = true
+            $0.executing = false
+            $0.executionGeneration += 1
+        }
+        let released = liveInput().releaseAllHeld()
+        let latency = max(0, LiveClock.nowMs() - event.timestampMs)
+        pauseMetrics.record(latency)
+        send(.livePaused(LivePauseInfo(
+            reason: "you took over", releasedInputs: released.count, latencyMs: latency
+        )))
+        send(.statusText("Paused — you took over"))
+        actionLog.record(ActionLogEntry(
+            request: active.info.text, action: "Pause", target: nil,
+            app: active.withLock { $0.expectedAppName },
+            result: "paused (released \(released.count) held input\(released.count == 1 ? "" : "s"))"
+        ))
+    }
+
+    private func scheduleConfirmationTimeout(_ active: ActiveRequest) {
+        let generation = active.withLock { $0.confirmationGeneration }
+        let timeoutMs = confirmationTimeoutMs
+        active.withLock { $0.confirmationTask?.cancel() }
+        let task = Task.detached(priority: .utility) { [weak self] in
+            let nanos = UInt64(max(1, timeoutMs) * 1_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            self?.confirmationTimedOut(active, generation: generation)
+        }
+        active.withLock { $0.confirmationTask = task }
+    }
+
+    private func confirmationTimedOut(_ active: ActiveRequest, generation: Int) {
+        let stillPending = active.withLock {
+            $0.pendingConfirm && $0.confirmationGeneration == generation
+        }
+        guard stillPending else { return }
+        active.withLock {
+            $0.pendingConfirm = false
+            $0.confirmationTask = nil
+        }
+        send(.statusText("Confirmation timed out"))
+        withLock { sealTimelineLocked(reason: "confirm-timeout", force: true) }
+        finish(active, .cancelled)
+    }
+
+    private func startOrResumeConfirmed(_ active: ActiveRequest) -> Bool {
+        let generation: Int? = active.withLock {
+            guard !$0.paused, !$0.cancelled.isSet else { return nil }
+            $0.executing = true
+            $0.executionGeneration += 1
+            return $0.executionGeneration
+        }
+        guard let generation else { return false }
+        // A confirmation that arrived after the proposal returned starts its
+        // own timeline so input_ack is recorded on the utterance.
+        withLock {
+            if timeline == nil {
+                timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
+            }
+        }
+        send(.progress(0.85))
+        send(.statusText("Acting…"))
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            let outcome = await self.executeLivePlan(active, generation: generation)
+            await self.handleLiveOutcome(outcome, active: active)
+        }
+        return true
+    }
+
+    private func continuationRemainder(_ decision: Decision) -> String? {
+        guard decision.continues, let note = decision.note else { return nil }
+        let prefix = "continues: "
+        guard note.hasPrefix(prefix) else { return nil }
+        let remainder = String(note.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        return remainder.isEmpty ? nil : remainder
+    }
+
+    private func liveActionIsIrreversible(
+        _ action: PlannedAction, task: String, frontAppName: String?
+    ) -> Bool {
+        switch action {
+        case .press(let combo) where combo.keys == "cmd+w":
+            // "close tab"/"close window" is reversible (the undo offer reopens
+            // the tab); "delete this page" and other destructive phrasings
+            // still need a hardware confirmation.
+            let first = task.lowercased().split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+            return first != "close"
+        case .click, .press, .type:
+            return SkyfallCore.needsConfirmationAction(
+                task: task, action: action, frontAppName: frontAppName
+            )
+        default:
+            return false
+        }
+    }
+
+    private func livePrefRequiresConfirmation(_ action: PlannedAction) -> Bool {
+        switch action {
+        case .open:
+            return confirmAppLaunches
+        case .click, .clickPoint, .press, .type, .scroll:
+            return confirmRoutineActions
+        case .answer, .decline, .ask:
+            return false
+        }
+    }
+
+    private func liveConfirmationSummary(
+        _ action: PlannedAction, appName: String?
+    ) -> String {
+        let app = appName ?? "the front app"
+        switch action {
+        case .click(let element, _, _):
+            return "click \(element.label) in \(app)"
+        case .clickPoint(_, _, let target):
+            return "click \(target) in \(app)"
+        case .press(let combo):
+            return "press \(combo.display) in \(app)"
+        case .type(let text, let into):
+            if let into { return "type \"\(text)\" into \(into.label) in \(app)" }
+            return "type \"\(text)\" in \(app)"
+        case .scroll(let direction, let amount, _):
+            return "scroll \(direction.rawValue) \(amount) in \(app)"
+        case .open(let appRef):
+            return "open \(appRef.name)"
+        case .answer, .decline, .ask:
+            return "complete the request"
+        }
+    }
+
+    private func liveConfirmationDetails(
+        _ action: PlannedAction, appName: String?
+    ) -> ConfirmationDetails {
+        let app = appName ?? "the front app"
+        switch action {
+        case .click(let element, _, _):
+            return ConfirmationDetails(action: "Click", target: "\"\(element.label)\"", app: app)
+        case .clickPoint(_, _, let target):
+            return ConfirmationDetails(action: "Click", target: "\"\(target)\"", app: app)
+        case .press(let combo):
+            return ConfirmationDetails(action: "Press", target: combo.display, app: app)
+        case .type(let text, let into):
+            let target = into.map { "\"\($0.label)\"" } ?? "\"\(text)\""
+            return ConfirmationDetails(action: "Type", target: target, app: app)
+        case .scroll(let direction, let amount, _):
+            return ConfirmationDetails(action: "Scroll \(direction.rawValue) \(amount)", target: "the page", app: app)
+        case .open(let appRef):
+            return ConfirmationDetails(action: "Open", target: appRef.name, app: app)
+        case .answer, .decline, .ask:
+            return ConfirmationDetails(action: "Complete", target: "the request", app: app)
+        }
+    }
+
+    private func liveActionProgress(_ action: PlannedAction) -> String {
+        switch action {
+        case .click(let element, _, _): return "Clicking \(element.label)…"
+        case .clickPoint(_, _, let target): return "Clicking \(target)…"
+        case .press(let combo): return "Pressing \(combo.display)…"
+        case .type(let text, _): return "Typing \"\(text)\"…"
+        case .scroll(let direction, _, _): return "Scrolling \(direction.rawValue)…"
+        case .open(let app): return "Opening \(app.name)…"
+        case .answer, .decline, .ask: return "Finishing…"
+        }
+    }
+
+    private func executeLivePlan(
+        _ active: ActiveRequest, generation: Int
+    ) async -> LiveRunOutcome {
+        while true {
+            let state: (
+                paused: Bool, cancelled: Bool, generation: Int, index: Int,
+                planCount: Int, continuation: String?, count: Int
+            ) = active.withLock {
+                (
+                    $0.paused, $0.cancelled.isSet, $0.executionGeneration,
+                    $0.planIndex, $0.plan.count, $0.continuationText, $0.actionCount
+                )
+            }
+            if state.generation != generation { return .superseded }
+            if state.cancelled { return .stopped }
+            if state.paused { return .paused }
+            if state.index >= state.planCount {
+                if let remainder = state.continuation, !remainder.isEmpty {
+                    active.withLock { $0.continuationText = nil }
+                    if let failure = await beginContinuation(active, text: remainder) {
+                        return failure
+                    }
+                    continue
+                }
+                return .done
+            }
+            if state.count >= LIVE_MAX_ACTIONS_PER_REQUEST {
+                return .rateLimited
+            }
+            let plan = active.withLock { $0.plan }
+            let index = state.index
+            let action = plan[index]
+            let taskText = active.withLock { $0.currentTaskText }
+            let expected = active.withLock {
+                ($0.expectedAppName ?? $0.target?.appName ?? "", $0.expectedPid)
+            }
+            let expectedName = expected.0
+            let expectedPid = expected.1
+
+            if isConversational(action) {
+                active.withLock {
+                    $0.planIndex = index + 1
+                    $0.actionCount += 1
+                }
+                continue
+            }
+
+            // Confirmations: irreversible actions (and preference-flagged
+            // ones) need a hardware confirmation before they run.
+            let irreversible = liveActionIsIrreversible(
+                action, task: taskText, frontAppName: expectedName
+            )
+            let prefConfirm = livePrefRequiresConfirmation(action)
+            let approved = active.withLock { $0.approvedIndex == index }
+            if !approved && (irreversible || prefConfirm) {
+                let details = liveConfirmationDetails(action, appName: expectedName)
+                active.withLock {
+                    $0.pendingConfirm = true
+                    $0.confirmationIrreversible = irreversible
+                    $0.hardwareProof = nil
+                    $0.confirmationGeneration += 1
+                    $0.executing = false
+                }
+                scheduleConfirmationTimeout(active)
+                send(.confirmDetails(details))
+                send(.statusText("Confirm: \(details.summary)"))
+                send(.confirmRequest)
+                return .waitingConfirmation
+            }
+
+            // Check every step against the current screen before posting.
+            do {
+                try await verifyLiveAction(
+                    action, active: active, expectedName: expectedName,
+                    expectedPid: expectedPid, generation: generation
+                )
+            } catch let error as LiveVerifyError {
+                switch error {
+                case .interrupted:
+                    let after = active.withLock {
+                        (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+                    }
+                    if after.generation != generation { return .superseded }
+                    if after.cancelled { return .stopped }
+                    if after.paused { return .paused }
+                    return .superseded
+                case .failed(let reason):
+                    return .verificationFailed(reason)
+                }
+            } catch {
+                return .verificationFailed("could not read the current screen")
+            }
+
+            let beforePost = active.withLock {
+                (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+            }
+            if beforePost.generation != generation { return .superseded }
+            if beforePost.cancelled { return .stopped }
+            if beforePost.paused { return .paused }
+
+            send(.statusText(liveActionProgress(action)))
+            let probe = liveScreen()
+            let beforeCount = probe.notificationCount
+            let postedAt = LiveClock.nowMs()
+            let result = await performLiveAction(action, active: active)
+            active.withLock {
+                $0.planIndex = index + 1
+                $0.actionCount += 1
+                if $0.approvedIndex == index { $0.approvedIndex = nil }
+            }
+            let afterPost = active.withLock {
+                (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+            }
+            if afterPost.generation != generation {
+                logLiveAction(action, active: active, appName: expectedName, result: afterPost.cancelled ? "stopped" : "paused")
+                return afterPost.cancelled ? .stopped : .superseded
+            }
+            if afterPost.cancelled {
+                logLiveAction(action, active: active, appName: expectedName, result: "stopped")
+                return .stopped
+            }
+            if afterPost.paused {
+                logLiveAction(action, active: active, appName: expectedName, result: "paused")
+                return .paused
+            }
+            if !result.ok {
+                logLiveAction(action, active: active, appName: expectedName, result: "failed: \(result.message)")
+                return .failed(result.message)
+            }
+            offerUndo(after: action, active: active, appName: expectedName)
+            liveEventPostedHook?(action, index, active.withLock { $0.actionCount })
+
+            let settle = await waitForSettle(
+                active, generation: generation, probe: probe,
+                notificationsBefore: beforeCount, postedAt: postedAt
+            )
+            switch settle {
+            case .interrupted(let ackMs):
+                if let ackMs {
+                    withLock { timeline?.noteInputAck(durationMs: ackMs) }
+                }
+                let after = active.withLock {
+                    (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+                }
+                let result = after.cancelled ? "stopped" : (after.paused ? "paused" : "superseded")
+                logLiveAction(action, active: active, appName: expectedName, result: result)
+                if after.generation != generation { return .superseded }
+                if after.cancelled { return .stopped }
+                if after.paused { return .paused }
+                return .superseded
+            case .settled(let ackMs, _):
+                if let ackMs {
+                    withLock { timeline?.noteInputAck(durationMs: ackMs) }
+                }
+                logLiveAction(action, active: active, appName: expectedName, result: "done")
+            }
+        }
+    }
+
+    private enum LiveSettleOutcome {
+        case settled(ackMs: Double?, notifications: Int)
+        case interrupted(ackMs: Double?)
+    }
+
+    private func waitForSettle(
+        _ active: ActiveRequest, generation: Int, probe: LiveScreenProbe,
+        notificationsBefore: Int, postedAt: Double
+    ) async -> LiveSettleOutcome {
+        let deadline = postedAt + settleTimeoutMs
+        let pollMs = max(1, settlePollMs)
+        while true {
+            if probe.notificationCount > notificationsBefore {
+                let ackAt = probe.lastNotificationMs ?? LiveClock.nowMs()
+                let ackMs = max(0, ackAt - postedAt)
+                return .settled(ackMs: ackMs, notifications: probe.notificationCount - notificationsBefore)
+            }
+            let state = active.withLock {
+                (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+            }
+            if state.generation != generation || state.paused || state.cancelled {
+                if probe.notificationCount > notificationsBefore {
+                    let ackAt = probe.lastNotificationMs ?? LiveClock.nowMs()
+                    return .interrupted(ackMs: max(0, ackAt - postedAt))
+                }
+                return .interrupted(ackMs: nil)
+            }
+            let now = LiveClock.nowMs()
+            if now >= deadline { return .settled(ackMs: nil, notifications: 0) }
+            let sleepMs = min(pollMs, max(1, deadline - now))
+            try? await Task.sleep(nanoseconds: UInt64(sleepMs * 1_000_000))
+        }
+    }
+
+    private func liveFrontApp() -> (pid: Int32, name: String)? {
+        if let provider = liveFrontAppProvider { return provider() }
+        if let override = frontAppOverride {
+            let expectedPid = withLock { request }?.withLock { $0.expectedPid } ?? 0
+            return (expectedPid, override.name)
+        }
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return (app.processIdentifier, app.localizedName ?? app.bundleIdentifier ?? "")
+    }
+
+    private func liveFrontAppMatches(expectedName: String, expectedPid: Int32) -> Bool {
+        guard let actual = liveFrontApp() else { return false }
+        if expectedPid > 0, actual.pid > 0, actual.pid != expectedPid { return false }
+        if !expectedName.isEmpty {
+            let a = actual.name.lowercased()
+            let b = expectedName.lowercased()
+            if a != b && !a.contains(b) && !b.contains(a) { return false }
+        }
+        return true
+    }
+
+    private func freshLiveTree(frontPid: pid_t, expectedPid: Int32) throws -> [Element] {
+        if let probe = screenProbeOverride {
+            return try probe.freshTree(frontPid: frontPid, excludePid: ownPid)
+        }
+        if let treeFile = treeFileOverride {
+            return try parseTreeFile(treeFile)
+        }
+        return try defaultScreenProbe.freshTree(frontPid: frontPid, excludePid: ownPid)
+    }
+
+    private static func center(_ element: Element) -> (x: Double, y: Double) {
+        (element.x + element.width / 2, element.y + element.height / 2)
+    }
+
+    private func verifyLiveAction(
+        _ action: PlannedAction, active: ActiveRequest,
+        expectedName: String, expectedPid: Int32, generation: Int
+    ) async throws {
+        let state = active.withLock {
+            (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+        }
+        if state.generation != generation || state.paused || state.cancelled {
+            throw LiveVerifyError.interrupted
+        }
+        let elements: [Element]
+        do {
+            elements = try freshLiveTree(frontPid: pid_t(expectedPid), expectedPid: expectedPid)
+        } catch {
+            throw LiveVerifyError.failed("could not read the current screen")
+        }
+        let afterTree = active.withLock {
+            (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+        }
+        if afterTree.generation != generation || afterTree.paused || afterTree.cancelled {
+            throw LiveVerifyError.interrupted
+        }
+        if case .open = action {
+            return
+        }
+        if isConversational(action) { return }
+        guard liveFrontAppMatches(expectedName: expectedName, expectedPid: expectedPid) else {
+            throw LiveVerifyError.failed("the front app changed")
+        }
+        let targetElement: Element?
+        switch action {
+        case .click(let element, _, _): targetElement = element
+        case .type(_, let into): targetElement = into
+        case .scroll(_, _, let at): targetElement = at
+        default: targetElement = nil
+        }
+        guard let targetElement else { return }
+        let original = Self.center(targetElement)
+        let candidates = elements.filter {
+            $0.role == targetElement.role && $0.label == targetElement.label
+        }
+        guard !candidates.isEmpty else {
+            throw LiveVerifyError.failed("the target no longer exists")
+        }
+        let nearest = candidates.min { lhs, rhs in
+            let cl = Self.center(lhs)
+            let cr = Self.center(rhs)
+            let dl = hypot(cl.x - original.x, cl.y - original.y)
+            let dr = hypot(cr.x - original.x, cr.y - original.y)
+            return dl < dr
+        }!
+        let found = Self.center(nearest)
+        let distance = hypot(found.x - original.x, found.y - original.y)
+        if distance > LIVE_VERIFY_TOLERANCE_PT {
+            throw LiveVerifyError.failed("the target moved")
+        }
+    }
+
+    private func performLiveAction(
+        _ action: PlannedAction, active: ActiveRequest
+    ) async -> LivePostResult {
+        let input = liveInput()
+        switch action {
+        case .click(_, let x, let y), .clickPoint(let x, let y, _):
+            input.click(at: CGPoint(x: x, y: y))
+            return LivePostResult(ok: true, message: "clicked")
+        case .press(let combo):
+            input.press(combo)
+            return LivePostResult(ok: true, message: "pressed")
+        case .type(let text, let into):
+            if let into {
+                let c = Self.center(into)
+                input.click(at: CGPoint(x: c.x, y: c.y))
+            }
+            input.postText(text)
+            return LivePostResult(ok: true, message: "typed")
+        case .scroll(let direction, let amount, let at):
+            let point = at.map { element -> CGPoint in
+                let c = Self.center(element)
+                return CGPoint(x: c.x, y: c.y)
+            }
+            input.scroll(direction: direction, amount: max(1, amount), at: point)
+            return LivePostResult(ok: true, message: "scrolled")
+        case .open(let app):
+            let opened: LiveOpenedApp
+            if let opener = liveAppOpener {
+                opened = await opener(app)
+            } else {
+                opened = await openApplication(app)
+            }
+            if opened.ok {
+                active.withLock {
+                    $0.expectedAppName = app.name
+                    if let pid = opened.pid, pid > 0 { $0.expectedPid = pid }
+                }
+                if screenProbeOverride == nil, let pid = opened.pid, pid > 0 {
+                    treeFreshness.observeApp(pid_t(pid))
+                }
+            }
+            return LivePostResult(
+                ok: opened.ok,
+                message: opened.message.isEmpty ? "open \(app.name)" : opened.message
+            )
+        case .answer, .decline, .ask:
+            return LivePostResult(ok: true, message: "finished")
+        }
+    }
+
+    private func openApplication(_ app: AppRef) async -> LiveOpenedApp {
+        if let running = NSWorkspace.shared.runningApplications.first(where: {
+            $0.bundleIdentifier == app.bundleId
+        }) {
+            let ok = running.activate(options: [.activateAllWindows])
+            return LiveOpenedApp(ok: ok, pid: running.processIdentifier, message: ok ? "activated" : "could not activate")
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleId) {
+            do {
+                let running = try await NSWorkspace.shared.openApplication(
+                    at: url, configuration: configuration
+                )
+                return LiveOpenedApp(ok: true, pid: running.processIdentifier, message: "opened")
+            } catch {
+                return LiveOpenedApp(ok: false, message: "could not open \(app.name) (\(error.localizedDescription))")
+            }
+        }
+        if let urlString = app.url, let url = URL(string: urlString) {
+            let ok = NSWorkspace.shared.open(url)
+            return LiveOpenedApp(ok: ok, message: ok ? "opened" : "could not open \(app.name)")
+        }
+        return LiveOpenedApp(ok: false, message: "could not find \(app.name)")
+    }
+
+    private func logLiveAction(
+        _ action: PlannedAction, active: ActiveRequest, appName: String?, result: String
+    ) {
+        let target: String?
+        switch action {
+        case .click(let element, _, _): target = element.label
+        case .clickPoint(_, _, let name): target = name
+        case .type(let text, let into): target = into?.label ?? text
+        case .scroll(_, _, let at): target = at?.label
+        case .open(let app): target = app.name
+        case .press(let combo): target = combo.display
+        case .answer, .decline, .ask: target = nil
+        }
+        actionLog.record(ActionLogEntry(
+            request: active.info.text, action: action.description,
+            target: target, app: appName, result: result
+        ))
+    }
+
+    private func offerUndo(after action: PlannedAction, active: ActiveRequest, appName: String) {
+        let offer: UndoOffer?
+        switch action {
+        case .type:
+            offer = UndoOffer(kind: .typing, label: "Undo typing", shortcut: "⌘Z", appName: appName)
+        case .press(let combo):
+            if combo.keys == "cmd+w" {
+                offer = UndoOffer(kind: .reopenTab, label: "Reopen tab", shortcut: "⌘⇧T", appName: appName)
+            } else {
+                offer = nil
+            }
+        case .click(let element, _, _):
+            let label = element.label.lowercased()
+            if label.contains("trash") || label.contains("move to trash") {
+                offer = UndoOffer(kind: .putBack, label: "Put Back", shortcut: "⌘Z", appName: appName)
+            } else {
+                offer = nil
+            }
+        default:
+            offer = nil
+        }
+        withLock {
+            undoState = offer.map { ($0, appName, active.info.text) } ?? undoState
+            if offer == nil { undoState = nil }
+        }
+        send(.undoOffer(offer))
+    }
+
+    private func beginContinuation(
+        _ active: ActiveRequest, text: String
+    ) async -> LiveRunOutcome? {
+        send(.statusText("Continuing: \(text)"))
+        let decision: Decision?
+        if let provider = followUpDecisionProvider {
+            decision = await provider(text)
+        } else {
+            decision = await computeFollowUpDecision(text, active: active)
+        }
+        guard let decision else {
+            return .failed("Could not plan the next step: \(text)")
+        }
+        active.withLock {
+            $0.plan = decision.actions
+            $0.planIndex = 0
+            $0.decision = decision
+            $0.currentTaskText = text
+            $0.continuationText = continuationRemainder(decision)
+            $0.approvedIndex = nil
+        }
+        return nil
+    }
+
+    private func computeFollowUpDecision(
+        _ text: String, active: ActiveRequest
+    ) async -> Decision? {
+        let expected = active.withLock { ($0.expectedAppName ?? "", $0.expectedPid) }
+        let target: TargetInfo
+        if let override = targetOverride {
+            target = override
+        } else if expected.1 > 0 {
+            target = TargetInfo(appName: expected.0, pid: expected.1)
+        } else {
+            target = await TargetReader.read(excludePid: ownPid)
+        }
+        var elements: [Element]
+        do {
+            elements = try freshLiveTree(frontPid: pid_t(target.pid), expectedPid: target.pid)
+        } catch {
+            return nil
+        }
+        if elements.count > maxModelIds { elements = shortlist(elements, task: text) }
+        let frontApp = frontAppOverride ?? FrontAppInfo(
+            name: target.appName,
+            bundleId: NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
+        )
+        var timings = Timings()
+        var model: (any Model)? = modelOverride
+        do {
+            return try cascadeDecide(
+                ActArgs(
+                    task: text, treeFile: treeFileOverride, image: visionImageOverride,
+                    threshold: threshold, noVision: false, shortlist: nil,
+                    model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                ),
+                elements: elements, frontApp: frontApp, model: &model,
+                timings: &timings, totalStarted: DispatchTime.now()
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    private func handleLiveOutcome(
+        _ outcome: LiveRunOutcome, active: ActiveRequest
+    ) async {
+        switch outcome {
+        case .done:
+            withLock { sealTimelineLocked(reason: "live-done", force: true) }
+            send(.progress(1.0))
+            send(.statusText("Done"))
+            finish(active, .completed)
+        case .paused, .waitingConfirmation, .superseded:
+            break
+        case .stopped:
+            withLock { sealTimelineLocked(reason: "live-stopped", force: true) }
+            finish(active, .cancelled)
+        case .rateLimited:
+            send(.statusText("Stopped — limit of 10 actions per request. Please make a new request."))
+            send(.proposedAction(ProposedAction(
+                kind: .ask, p: nil, needsConfirmation: false, stage: .rule,
+                question: "I reached the limit of 10 actions for one request. Please make a new request."
+            )))
+            withLock { sealTimelineLocked(reason: "live-rate-limit", force: true) }
+            finish(active, .cancelled)
+        case .verificationFailed(let reason):
+            send(.statusText("Stopped — \(reason). Try again?"))
+            send(.proposedAction(ProposedAction(
+                kind: .ask, p: nil, needsConfirmation: false, stage: .rule,
+                question: "The screen changed (\(reason)). Should I try again?"
+            )))
+            withLock { sealTimelineLocked(reason: "live-verify-failed", force: true) }
+            finish(active, .cancelled)
+        case .failed(let message):
+            send(.error(message))
+            withLock { sealTimelineLocked(reason: "live-failed", force: true) }
+            finish(active, .failed)
+        }
     }
 
     // MARK: Timeline seams (round 10: the WAV-replay bench, the app renderer)
@@ -970,6 +2079,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 return
             }
             timeline.previewShownMs = timeline.mark(uptimeMs())
+            // A live plan is still acting (or waiting for its confirmation):
+            // keep the timeline open until the plan finishes so the AX
+            // acknowledge lands on this utterance.
+            if liveModeValue, request != nil {
+                return
+            }
             sealTimelineLocked(reason: "rendered")
         }
     }
@@ -978,11 +2093,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// whose renderer has not reported yet gets one grace period; the grace
     /// seal records whatever anchors exist.
     private func sealTimelineLocked(
-        target: UtteranceTimeline? = nil, reason: String = "?"
+        target: UtteranceTimeline? = nil, reason: String = "?", force: Bool = false
     ) {
         guard let timeline = target ?? self.timeline, !timeline.sealed else { return }
         vadDebugLog("seal via \(reason): sent=\(timeline.previewSent) shown=\(timeline.previewShownMs ?? -1)")
-        if timeline.previewSent && timeline.previewShownMs == nil {
+        if !force && timeline.previewSent && timeline.previewShownMs == nil {
             guard !timeline.graceScheduled else { return }
             timeline.graceScheduled = true
             // The grace seals this timeline, not whatever is current when it
