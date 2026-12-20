@@ -50,6 +50,13 @@ struct GrammarTests {
     @Test func findStripsOnThisPage() {
         #expect(parseRequest("find pizza on this page") == .single(.find(text: "pizza")))
         #expect(parseRequest("find") == .single(.find(text: "")))
+        #expect(parseRequest("find invoice") == .single(.find(text: "invoice")))
+    }
+
+    @Test func longFindRequestsAreNotInAppFind() {
+        #expect(parseRequest("Find the three newest PDF receipts and copy them into a folder called receipts.") == nil)
+        #expect(parseRequest("Find the latest email about the invoice and draft a two sentence reply.") == nil)
+        #expect(parseRequest("find the three newest pdfs") == nil)
     }
 
     @Test func browserPhrasesMapToCommands() {

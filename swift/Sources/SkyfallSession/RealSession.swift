@@ -40,6 +40,11 @@ final class ActiveRequest: @unchecked Sendable {
     var actionCount = 0
     var currentTaskText: String
     var continuationText: String?
+    /// Live mode re-reads the screen after a non-instant plan and decides
+    /// the next step from the original request.
+    var screenFollowUp = false
+    var performedSummaries: [String] = []
+    var lastActionSignature: String?
     var paused = false
     var executing = false
     var executionGeneration = 0
@@ -137,6 +142,58 @@ private func stepTitle(_ action: PlannedAction) -> String {
     }
 }
 
+/// Compact identity of a live action, used to stop a follow-up that would
+/// repeat the step that just ran.
+private func liveActionSignature(_ action: PlannedAction) -> String {
+    switch action {
+    case .click(let element, _, _): return "click:\(element.id):\(element.label)"
+    case .clickPoint(let x, let y, let target):
+        return "clickPoint:\(Int(x)),\(Int(y)):\(target)"
+    case .press(let combo): return "press:\(combo.keys)"
+    case .type(let text, let into): return "type:\(text):\(into?.id ?? "")"
+    case .scroll(let direction, let amount, _):
+        return "scroll:\(direction.rawValue):\(amount)"
+    case .open(let app): return "open:\(app.bundleId)"
+    case .answer(let text): return "answer:\(text)"
+    case .decline(let reason): return "decline:\(reason)"
+    case .ask(let question): return "ask:\(question)"
+    }
+}
+
+/// One line of live-loop history for the next decide prompt.
+private func livePerformedSummary(_ action: PlannedAction) -> String {
+    switch action {
+    case .click(let element, _, _): return "click \(element.label)"
+    case .clickPoint(_, _, let target): return "click \(target)"
+    case .press(let combo): return "press \(combo.display)"
+    case .type(let text, let into):
+        if let into { return "type \"\(text)\" into \(into.label)" }
+        return "type \"\(text)\""
+    case .scroll(let direction, let amount, _):
+        return "scroll \(direction.rawValue) \(amount)"
+    case .open(let app): return "open \(app.name)"
+    case .answer(let text): return "answer \(text)"
+    case .decline(let reason): return "decline \(reason)"
+    case .ask(let question): return "ask \(question)"
+    }
+}
+
+/// The follow-up prompt: original goal, steps already taken, and a request
+/// to decline when the screen shows the task is finished.
+private func screenFollowUpTask(goal: String, history: [String]) -> String {
+    var lines = ["Original request: \(goal)", "Already done:"]
+    if history.isEmpty {
+        lines.append("(nothing yet)")
+    } else {
+        for (index, step) in history.enumerated() {
+            lines.append("\(index + 1). \(step)")
+        }
+    }
+    lines.append("Look at the current screen and do the next step of the original request.")
+    lines.append("If the original request is already complete, decline.")
+    return lines.joined(separator: "\n")
+}
+
 /// The status line of one proposed action.
 private func actionSummary(_ action: PlannedAction) -> String {
     switch action {
@@ -204,6 +261,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var targetOverride: TargetInfo?
     /// Tests: a scripted decision for a continuation request ("add 2 and 2").
     public var followUpDecisionProvider: (@Sendable (String) async -> Decision?)?
+    /// Tests: a scripted decision after a live step, given the original goal
+    /// and the actions already performed.
+    public var screenFollowUpProvider: (@Sendable (String, [String]) async -> Decision?)?
     /// Confirmation auto-cancel timeout (15 s in production).
     public var confirmationTimeoutMs: Double = 15_000
     /// How recent a hardware event must be to confirm (500 ms).
@@ -1425,6 +1485,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.actionCount = 0
                 $0.currentTaskText = active.info.text
                 $0.continuationText = continuationRemainder(decision)
+                $0.screenFollowUp = decision.stage != .rule
+                $0.performedSummaries = []
+                $0.lastActionSignature = nil
                 $0.approvedIndex = nil
                 $0.paused = false
                 $0.executing = false
@@ -1465,6 +1528,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private enum LiveRunOutcome {
         case done
+        case asked
         case paused
         case stopped
         case rateLimited
@@ -1764,11 +1828,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         while true {
             let state: (
                 paused: Bool, cancelled: Bool, generation: Int, index: Int,
-                planCount: Int, continuation: String?, count: Int
+                planCount: Int, continuation: String?, count: Int, followUp: Bool
             ) = active.withLock {
                 (
                     $0.paused, $0.cancelled.isSet, $0.executionGeneration,
-                    $0.planIndex, $0.plan.count, $0.continuationText, $0.actionCount
+                    $0.planIndex, $0.plan.count, $0.continuationText, $0.actionCount,
+                    $0.screenFollowUp
                 )
             }
             if state.generation != generation { return .superseded }
@@ -1779,6 +1844,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     active.withLock { $0.continuationText = nil }
                     if let failure = await beginContinuation(active, text: remainder) {
                         return failure
+                    }
+                    continue
+                }
+                if state.followUp {
+                    if let outcome = await beginScreenFollowUp(active) {
+                        return outcome
                     }
                     continue
                 }
@@ -1866,6 +1937,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             active.withLock {
                 $0.planIndex = index + 1
                 $0.actionCount += 1
+                $0.performedSummaries.append(livePerformedSummary(action))
+                $0.lastActionSignature = liveActionSignature(action)
                 if $0.approvedIndex == index { $0.approvedIndex = nil }
             }
             let afterPost = active.withLock {
@@ -2192,7 +2265,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func computeFollowUpDecision(
-        _ text: String, active: ActiveRequest
+        _ text: String, active: ActiveRequest, skipInstant: Bool = false
     ) async -> Decision? {
         let expected = active.withLock { ($0.expectedAppName ?? "", $0.expectedPid) }
         let target: TargetInfo
@@ -2222,7 +2295,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     task: text, treeFile: treeFileOverride, image: visionImageOverride,
                     threshold: threshold, noVision: false, shortlist: nil,
                     model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
+                    skipInstant: skipInstant
                 ),
                 elements: elements, frontApp: frontApp, model: &model,
                 timings: &timings, totalStarted: DispatchTime.now()
@@ -2230,6 +2304,72 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } catch {
             return nil
         }
+    }
+
+    /// After a live plan that was not a complete instant command, re-read
+    /// the screen and decide the next step from the original request.
+    /// Returns a terminal outcome, or nil when a new plan was installed.
+    private func beginScreenFollowUp(_ active: ActiveRequest) async -> LiveRunOutcome? {
+        let snapshot = active.withLock {
+            (goal: $0.info.text, history: $0.performedSummaries, last: $0.lastActionSignature)
+        }
+        send(.statusText("Looking at the screen…"))
+        let decision: Decision?
+        if let provider = screenFollowUpProvider {
+            decision = await provider(snapshot.goal, snapshot.history)
+        } else {
+            let task = screenFollowUpTask(goal: snapshot.goal, history: snapshot.history)
+            decision = await computeFollowUpDecision(task, active: active, skipInstant: true)
+        }
+        guard let decision else {
+            return .failed("Could not plan the next step")
+        }
+        guard let first = decision.actions.first else {
+            return .done
+        }
+        switch first {
+        case .decline:
+            return .done
+        case .answer:
+            send(.proposedAction(ProposedAction(
+                action: first, p: decision.p, stage: decision.stage,
+                needsConfirmation: false
+            )))
+            send(.statusText(actionSummary(first)))
+            return .done
+        case .ask(let question):
+            withLock {
+                pendingAsk = question
+                pendingAskLabel = decision.element.flatMap {
+                    question.hasPrefix("Did you mean \($0.label)?") ? $0.label : nil
+                }
+            }
+            send(.proposedAction(ProposedAction(
+                action: first, p: decision.p, stage: decision.stage,
+                needsConfirmation: false
+            )))
+            send(.statusText(question))
+            return .asked
+        default:
+            break
+        }
+        if let last = snapshot.last, liveActionSignature(first) == last {
+            return .done
+        }
+        active.withLock {
+            $0.plan = decision.actions
+            $0.planIndex = 0
+            $0.decision = decision
+            $0.currentTaskText = snapshot.goal
+            $0.continuationText = continuationRemainder(decision)
+            $0.approvedIndex = nil
+        }
+        send(.proposedAction(ProposedAction(
+            action: first, p: decision.p, stage: decision.stage,
+            needsConfirmation: decision.needsConfirmation
+        )))
+        send(.statusText(actionSummary(first)))
+        return nil
     }
 
     private func handleLiveOutcome(
@@ -2241,16 +2381,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.progress(1.0))
             send(.statusText("Done"))
             finish(active, .completed)
+        case .asked:
+            withLock { sealTimelineLocked(reason: "live-asked", force: true) }
+            send(.progress(1.0))
+            finish(active, .completed)
         case .paused, .waitingConfirmation, .superseded:
             break
         case .stopped:
             withLock { sealTimelineLocked(reason: "live-stopped", force: true) }
             finish(active, .cancelled)
         case .rateLimited:
-            send(.statusText("Stopped — limit of 10 actions per request. Please make a new request."))
+            send(.statusText("Stopped — limit of \(LIVE_MAX_ACTIONS_PER_REQUEST) actions per request. Please make a new request."))
             send(.proposedAction(ProposedAction(
                 kind: .ask, p: nil, needsConfirmation: false, stage: .rule,
-                question: "I reached the limit of 10 actions for one request. Please make a new request."
+                question: "I reached the limit of \(LIVE_MAX_ACTIONS_PER_REQUEST) actions for one request. Please make a new request."
             )))
             withLock { sealTimelineLocked(reason: "live-rate-limit", force: true) }
             finish(active, .cancelled)

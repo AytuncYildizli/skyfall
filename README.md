@@ -332,8 +332,11 @@ run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 
 Preview is the default: the cascade proposes an element and a click point
 and the overlay shows them. Live mode is an explicit switch in Settings and
-the menu bar. When it is on, Skyfall performs actions one step at a time,
-pauses on physical mouse or keyboard takeover, and stops on Esc, the bar
-Stop button, or ⇧⌘Esc. Irreversible actions need a hardware click or key
-press. Every performed action is logged locally under
+the menu bar. When it is on, Skyfall performs the proposed action, re-reads
+the screen, and decides the next step until the request is done, the cascade
+asks a question, the same step would repeat, or the 20-action limit is
+reached. Complete instant commands such as `scroll down` still stop after
+their plan. Live mode pauses on physical mouse or keyboard takeover, and
+stops on Esc, the bar Stop button, or ⇧⌘Esc. Irreversible actions need a
+hardware click or key press. Every performed action is logged locally under
 `~/Library/Application Support/Skyfall`.

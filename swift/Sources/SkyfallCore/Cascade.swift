@@ -170,12 +170,16 @@ public struct ActArgs {
     public var routeThreshold: Double
     /// Round 10 phase 3: reuse the grounding of an unchanged screenshot.
     public var visionCache: VisionCache?
+    /// Skip grammar/keymap/app-index so a live follow-up cannot replay the
+    /// first instant command after the screen has changed.
+    public var skipInstant: Bool
 
     public init(
         task: String, treeFile: URL?, image: URL?, threshold: Double, noVision: Bool,
         shortlist: Int?, model: URL,
         litertLib: URL?, dispatchDir: URL?, front: String? = nil, noSafetyCheck: Bool = false,
-        routeThreshold: Double = ROUTE_THRESHOLD, visionCache: VisionCache? = nil
+        routeThreshold: Double = ROUTE_THRESHOLD, visionCache: VisionCache? = nil,
+        skipInstant: Bool = false
     ) {
         self.visionCache = visionCache
         self.task = task
@@ -190,6 +194,7 @@ public struct ActArgs {
         self.front = front
         self.noSafetyCheck = noSafetyCheck
         self.routeThreshold = routeThreshold
+        self.skipInstant = skipInstant
     }
 }
 
@@ -960,7 +965,7 @@ public func cascadeDecide(
     // Stage 0: the instant layer - grammar, keymap and app index, no model.
     let instantStarted = DispatchTime.now()
     let keymap = try? Keymap.load()
-    if let plan = instantPlan(args, elements: elements, keymap: keymap, frontApp: frontApp) {
+    if !args.skipInstant, let plan = instantPlan(args, elements: elements, keymap: keymap, frontApp: frontApp) {
         timings.ruleMs = elapsedMsPublic(instantStarted)
         var decision = baseDecision(
             task: args.task, stage: .rule, element: nil, click: nil, p: nil,

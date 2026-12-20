@@ -79,6 +79,23 @@ final class ScriptedLiveProbe: LiveScreenProbe, @unchecked Sendable {
     }
 }
 
+final class CounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var current: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func increment() {
+        lock.lock()
+        value += 1
+        lock.unlock()
+    }
+}
+
 final class FrontAppBox: @unchecked Sendable {
     private let lock = NSLock()
     private var pidValue: Int32
@@ -580,8 +597,8 @@ final class LiveHarness: @unchecked Sendable {
 
     // MARK: Rate limit, undo, log, multi-step
 
-    @Test("The 11th action in a request is refused")
-    func eleventhActionRefused() async throws {
+    @Test("The 21st action in a request is refused")
+    func twentyFirstActionRefused() async throws {
         let (url, elements) = try finderTree()
         let harness = LiveHarness(tree: url, elements: elements, appName: "Finder")
         harness.enableLive()
@@ -602,14 +619,14 @@ final class LiveHarness: @unchecked Sendable {
         try await harness.collector.waitUntil(timeout: 20) { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .cancelled)
         #expect(
-            harness.session.snapshot.statusText?.contains("10 actions") == true
+            harness.session.snapshot.statusText?.contains("20 actions") == true
                 || harness.collector.all.contains { event in
-                    if case let .statusText(text) = event { return text.contains("10 actions") }
+                    if case let .statusText(text) = event { return text.contains("20 actions") }
                     return false
                 }
         )
         let presses = harness.poster.events.filter { $0.hasPrefix("keyDown 1") }.count
-        #expect(presses == 9)
+        #expect(presses == 19)
     }
 
     @Test("Undo after typing posts ⌘Z")
@@ -718,6 +735,134 @@ final class LiveHarness: @unchecked Sendable {
         #expect(keys.contains("2"))
         #expect(keys.contains("+"))
         #expect(keys.contains("="))
+    }
+
+    @Test("A screen-dependent request keeps going after the first live step")
+    func screenFollowUpRunsNextStep() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 6, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 6, p: 0.97)
+        let harness = try makeFixtureHarness(model: model)
+        harness.enableLive()
+        let receipt2 = try fixtureTree().1.first { $0.label == "Receipt 2" }!
+        harness.driver.liveEventPostedHook = { action, _, count in
+            harness.probe.ack()
+            if count == 1, case .click(let element, _, _) = action, element.label == "Receipt 1" {
+                var next = try! self.fixtureTree().1
+                next.append(Element(
+                    id: "e-copied", role: "AXStaticText", label: "Copied Receipt 1",
+                    x: 40, y: 260, width: 160, height: 20, enabled: true
+                ))
+                harness.probe.setElements(next)
+            }
+        }
+        harness.driver.screenFollowUpProvider = { _, history in
+            if history.count == 1 {
+                return Decision(
+                    task: "copy receipts", stage: .model, needsConfirmation: false,
+                    actions: [.click(
+                        element: receipt2,
+                        x: receipt2.x + receipt2.width / 2,
+                        y: receipt2.y + receipt2.height / 2
+                    )]
+                )
+            }
+            return Decision(
+                task: "copy receipts", stage: .model, needsConfirmation: false,
+                actions: [.decline(reason: "the receipts are copied")]
+            )
+        }
+        harness.driver.submitRequest("Copy the newest receipts into a folder")
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        let clicks = harness.poster.events.filter { $0.hasPrefix("mouseDown") }
+        #expect(clicks.count == 2)
+    }
+
+    @Test("A complete instant command still stops after its plan")
+    func instantCommandDoesNotFollowUp() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        let followUps = CounterBox()
+        harness.driver.screenFollowUpProvider = { _, _ in
+            followUps.increment()
+            return Decision(
+                task: "scroll down", stage: .model, needsConfirmation: false,
+                actions: [.scroll(direction: .down, amount: 1, at: nil)]
+            )
+        }
+        harness.driver.submitRequest("scroll down")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(followUps.current == 0)
+        #expect(harness.poster.events.filter { $0.hasPrefix("scroll") }.count == 1)
+    }
+
+    @Test("Preview still proposes only the first step of a longer request")
+    func previewDoesNotFollowUp() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 6, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 6, p: 0.97)
+        let harness = try makeFixtureHarness(model: model)
+        let followUps = CounterBox()
+        harness.driver.screenFollowUpProvider = { _, _ in
+            followUps.increment()
+            return Decision(
+                task: "copy receipts", stage: .model, needsConfirmation: false,
+                actions: [.decline(reason: "done")]
+            )
+        }
+        harness.driver.submitRequest("Copy the newest receipts into a folder")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(!harness.postedAnything())
+        #expect(followUps.current == 0)
+        #expect(harness.collector.all.lastProposedAction()?.label == "Receipt 1")
+    }
+
+    @Test("A follow-up ask stops the live loop")
+    func screenFollowUpAskStops() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 6, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 6, p: 0.97)
+        let harness = try makeFixtureHarness(model: model)
+        harness.enableLive()
+        harness.driver.screenFollowUpProvider = { _, _ in
+            Decision(
+                task: "copy receipts", stage: .model, needsConfirmation: false,
+                actions: [.ask(question: "Which folder should I use?")]
+            )
+        }
+        harness.driver.submitRequest("Copy the newest receipts into a folder")
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
+        #expect(harness.collector.all.lastProposedAction()?.kind == .ask)
+        #expect(harness.collector.all.lastProposedAction()?.question == "Which folder should I use?")
+    }
+
+    @Test("A repeated follow-up action stops the live loop")
+    func screenFollowUpRepeatStops() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 6, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 6, p: 0.97)
+        let harness = try makeFixtureHarness(model: model)
+        harness.enableLive()
+        let receipt1 = try fixtureTree().1.first { $0.label == "Receipt 1" }!
+        harness.driver.screenFollowUpProvider = { _, _ in
+            Decision(
+                task: "copy receipts", stage: .model, needsConfirmation: false,
+                actions: [.click(
+                    element: receipt1,
+                    x: receipt1.x + receipt1.width / 2,
+                    y: receipt1.y + receipt1.height / 2
+                )]
+            )
+        }
+        harness.driver.submitRequest("Copy the newest receipts into a folder")
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
     }
 
     @Test("Open Safari and Mail runs end to end")
