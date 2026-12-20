@@ -82,9 +82,15 @@ public final class OnboardingController {
 
     // MARK: Window
 
-    /// Show the onboarding window, opening at the first incomplete step.
-    public func show() {
-        let starting = OnboardingStep.allCases.first { !state.completed.contains($0.rawValue) } ?? .welcome
+    /// Show onboarding at a requested step, or at the first incomplete step.
+    public func show(startingAt requestedStep: OnboardingStep? = nil) {
+        if requestedStep != nil, let window {
+            window.close()
+            self.window = nil
+        }
+        let starting = requestedStep
+            ?? OnboardingStep.allCases.first { !state.completed.contains($0.rawValue) }
+            ?? .welcome
         if window == nil {
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 680, height: 560),

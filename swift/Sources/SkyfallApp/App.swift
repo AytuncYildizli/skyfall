@@ -427,7 +427,7 @@ private struct SettingsView: View {
                 Spacer()
             }
             HStack(spacing: 10) {
-                Button("Run onboarding again…") { onRerunOnboarding() }
+                Button("Manage downloads…") { onRerunOnboarding() }
                 Button("Remove downloaded models…") { _ = onRemoveModels() }
             }
             if let removalMessage {
@@ -956,7 +956,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding = controller
         controller.practiceSubmit = { [weak self] text in self?.submitRequest(text) }
         controller.openSettings = { [weak self] in self?.openSettings() }
-        settings.onRerunOnboarding = { [weak self] in self?.onboarding?.show() }
+        settings.onRerunOnboarding = { [weak self] in
+            self?.onboarding?.show(startingAt: .download)
+        }
         settings.onRemoveModels = { [weak self] in
             self?.onboarding?.removeDownloadedModels() ?? "No models directory yet."
         }

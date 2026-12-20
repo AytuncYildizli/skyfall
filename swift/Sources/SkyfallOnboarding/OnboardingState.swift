@@ -31,7 +31,7 @@ public enum OnboardingStep: Int, CaseIterable, Identifiable, Sendable {
     public var caption: String {
         switch self {
         case .welcome: return "What Skyfall is"
-        case .download: return "Get the model"
+        case .download: return "Choose models"
         case .prepare: return "Warm it up"
         case .permissions: return "Grant access"
         case .tryIt: return "See it work"
