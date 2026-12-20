@@ -49,7 +49,7 @@ private func axValuePoint(_ element: AXUIElement, _ attribute: String) -> (Doubl
     guard AXValueGetType(axValue) == .cgPoint else { return nil }
     var point = CGPoint.zero
     guard AXValueGetValue(axValue, .cgPoint, &point) else { return nil }
-    return (point.x, point.y)
+    return (Double(point.x), Double(point.y))
 }
 
 private func axValueSize(_ element: AXUIElement, _ attribute: String) -> (Double, Double)? {
@@ -59,7 +59,7 @@ private func axValueSize(_ element: AXUIElement, _ attribute: String) -> (Double
     guard AXValueGetType(axValue) == .cgSize else { return nil }
     var size = CGSize.zero
     guard AXValueGetValue(axValue, .cgSize, &size) else { return nil }
-    return (size.width, size.height)
+    return (Double(size.width), Double(size.height))
 }
 
 /// The elements whose AXValue is their label when nothing else names them.
