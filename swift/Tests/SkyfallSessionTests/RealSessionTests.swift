@@ -455,10 +455,10 @@ final class FakeModel: Model, @unchecked Sendable {
         #expect(RequestGate.isFiller("That's."))
         #expect(!RequestGate.isFiller("Okay. Open the calendar."))
         #expect(!RequestGate.isFiller("Press 7"))
-        #expect(RequestGate.stripPreamble("Okay. Let's open the calendar up.") == "open the calendar up")
+        #expect(RequestGate.stripPreamble("Okay. Let's open the calendar up.") == "open the calendar up.")
         // No filler opens it: the speaker's text passes through unchanged.
         #expect(RequestGate.stripPreamble("Press 7") == "Press 7")
-        #expect(RequestGate.stripPreamble("Okay. Press 7") == "press 7")
+        #expect(RequestGate.stripPreamble("Okay. Press 7") == "Press 7")
         #expect(RequestGate.isAnswer("yes"))
         #expect(RequestGate.isAnswer("Yeah."))
         #expect(RequestGate.isAnswer("No"))
@@ -558,9 +558,10 @@ final class FakeModel: Model, @unchecked Sendable {
 
     @Test("A yes/no final answers a pending confirmation instead of starting a request")
     func answerToConfirmation() async throws {
-        for (answer, expected) in [
-            ("Yeah.", ResponseStatus.completed), ("No", .cancelled),
-        ] {
+        // Preview: a spoken yes accepts the preview (nothing runs), "no"
+        // cancels. Both go through the voice path, which in live mode
+        // refuses irreversible actions (round 12, LiveControlTests).
+        for (answer, expected) in [("Yeah.", ResponseStatus.completed), ("No", .cancelled)] {
             let model = FakeModel()
             model.decideResult = ModelDecision(index: 0, p: 0.97)
             model.shuffledResult = ModelDecision(index: 0, p: 0.97)
@@ -595,11 +596,82 @@ final class FakeModel: Model, @unchecked Sendable {
         try await collector.waitUntil { $0.lastResponse() != nil }
         #expect(collector.all.lastResponse() == .completed)
 
-        // The yes/no final answers the ask, and a second one is a filler.
+        // The yes/no final answers the ask. This ask proposes no element, so
+        // the user is told to say the request again; a second yes is a filler.
         #expect(driver.consumeAnswer("Yeah."))
+        try await collector.waitUntil { events in
+            events.contains { if case let .statusText(t) = $0 { t.contains("Say the whole request again") } else { false } }
+        }
         driver.routeFinal("Yeah.")
         try await Task.sleep(nanoseconds: 200_000_000)
         #expect(requestTexts(collector.all).count == 1)
+    }
+
+    @Test("Yes to \"Did you mean <element>?\" clicks that element; no cancels")
+    func answerToElementAsk() async throws {
+        for answer in ["Yes.", "No."] {
+            let model = FakeModel()
+            model.routeDecision = RouteDecision(route: .click, p: 0.95)
+            // The pick and the shuffled-tree check disagree: the safety step
+            // asks about the picked element instead of clicking it.
+            model.decideResult = ModelDecision(index: 0, p: 0.97)
+            model.shuffledResult = ModelDecision(index: 1, p: 0.97)
+            let (session, driver) = makeSession(model: model)
+            driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+            let collector = startCollecting(session)
+
+            driver.submitRequest("Open the weather forecast")
+            try await collector.waitUntil { $0.lastResponse() != nil }
+            #expect(driver.consumeAnswer(answer))
+            if answer == "Yes." {
+                try await collector.waitUntil { requestTexts($0).count == 2 }
+                let second = requestTexts(collector.all)[1]
+                #expect(second.hasPrefix("click "))
+            } else {
+                try await collector.waitUntil { events in
+                    events.contains { if case let .statusText(t) = $0 { t.contains("cancelled") } else { false } }
+                }
+                #expect(requestTexts(collector.all).count == 1)
+            }
+        }
+    }
+
+    @Test("The gate keeps \"right\", the speaker's casing, and pronoun endings")
+    func requestGateReviewFixes() async throws {
+        // "right" is a command word, never a filler.
+        #expect(!RequestGate.isFiller("Right."))
+        #expect(RequestGate.stripPreamble("Right click the file") == "Right click the file")
+        #expect(RequestGate.stripPreamble("Okay, right arrow") == "right arrow")
+        // Stripping a filler keeps the rest verbatim: case and punctuation.
+        #expect(RequestGate.stripPreamble("Okay, type Dear John, thanks.") == "type Dear John, thanks.")
+        #expect(RequestGate.stripPreamble("So, um, open Safari.") == "open Safari.")
+        #expect(RequestGate.stripPreamble("Okay.") == "")
+        // A command ending on an object pronoun is complete; "show me" is not.
+        #expect(!RequestGate.isFragment("close it"))
+        #expect(!RequestGate.isFragment("delete this"))
+        #expect(!RequestGate.isFragment("undo that"))
+        #expect(!RequestGate.isFragment("select all of them"))
+        #expect(RequestGate.isFragment("Show me"))
+    }
+
+    @Test("A held fragment expires instead of joining a much later utterance")
+    func heldFragmentExpires() async throws {
+        let (session, driver) = makeSession()
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.joinWindowMs = 100
+        driver.maxHoldMs = 300
+        let collector = startCollecting(session)
+
+        // Speech resumed (a cough) but produced no final: the timer keeps the
+        // fragment past its window, and the hard limit drops it.
+        driver.routeFinal("Show me")
+        driver.noteSpeechResumed()
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(requestTexts(collector.all).isEmpty)
+
+        driver.routeFinal("open Safari")
+        try await collector.waitUntil { requestTexts($0).count == 1 }
+        #expect(requestTexts(collector.all) == ["open Safari"])
     }
 
     @Test("A speculative decision whose partial differs from the final is never shown")

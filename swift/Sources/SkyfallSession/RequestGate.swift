@@ -20,7 +20,9 @@ enum RequestGate {
     static let fillers: [[String]] = [
         ["and", "then"], ["that", "s"], ["let", "s"], ["all", "right"],
         ["okay"], ["ok"], ["yeah"], ["yes"], ["no"], ["um"], ["uh"], ["hmm"],
-        ["mm"], ["so"], ["well"], ["right"], ["alright"],
+        ["mm"], ["so"], ["well"], ["alright"],
+        // Not "right": it opens real commands ("right click the file",
+        // "right arrow") and is a command on its own.
     ].map { tokens($0.joined(separator: " ")) }
 
     /// A yes/no answer to a pending confirmation or ask.
@@ -28,12 +30,15 @@ enum RequestGate {
 
     /// Words a final can end on and still be mid-phrase ("Show me", "And
     /// then", "Open the"). Particles that can legitimately end a request
-    /// ("scroll down", "zoom in", "turn it on") stay out of the set.
+    /// ("scroll down", "zoom in", "turn it on") stay out of the set, and so
+    /// do object pronouns: "close it", "delete this", "undo that" and
+    /// "select all of them" are complete. "me" stays: "show me", "give me"
+    /// and "tell me" need what follows.
     static let hanging: Set<String> = [
         "me", "the", "a", "an", "my", "your", "his", "her", "our", "their",
-        "this", "that", "these", "those", "it", "its", "to", "for", "of",
+        "its", "to", "for", "of",
         "and", "then", "is", "are", "was", "were", "be", "being", "been",
-        "going", "want", "need", "about", "with", "us", "them", "him",
+        "going", "want", "need", "about", "with",
     ]
 
     /// Phrase words: the keymap's three verb sets and the app names. A final
@@ -74,6 +79,9 @@ enum RequestGate {
 
     /// A leading filler opens a longer utterance ("Okay. Let's open the
     /// calendar up."): strip it so the request text is the request.
+    /// The rest keeps the speaker's original words, case and punctuation
+    /// ("Okay, type Dear John." -> "type Dear John."): only the filler words
+    /// are cut.
     static func stripPreamble(_ text: String) -> String {
         let toks = tokens(text)
         var index = 0
@@ -81,7 +89,23 @@ enum RequestGate {
             index += phrase.count
         }
         guard index > 0 else { return text }
-        return toks[index...].joined(separator: " ")
+        guard index < toks.count else { return "" }
+        // Walk the original words, counting the tokens each one normalises
+        // to, until the filler's tokens are used up; keep the rest verbatim.
+        var consumed = 0
+        var rest = Substring(text)
+        while consumed < index {
+            rest = rest.drop(while: { $0.isWhitespace })
+            guard let end = rest.firstIndex(where: { $0.isWhitespace }) ?? (rest.isEmpty ? nil : rest.endIndex)
+            else { break }
+            consumed += tokens(String(rest[rest.startIndex..<end])).count
+            rest = rest[end...]
+        }
+        // A word that normalised across the filler boundary: fall back to
+        // the normalised tokens rather than cut a word in half.
+        guard consumed == index else { return toks[index...].joined(separator: " ") }
+        let kept = rest.drop(while: { $0.isWhitespace || $0.isPunctuation })
+        return kept.isEmpty ? toks[index...].joined(separator: " ") : String(kept)
     }
 
     /// A yes/no answer: every word is an answer word.

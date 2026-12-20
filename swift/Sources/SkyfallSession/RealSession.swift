@@ -280,6 +280,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The question of a pending yes/no `ask`: the next yes/no final is its
     /// answer, not a new request.
     private var pendingAsk: String?
+    /// The element a pending "Did you mean <label>?" ask proposes: "yes"
+    /// clicks it. Nil for asks with nothing concrete to accept.
+    private var pendingAskLabel: String?
     /// The target chip last sent: a thumbnail capture that lands late must not
     /// overwrite a newer chip for a different target.
     private var currentTarget: TargetInfo?
@@ -301,6 +304,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Round 10b item 1: the join window in ms - a held fragment waits this
     /// long for the rest of the utterance before it goes through alone.
     public var joinWindowMs: Double = 700
+    /// A held fragment never outlives this, even when speech resumed inside
+    /// its window (a cough, a dropped or empty decode): it is dropped, not
+    /// glued onto an unrelated later utterance.
+    public var maxHoldMs: Double = 8000
 
     // Round 10: the per-utterance stage timeline.
     var timeline: UtteranceTimeline?
@@ -452,6 +459,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 speculativeJob = nil
                 heldFragment = nil
                 pendingAsk = nil
+                pendingAskLabel = nil
             }
             send(.inputLevel(0))
             send(.state(.micMuted))
@@ -810,7 +818,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// Begin one background cascade when the partial is stable. A later
     /// matching final transcript can reuse this result; a mismatch discards it.
-    private func startSpeculativeDecision(text: String) {
+    private func startSpeculativeDecision(text spoken: String) {
+        // The final is submitted with its leading filler stripped; key the
+        // speculation on the same text so "okay open safari" can hit.
+        let text = RequestGate.stripPreamble(spoken)
         let normalized = SkyfallVoice.normalizeText(text)
         guard !normalized.isEmpty else { return }
         // Never speculate on filler-only partials (round 10b item 1).
@@ -956,6 +967,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let joined = withLock { () -> String in
             guard let held = heldFragment else { return text }
             heldFragment = nil
+            if uptimeMs() - held.heldAtMs > maxHoldMs {
+                vadDebugLog("held fragment expired, not joined: \(held.text)")
+                return text
+            }
             return held.text + " " + text
         }
         let stripped = RequestGate.stripPreamble(joined)
@@ -976,11 +991,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func holdFragment(_ text: String) {
         let id: Int
         let window: Double
-        (id, window) = withLock {
+        let maxHold: Double
+        (id, window, maxHold) = withLock {
             heldFragmentSeq += 1
             let newId = heldFragmentSeq
             heldFragment = HeldFragment(id: newId, text: text, heldAtMs: uptimeMs())
-            return (newId, joinWindowMs)
+            return (newId, joinWindowMs, max(maxHoldMs, joinWindowMs))
         }
         vadDebugLog("final: fragment held (\(text))")
         Task.detached { [weak self] in
@@ -988,6 +1004,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000))
             guard let self else { return }
             self.releaseHeldFragment(id: id, onlyIfQuiet: true)
+            // Speech resumed but never produced a final that joined it: drop
+            // the fragment at the hard limit.
+            try? await Task.sleep(nanoseconds: UInt64((maxHold - window) * 1_000_000))
+            self.dropHeldFragment(id: id)
         }
     }
 
@@ -1006,6 +1026,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         submitRequest(text)
     }
 
+    /// Drop a held fragment that outlived `maxHoldMs` without being joined.
+    private func dropHeldFragment(id: Int) {
+        let dropped: String? = withLock {
+            guard let held = heldFragment, held.id == id else { return nil }
+            heldFragment = nil
+            return held.text
+        }
+        if let dropped { vadDebugLog("held fragment expired, dropped: \(dropped)") }
+    }
+
     /// Speech resumed under the held fragment (the mic path sets it under the
     /// lock; this is the test seam): the timer no longer releases it.
     func noteSpeechResumed() {
@@ -1021,11 +1051,29 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let asked = withLock { pendingAsk != nil }
         guard confirming || asked else { return false }
         vadDebugLog("answer: \(text)")
+        let negative = RequestGate.tokens(text).contains("no")
         if confirming {
-            let negative = RequestGate.tokens(text).contains("no")
-            if negative { cancelCurrentRequest() } else { confirmPendingRequest() }
+            // A spoken yes goes through the voice path: it confirms
+            // reversible actions only (round 12), never the hardware one.
+            if negative { cancelCurrentRequest() } else { _ = confirmPendingRequestByVoice() }
+            withLock { pendingAsk = nil; pendingAskLabel = nil }
+            return true
         }
-        withLock { pendingAsk = nil }
+        // An answer to an ask: "yes" accepts what it proposed, "no" drops it.
+        // Either way the user hears back.
+        let label = withLock { () -> String? in
+            let label = pendingAskLabel
+            pendingAsk = nil
+            pendingAskLabel = nil
+            return label
+        }
+        if negative {
+            send(.statusText("Okay, cancelled. Say the request again."))
+        } else if let label {
+            submitRequest("click \(label)")
+        } else {
+            send(.statusText("Say the whole request again, for example \u{201C}open Safari\u{201D}."))
+        }
         return true
     }
 
@@ -1053,6 +1101,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             started.noteDecisionStart(at: started.mark(matching?.startedAt ?? uptimeMs()))
             // A new request replaces a pending ask (round 10b item 1).
             self.pendingAsk = nil
+            self.pendingAskLabel = nil
             self.vadDebugLog("submit: \(trimmed.prefix(40))")
             return (active, candidate)
         }) else {
@@ -1295,7 +1344,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // An ask's question stays pending: the next yes/no final is its
         // answer, not a new request (round 10b item 1).
         if case .ask(let question)? = decision.actions.first {
-            withLock { pendingAsk = question }
+            let label = decision.element?.label
+            withLock {
+                pendingAsk = question
+                pendingAskLabel = label.flatMap { question.hasPrefix("Did you mean \($0)?") ? $0 : nil }
+            }
         }
         if checkCancelled() { return }
 
@@ -2219,8 +2272,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
         }
         // A held fragment with no more audio to join goes through as a
-        // request (round 10b item 1).
-        releaseHeldFragment(onlyIfQuiet: false)
+        // request (round 10b item 1) - after the flushed segment above, which
+        // is queued on the same serial queue and may still join it.
+        segmentQueue.async { [weak self] in
+            self?.releaseHeldFragment(onlyIfQuiet: false)
+        }
     }
 
     /// Clear the voice state between replayed files (bench): VAD buffers,
@@ -2243,6 +2299,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             speculativeJob = nil
             heldFragment = nil
             pendingAsk = nil
+            pendingAskLabel = nil
         }
         withLock({ voice })?.vad.reset()
     }

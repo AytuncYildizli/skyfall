@@ -395,6 +395,23 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.session.snapshot.confirming)
     }
 
+    @Test("A spoken yes after a physical click still cannot confirm an irreversible action")
+    func spokenYeahAfterClickRefused() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        // A recent hardware event exists, but the confirmation comes by
+        // voice: the answer path must take the voice route and refuse.
+        harness.tap.firePhysical(type: .leftMouseDown)
+        #expect(harness.driver.consumeAnswer("Yeah."))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!harness.postedAnything())
+        #expect(harness.session.snapshot.confirming)
+    }
+
     @Test("A hardware click then confirm runs the irreversible action")
     func hardwareClickConfirms() async throws {
         let harness = try makeFixtureHarness()
