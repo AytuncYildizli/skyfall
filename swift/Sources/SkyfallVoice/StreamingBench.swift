@@ -316,13 +316,19 @@ public final class AppleCandidate {
         // The analyzer consumes its own input format; on macOS 27+ the
         // converter resamples our 16 kHz buffers into it (the direct
         // AnalyzerInput(buffer:) init traps on a foreign format).
+        // AnalyzerInputConverter exists only in the macOS 27 SDK (Swift 6.4+
+        // toolchains); older SDKs build the direct path only.
         let toInputs: (AVAudioPCMBuffer, CMTime) throws -> [AnalyzerInput]
+        #if compiler(>=6.4)
         if #available(macOS 27, *) {
             let converter = try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])
             toInputs = { buffer, _ in try converter.convert(buffer, at: nil) }
         } else {
             toInputs = { buffer, time in [AnalyzerInput(buffer: buffer, bufferStartTime: time)] }
         }
+        #else
+        toInputs = { buffer, time in [AnalyzerInput(buffer: buffer, bufferStartTime: time)] }
+        #endif
 
         // Result consumer: records every transcript update with its arrival
         // time; `isFinal` marks the settled version of a segment.
