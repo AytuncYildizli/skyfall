@@ -159,7 +159,8 @@ final class UtteranceTimeline: @unchecked Sendable {
     var speculation: String?
     /// A discarded speculation that would have differed (round 10 phase 2).
     var speculationDiffers: Bool?
-    /// Placeholder for the live-mode input acknowledge.
+    /// Live mode: time from posting the event to the first AX notification
+    /// from the target app.
     private(set) var inputAckMs: Double?
 
     /// A clock reading in timeline ms.
@@ -209,6 +210,11 @@ final class UtteranceTimeline: @unchecked Sendable {
 
     func notePreviewSent() {
         previewSent = true
+    }
+
+    /// Record the first AX acknowledge after a live event was posted.
+    func noteInputAck(durationMs: Double) {
+        if inputAckMs == nil { inputAckMs = max(0, durationMs) }
     }
 
     func makeRecord(textEnabled: Bool) -> UtteranceRecord {

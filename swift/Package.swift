@@ -13,6 +13,7 @@ let package = Package(
         // agent app (panels, views, menu bar extra).
         .library(name: "SkyfallSession", targets: ["SkyfallSession"]),
         .executable(name: "SkyfallApp", targets: ["SkyfallApp"]),
+        .executable(name: "SkyfallFixtureApp", targets: ["SkyfallFixtureApp"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0")
@@ -59,6 +60,10 @@ let package = Package(
         // Round 7: the session layer and the agent app.
         .target(name: "SkyfallSession", dependencies: ["SkyfallCore", "SkyfallVoice"]),
         .executableTarget(name: "SkyfallApp", dependencies: ["SkyfallSession", "SkyfallOnboarding", "SkyfallVoice"]),
+        // Round 12: the test fixture app for live control (buttons, text
+        // field, list, delete needing confirmation, undo stack). Never driven
+        // by the unit tests unless a gated real-input run explicitly targets it.
+        .executableTarget(name: "SkyfallFixtureApp"),
         .testTarget(name: "SkyfallCoreTests", dependencies: ["SkyfallCore"]),
         .testTarget(name: "SkyfallVoiceTests", dependencies: ["SkyfallVoice", "SherpaLayoutProbe"]),
         .testTarget(name: "SkyfallSessionTests", dependencies: ["SkyfallSession"]),

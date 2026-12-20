@@ -112,6 +112,26 @@ public struct Decision {
     /// The request keeps going after the last step ("...and add 2 and 2").
     public var continues: Bool = false
 
+    public init(
+        task: String = "", stage: Stage = .rule, element: Element? = nil,
+        click: Click? = nil, p: Double? = nil, needsConfirmation: Bool = false,
+        timings: Timings = Timings(), vision: VisionInfo? = nil, note: String? = nil,
+        actions: [PlannedAction] = [], route: String? = nil, continues: Bool = false
+    ) {
+        self.task = task
+        self.stage = stage
+        self.element = element
+        self.click = click
+        self.p = p
+        self.needsConfirmation = needsConfirmation
+        self.timings = timings
+        self.vision = vision
+        self.note = note
+        self.actions = actions
+        self.route = route
+        self.continues = continues
+    }
+
     /// Derived-`Serialize` field order, like the Rust struct.
     public var jsonValue: JSONValue {
         .object([
@@ -262,8 +282,30 @@ func instantStep(_ command: Command, elements: [Element], keymap: Keymap?, front
     }
 }
 
+/// The instant calculator continuation: "add 2 and 2" presses 2 + 2 =
+/// when the front app's tree carries the calculator keys. This makes
+/// "open calculator and add 2 and 2" deterministic end to end.
+func arithmeticInstantPlan(_ task: String, elements: [Element]) -> InstantPlan? {
+    let words = task.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard words.count == 4, words[0] == "add", words[2] == "and",
+        words[1].allSatisfy({ $0.isNumber }), words[3].allSatisfy({ $0.isNumber })
+    else { return nil }
+    let labels = Set(elements.filter { $0.enabled }.map { $0.label })
+    let needed = Set((words[1] + words[3]).map(String.init) + ["+", "="])
+    guard needed.isSubset(of: labels) else { return nil }
+    var steps: [PlannedAction] = []
+    for ch in words[1] { steps.append(.press(KeyCombo(modifiers: [], key: String(ch)))) }
+    steps.append(.press(KeyCombo(modifiers: [], key: "+")))
+    for ch in words[3] { steps.append(.press(KeyCombo(modifiers: [], key: String(ch)))) }
+    steps.append(.press(KeyCombo(modifiers: [], key: "=")))
+    return InstantPlan(steps: steps, continues: false, note: "calculator: add \(words[1]) and \(words[3])")
+}
+
 /// The instant layer for one request; `nil` falls through to rule matching.
 func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp: FrontAppInfo?) -> InstantPlan? {
+    if let arithmetic = arithmeticInstantPlan(args.task, elements: elements) {
+        return arithmetic
+    }
     guard let parse = parseRequest(args.task) else { return nil }
     switch parse {
     case .single(let command):

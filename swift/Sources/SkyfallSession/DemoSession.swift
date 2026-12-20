@@ -204,7 +204,27 @@ public final class DemoSession: SessionDriver, @unchecked Sendable {
         if enabled { session?.send(.inputLevel(0.0)) }
     }
 
-    public func confirmPendingRequest() {
+    @discardableResult
+    public func confirmPendingRequest() -> Bool {
         session?.send(.responseDone(.completed))
+        return true
+    }
+
+    @discardableResult
+    public func confirmPendingRequestByVoice() -> Bool {
+        confirmPendingRequest()
+    }
+
+    public func globalStop() {
+        cancelCurrentRequest()
+    }
+
+    public func resumeLiveRequest() {}
+
+    @discardableResult
+    public func undoLastAction() -> Bool { false }
+
+    public func setLiveMode(_ enabled: Bool) {
+        session?.send(.liveMode(enabled))
     }
 }

@@ -30,9 +30,22 @@ public struct SessionSnapshot: Sendable {
     public var proposedAction: ProposedAction?
     /// A confirmation is pending on the proposed action.
     public var confirming: Bool = false
+    /// Exact action, target and app shown while confirming.
+    public var confirmDetails: ConfirmationDetails?
     public var response: ResponseStatus?
     public var responseDoneAt: Date?
     public var errorMessage: String?
+
+    // Live control (round 12).
+    /// True while live mode is on (the bar always shows the Live badge).
+    public var liveMode: Bool = false
+    /// True when a live plan paused for physical takeover; needs an explicit
+    /// resume action.
+    public var paused: Bool = false
+    public var pausedReason: String?
+    public var pauseLatencyMs: Double?
+    /// Undo offered after the latest live action; nil hides the undo control.
+    public var undoOffer: UndoOffer?
 
     public init() {}
 
@@ -47,7 +60,7 @@ public struct SessionSnapshot: Sendable {
     /// seconds after `responseDone` so the card can hide smoothly.
     public func isActive(now: Date = Date(), linger: TimeInterval = 4) -> Bool {
         if request == nil { return false }
-        if confirming { return true }
+        if confirming || paused { return true }
         guard let responseDoneAt else { return true }
         return now.timeIntervalSince(responseDoneAt) < linger
     }
@@ -79,9 +92,14 @@ public struct SessionSnapshot: Sendable {
             statusIsError = false
             proposedAction = nil
             confirming = false
+            confirmDetails = nil
             response = nil
             responseDoneAt = nil
             errorMessage = nil
+            paused = false
+            pausedReason = nil
+            pauseLatencyMs = nil
+            undoOffer = nil
         case let .stepsUpdated(steps):
             self.steps = steps
         case let .progress(progress):
@@ -95,14 +113,38 @@ public struct SessionSnapshot: Sendable {
             proposedAction = action
         case .confirmRequest:
             confirming = true
+        case .confirmResolved:
+            confirming = false
+            confirmDetails = nil
+        case let .confirmDetails(details):
+            confirmDetails = details
         case let .responseDone(status):
             response = status
             responseDoneAt = Date()
             confirming = false
+            confirmDetails = nil
+            paused = false
+            pausedReason = nil
         case let .error(message):
             errorMessage = message
             statusText = message
             statusIsError = true
+        case let .liveMode(enabled):
+            liveMode = enabled
+        case let .livePaused(info):
+            if let info {
+                paused = true
+                pausedReason = info.reason
+                pauseLatencyMs = info.latencyMs
+                statusText = "Paused — \(info.reason)"
+                statusIsError = false
+            } else {
+                paused = false
+                pausedReason = nil
+                pauseLatencyMs = nil
+            }
+        case let .undoOffer(offer):
+            undoOffer = offer
         }
     }
 }

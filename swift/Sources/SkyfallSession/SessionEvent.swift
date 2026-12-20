@@ -224,6 +224,16 @@ public enum SessionEvent: Sendable {
     case target(TargetInfo)
     case proposedAction(ProposedAction)
     case confirmRequest
+    /// The pending confirmation resolved (accepted, canceled or timed out).
+    case confirmResolved
+    /// The exact action/target/app of the pending confirmation.
+    case confirmDetails(ConfirmationDetails?)
     case responseDone(ResponseStatus)
     case error(String)
+    /// Live mode was switched on or off.
+    case liveMode(Bool)
+    /// Live execution paused (reason non-nil) or resumed (nil).
+    case livePaused(LivePauseInfo?)
+    /// The undo affordance after the latest live action (nil hides it).
+    case undoOffer(UndoOffer?)
 }

@@ -18,8 +18,47 @@ public final class TreeFreshness: @unchecked Sendable {
     private var stale = true
     private var observer: AXObserver?
     private var observedPid: pid_t = 0
+    private var notificationCountValue = 0
+    private var lastNotificationAtMs: Double?
 
     public init() {}
+
+    /// How many AX notifications have arrived (used to detect screen settle
+    /// after a live step).
+    public var notificationCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return notificationCountValue
+    }
+
+    /// The uptime ms of the latest AX notification, when any.
+    public var lastNotificationMs: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastNotificationAtMs
+    }
+
+    /// Force a live AX walk, bypassing the cache: live mode re-reads the tree
+    /// before every step. Also re-points the observer at `frontPid`.
+    public func freshTree(
+        frontPid: pid_t, excludePid: Int32?
+    ) throws -> (tree: LiveTree, walkMs: Double) {
+        lock.lock()
+        stale = true
+        cachedTree = nil
+        lock.unlock()
+        observe(frontPid)
+        let started = DispatchTime.now()
+        let tree = try SkyfallCore.liveTree(excludePid: excludePid)
+        let walkMs =
+            Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+        lock.lock()
+        cachedTree = tree
+        cachedAtMs = Self.uptimeMs()
+        stale = false
+        lock.unlock()
+        return (tree, walkMs)
+    }
 
     private static func uptimeMs() -> Double {
         Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
@@ -53,16 +92,28 @@ public final class TreeFreshness: @unchecked Sendable {
         return (tree, walkMs, false)
     }
 
-    /// Register the observer for `pid`'s front app (once per app).
+    /// Point the observer at `pid`'s app (multi-step live plans cross apps).
+    public func observeApp(_ pid: pid_t) {
+        observe(pid)
+    }
+
+    /// Register the observer for `pid`'s front app; re-points when the front
+    /// app changes (multi-step live plans cross apps).
     private func observe(_ pid: pid_t) {
+        guard pid > 0 else { return }
         lock.lock()
-        let already = observedPid == pid, hasObserver = observer != nil
-        lock.unlock()
-        guard !already, !hasObserver else { return }
-        lock.lock()
-        observer = nil
+        let same = observedPid == pid && observer != nil
+        if same {
+            lock.unlock()
+            return
+        }
+        let oldObserver = self.observer
+        self.observer = nil
         observedPid = pid
         lock.unlock()
+        if let oldObserver {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(oldObserver), .commonModes)
+        }
         var observer: AXObserver?
         guard
             AXObserverCreate(pid, notificationCallback, &observer) == .success,
@@ -80,12 +131,14 @@ public final class TreeFreshness: @unchecked Sendable {
         if AXUIElementCopyAttributeValue(
             app, kAXFocusedUIElementAttribute as CFString, &focusedRef
         ) == .success, let focused = (focusedRef as! AXUIElement?) {
-            for name in ["AXValueChanged", "AXLayoutChanged"] {
+            for name in ["AXValueChanged", "AXLayoutChanged", "AXTitleChanged"] {
                 AXObserverAddNotification(observer, focused, name as CFString, context)
             }
         }
         lock.lock()
-        self.observer = observer
+        if observedPid == pid {
+            self.observer = observer
+        }
         lock.unlock()
     }
 
@@ -93,6 +146,8 @@ public final class TreeFreshness: @unchecked Sendable {
     func noteChange() {
         lock.lock()
         stale = true
+        notificationCountValue += 1
+        lastNotificationAtMs = Self.uptimeMs()
         lock.unlock()
     }
 }

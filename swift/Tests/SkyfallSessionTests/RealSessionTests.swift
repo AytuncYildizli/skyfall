@@ -79,7 +79,16 @@ final class FakeModel: Model, @unchecked Sendable {
 
     private func makeSession(model: FakeModel? = nil) -> (SkyfallSession, RealSession) {
         initializeCoreGraphics()
-        let driver = RealSession(micEnabled: false)
+        let suiteName = "skyfall.session.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let logDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skyfall-session-log-\(UUID().uuidString)")
+        let driver = RealSession(
+            micEnabled: false,
+            liveSettings: LiveSettings(defaults: defaults),
+            actionLog: ActionLog(directory: logDir)
+        )
         driver.treeFileOverride = repoRoot.appendingPathComponent("bench/everyday/safari_tree.txt")
         if let model { driver.modelOverride = model }
         let session = SkyfallSession(driver: driver)
