@@ -286,7 +286,9 @@ func instantStep(_ command: Command, elements: [Element], keymap: Keymap?, front
 /// when the front app's tree carries the calculator keys. This makes
 /// "open calculator and add 2 and 2" deterministic end to end.
 func arithmeticInstantPlan(_ task: String, elements: [Element]) -> InstantPlan? {
-    let words = task.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    // Transcripts carry punctuation ("Add 2 and 2."): trim it per word.
+    let words = task.lowercased().split(whereSeparator: { $0.isWhitespace })
+        .map { String($0).trimmingCharacters(in: .punctuationCharacters) }
     guard words.count == 4, words[0] == "add", words[2] == "and",
         words[1].allSatisfy({ $0.isNumber }), words[3].allSatisfy({ $0.isNumber })
     else { return nil }

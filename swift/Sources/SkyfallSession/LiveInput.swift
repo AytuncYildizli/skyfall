@@ -366,13 +366,21 @@ public final class InjectedEventTap: EventTapInstalling, @unchecked Sendable {
     private let lock = NSLock()
     private var handler: (@Sendable (TapEvent) -> Void)?
     private var installed = false
+    private var refusing = false
 
     public init() {}
 
     public var isInstalled: Bool { lock.withLock { installed } }
     public var hasHandler: Bool { lock.withLock { handler != nil } }
 
+    /// Simulate macOS refusing the tap (no Input Monitoring grant).
+    public var refuseStart: Bool {
+        get { lock.withLock { refusing } }
+        set { lock.withLock { refusing = newValue } }
+    }
+
     public func start(handler: @escaping @Sendable (TapEvent) -> Void) -> Bool {
+        if refuseStart { return false }
         lock.withLock {
             self.handler = handler
             installed = true
@@ -434,10 +442,13 @@ public final class LiveInputController: @unchecked Sendable {
         guard let code = KeyCodes.keyCode(for: combo.key) else { return }
         let flags = KeyCodes.flags(for: combo)
         let input = HeldInput.key(code: code, flagsRaw: flags.rawValue)
-        lock.withLock {
-            if heldKeys[input] != nil { return }
+        let newlyHeld = lock.withLock { () -> Bool in
+            if heldKeys[input] != nil { return false }
             heldKeys[input] = combo
+            return true
         }
+        // Already held: posting again would be a second press.
+        guard newlyHeld else { return }
         poster.keyDown(combo)
     }
 

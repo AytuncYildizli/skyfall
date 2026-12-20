@@ -412,6 +412,91 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.session.snapshot.confirming)
     }
 
+    @Test("Physical key presses never confirm, even Return; a click on confirm does")
+    func keyPressesNeverConfirm() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        // Typing in another app while the prompt shows: a letter, Shift's
+        // keyDown-free flags, Space, Return. None of them approve.
+        for code: Int64 in [0, 49, 36, 76] {
+            harness.tap.firePhysical(type: .keyDown, keyCode: code)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!harness.postedAnything())
+        #expect(harness.session.snapshot.confirming)
+        // A key press is not a proof for the confirm control either.
+        #expect(harness.session.confirmPendingRequest() == false)
+        #expect(!harness.postedAnything())
+        // A physical click (landing on the confirm control) does.
+        harness.tap.firePhysical(type: .leftMouseDown)
+        #expect(harness.session.confirmPendingRequest() == true)
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.postedAnything())
+    }
+
+    @Test("Live mode refuses to turn on when the event tap is refused")
+    func liveModeNeedsTheTap() async throws {
+        let harness = try makeFixtureHarness()
+        harness.tap.refuseStart = true
+        harness.enableLive()
+        try await harness.collector.waitUntil { events in
+            events.contains { if case let .statusText(t) = $0 { t.contains("Input Monitoring") } else { false } }
+        }
+        #expect(harness.session.snapshot.liveMode == false)
+        // A request runs as a preview: nothing is posted.
+        harness.driver.submitRequest("type hello")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("Undo is refused when another app is in front")
+    func undoNeedsTheOriginalApp() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.submitRequest("type hello")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.session.snapshot.undoOffer?.kind == .typing)
+        let typed = harness.poster.events.count
+        // The user switched to Mail: ⌘Z there would undo the wrong thing.
+        harness.driver.frontAppOverride = FrontAppInfo(name: "Mail", bundleId: "com.apple.mail")
+        #expect(harness.session.undoLastAction() == false)
+        #expect(harness.poster.events.count == typed)
+        #expect(harness.session.snapshot.undoOffer?.kind == .typing)
+        // Back in the original app, undo works.
+        harness.driver.frontAppOverride = FrontAppInfo(name: "Skyfall Fixture", bundleId: nil)
+        #expect(harness.session.undoLastAction())
+        #expect(harness.poster.events.contains("keyDown cmd+z"))
+    }
+
+    @Test("A key already held is not pressed a second time")
+    func heldKeyNotPressedTwice() throws {
+        let poster = RecordingPoster()
+        let input = LiveInputController(poster: poster)
+        let combo = KeyCombo(machine: "a")!
+        input.keyDown(combo)
+        input.keyDown(combo)
+        #expect(poster.events.filter { $0.hasPrefix("keyDown") }.count == 1)
+        input.keyUp(combo)
+    }
+
+    @Test("Turning live mode off while a confirmation waits seals the timeline")
+    func liveOffSealsTimeline() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        #expect(harness.driver.timeline != nil)
+        harness.session.setLiveMode(false)
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.driver.timeline == nil)
+    }
+
     @Test("A hardware click then confirm runs the irreversible action")
     func hardwareClickConfirms() async throws {
         let harness = try makeFixtureHarness()

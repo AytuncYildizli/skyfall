@@ -238,15 +238,13 @@ struct HardwareProof: Sendable {
 public enum LiveConfirmationGate {
     public static let escapeKeyCode: Int64 = 53
 
-    /// True when the event is an untagged HID click or key press.
+    /// True when the event is an untagged HID click: the only proof a
+    /// confirmation accepts. Key presses never confirm: the tap is
+    /// listen-only, so any key a person types in another app (a letter,
+    /// Return) would both approve the action and reach that app.
     public static func isHardwareConfirmEvent(_ event: TapEvent) -> Bool {
         guard event.isHardware else { return false }
-        switch event.type {
-        case .leftMouseDown, .keyDown:
-            return event.keyCode != escapeKeyCode
-        default:
-            return false
-        }
+        return event.type == .leftMouseDown
     }
 
     /// True when a CoreGraphics event carries Skyfall's tag or is not HID.

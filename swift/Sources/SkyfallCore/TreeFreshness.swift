@@ -13,6 +13,7 @@ public final class TreeFreshness: @unchecked Sendable {
     public static let maxAgeMs: Double = 2000
 
     private let lock = NSLock()
+    private let observeLock = NSLock()
     private var cachedTree: LiveTree?
     private var cachedAtMs: Double = 0
     private var stale = true
@@ -101,6 +102,10 @@ public final class TreeFreshness: @unchecked Sendable {
     /// app changes (multi-step live plans cross apps).
     private func observe(_ pid: pid_t) {
         guard pid > 0 else { return }
+        // One re-point at a time: two overlapping calls must not both create
+        // observers or leave a superseded one's source installed.
+        observeLock.lock()
+        defer { observeLock.unlock() }
         lock.lock()
         let same = observedPid == pid && observer != nil
         if same {
@@ -136,10 +141,12 @@ public final class TreeFreshness: @unchecked Sendable {
             }
         }
         lock.lock()
-        if observedPid == pid {
-            self.observer = observer
-        }
+        let current = observedPid == pid
+        if current { self.observer = observer }
         lock.unlock()
+        if !current {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
     }
 
     /// Mark the cached walk stale: the front app changed.

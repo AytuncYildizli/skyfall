@@ -345,8 +345,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     public func start() async {
         if liveMode {
-            configureLiveTap()
-            send(.liveMode(true))
+            if configureLiveTap() {
+                send(.liveMode(true))
+            } else {
+                refuseLiveMode()
+            }
         }
         if micEnabled {
             await startMic()
@@ -377,8 +380,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             liveSettings.liveMode = enabled
         }
         if enabled {
-            configureLiveTap()
-            send(.liveMode(true))
+            if configureLiveTap() {
+                send(.liveMode(true))
+            } else {
+                refuseLiveMode()
+            }
         } else {
             if let tap = withLock({ () -> EventTapInstalling? in
                 let tap = liveTap
@@ -388,7 +394,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 tap.stop()
             }
             let released = withLock { liveInputStorage?.releaseAllHeld() }?.count ?? 0
-            _ = released
+            if released > 0 { vadDebugLog("live off: released \(released) held input(s)") }
             if let active = withLock({ request }) {
                 active.withLock {
                     $0.cancelled.set()
@@ -401,7 +407,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 }
                 finish(active, .cancelled)
             }
-            withLock { undoState = nil }
+            // A waiting or paused plan skipped the pipeline's seal: seal now
+            // so the next request does not reuse this utterance's timeline.
+            withLock {
+                undoState = nil
+                sealTimelineLocked(reason: "live-off", force: true)
+            }
             send(.liveMode(false))
             send(.undoOffer(nil))
         }
@@ -555,6 +566,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public func undoLastAction() -> Bool {
         guard liveMode else { return false }
         guard let state = withLock({ undoState }) else { return false }
+        // The undo shortcut goes to the frontmost app: it must be the app the
+        // action happened in, or ⌘Z would undo something else.
+        if let expected = state.appName {
+            let front = frontAppOverride?.name ?? NSWorkspace.shared.frontmostApplication?.localizedName
+            guard front == expected else {
+                send(.statusText("Switch back to \(expected) to undo"))
+                return false
+            }
+        }
         let combo: KeyCombo
         let label: String
         switch state.offer.kind {
@@ -1047,7 +1067,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// answer. The test seam (round 10b item 1).
     func consumeAnswer(_ text: String) -> Bool {
         guard RequestGate.isAnswer(text) else { return false }
-        let confirming = withLock { request?.pendingConfirm == true }
+        let confirming = withLock({ request })?.withLock { $0.pendingConfirm } ?? false
         let asked = withLock { pendingAsk != nil }
         guard confirming || asked else { return false }
         vadDebugLog("answer: \(text)")
@@ -1497,7 +1517,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return defaultScreenProbe
     }
 
-    private func configureLiveTap() {
+    /// Install the listen-only tap; false when macOS refuses it (no Input
+    /// Monitoring / Accessibility grant). Live mode never runs without it:
+    /// takeover, Esc and hardware confirmation all depend on the tap.
+    @discardableResult
+    private func configureLiveTap() -> Bool {
         let tap: EventTapInstalling? = withLock {
             if liveTap == nil {
                 liveTap = eventTapOverride ?? CGEventTapMonitor()
@@ -1506,13 +1530,29 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             tapInstalled = true
             return liveTap
         }
-        guard let tap else { return }
+        guard let tap else { return true }
         let ok = tap.start { [weak self] event in
             self?.handleTapEvent(event)
         }
         if !ok {
             withLock { tapInstalled = false }
         }
+        return ok
+    }
+
+    /// The message when the tap cannot be installed.
+    static let liveTapUnavailableMessage =
+        "Live mode is off: Skyfall needs Input Monitoring (System Settings › Privacy & Security) to notice when you take over."
+
+    /// Turn live mode back off after a refused tap, and say why.
+    private func refuseLiveMode() {
+        withLock {
+            liveModeValue = false
+            liveSettings.liveMode = false
+        }
+        send(.liveMode(false))
+        send(.statusText(Self.liveTapUnavailableMessage))
+        send(.error(Self.liveTapUnavailableMessage))
     }
 
     /// Listen-only event handling: physical takeover pauses an executing
@@ -1533,12 +1573,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                         type: event.type, timestampMs: event.timestampMs, location: event.location
                     )
                 }
-                // A hardware key press is itself the confirmation. A click
-                // still has to land on the confirm control, which then calls
-                // confirmPendingRequest with this proof.
-                if event.type == .keyDown {
-                    _ = confirmPendingRequest()
-                }
+                // The click still has to land on the confirm control, which
+                // then calls confirmPendingRequest with this proof.
             } else if !event.isHardware {
                 // A tagged/Skyfall or non-HID synthetic event never proves a
                 // confirmation, and clears any proof so a stale click cannot
@@ -1720,6 +1756,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func executeLivePlan(
         _ active: ActiveRequest, generation: Int
     ) async -> LiveRunOutcome {
+        // No tap, no live input: without it a person could not take over,
+        // stop with Esc, or confirm (the tap may have been refused or lost).
+        guard withLock({ tapInstalled }) else {
+            return .failed(Self.liveTapUnavailableMessage)
+        }
         while true {
             let state: (
                 paused: Bool, cancelled: Bool, generation: Int, index: Int,

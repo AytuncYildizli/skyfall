@@ -612,8 +612,9 @@ struct ConfirmStripView: View {
     }
 }
 
-/// Live-mode confirm control: only a hardware mouse click or key press
-/// activates it. AXPress and AppleScript return false and do nothing.
+/// Live-mode confirm control: only a hardware mouse click activates it.
+/// AXPress and AppleScript return false and do nothing. (The bar panel never
+/// becomes key, so the control never receives key presses.)
 private struct HardwareConfirmControl: NSViewRepresentable {
     var action: () -> Void
 
@@ -633,6 +634,11 @@ final class HardwareConfirmNSView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override var canBecomeKeyView: Bool { true }
+
+    /// The bar panel never becomes key, so every click on it is a "first
+    /// mouse": without this AppKit swallows the click and the confirmation
+    /// can never be given (it timed out instead).
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

@@ -74,6 +74,10 @@ struct GrammarTests {
     @Test func openListKeepsTheRemainder() {
         // Name tokens split on " and " / ",": the remainder keeps its words.
         #expect(parseRequest("open calculator and add 2 and 2") == .openList(names: ["calculator", "add 2", "2"]))
+        // A voice transcript's punctuation still gets the calculator plan.
+        let calculator = try! parseTreeFile(repoRoot().appendingPathComponent("bench/everyday/calculator_tree.txt"))
+        #expect(arithmeticInstantPlan("Add 2 and 2.", elements: calculator) != nil)
+        #expect(arithmeticInstantPlan("add 2 and 2", elements: calculator) != nil)
     }
 
     @Test func unrecognizedRequestsParseToNil() {
