@@ -111,6 +111,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var frontAppOverride: FrontAppInfo?
     /// Confidence floor for the model stage, like `ActArgs.threshold`.
     public var threshold: Double = 0.5
+    /// Optional extra confirmation for low-risk actions; high-risk actions are
+    /// still confirmed by the cascade regardless of these preferences.
+    public var confirmAppLaunches = false
+    public var confirmRoutineActions = false
 
     /// Where the models live: the bundle's `models/` or the repo's (round 9).
     private let modelsRoot: URL
@@ -122,6 +126,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var micEnabled: Bool
     private var micStarting = false
     private var request: ActiveRequest?
+    private var recentResponseTimesMs: [Double] = []
+
+    /// End-to-end time from request submission to the proposed action.
+    public var performanceSummary: (lastMs: Double?, medianMs: Double?) {
+        withLock {
+            guard let last = recentResponseTimesMs.last else { return (nil, nil) }
+            let sorted = recentResponseTimesMs.sorted()
+            let middle = sorted.count / 2
+            let median = sorted.count.isMultiple(of: 2)
+                ? (sorted[middle - 1] + sorted[middle]) / 2
+                : sorted[middle]
+            return (last, median)
+        }
+    }
 
     // Voice plumbing (audio thread in, serial queue out).
     private let segmentQueue = DispatchQueue(label: "skyfall.session.voice.segments")
@@ -370,6 +388,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func runRequest(_ active: ActiveRequest) async {
+        let requestStartedAt = DispatchTime.now().uptimeNanoseconds
         func cancelled() -> Bool { active.cancelled.isSet }
         func checkCancelled() -> Bool {
             if cancelled() {
@@ -428,7 +447,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         )
         var model: (any Model)? = modelOverride
         var timings = Timings()
-        let decision: Decision
+        var decision: Decision
         do {
             decision = try cascadeDecide(
                 ActArgs(
@@ -445,6 +464,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } catch {
             fail(active, "cascade failed (\(error))")
             return
+        }
+        if !decision.needsConfirmation, let firstAction = decision.actions.first {
+            switch firstAction {
+            case .open:
+                decision.needsConfirmation = confirmAppLaunches
+            case .click, .clickPoint, .press, .type, .scroll:
+                decision.needsConfirmation = confirmRoutineActions
+            case .answer, .decline, .ask:
+                break
+            }
         }
         if checkCancelled() { return }
 
@@ -472,6 +501,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.progress(1.0))
             finish(active, .completed)
             return
+        }
+        let responseMs = Double(DispatchTime.now().uptimeNanoseconds - requestStartedAt) / 1_000_000
+        withLock {
+            recentResponseTimesMs.append(responseMs)
+            if recentResponseTimesMs.count > 10 {
+                recentResponseTimesMs.removeFirst(recentResponseTimesMs.count - 10)
+            }
         }
         send(.proposedAction(
             ProposedAction(

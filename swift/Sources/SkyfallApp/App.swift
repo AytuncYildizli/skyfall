@@ -316,15 +316,27 @@ private struct FieldBackdrop: View {
 
 // MARK: - Settings
 
-/// Settings window: threshold, microphone, global shortcuts, setup.
+/// Settings window preferences.
 @MainActor
 final class SettingsController {
     private var window: NSWindow?
+    private var host: NSHostingView<SettingsView>?
 
-    var threshold: Double = 0.5
+    var threshold: Double = UserDefaults.standard.object(forKey: "skyfall.confidenceThreshold") as? Double ?? 0.5 {
+        didSet { UserDefaults.standard.set(threshold, forKey: "skyfall.confidenceThreshold") }
+    }
     var micEnabled: Bool = true
+    var confirmAppLaunches = UserDefaults.standard.bool(forKey: "skyfall.confirmAppLaunches") {
+        didSet { UserDefaults.standard.set(confirmAppLaunches, forKey: "skyfall.confirmAppLaunches") }
+    }
+    var confirmRoutineActions = UserDefaults.standard.bool(forKey: "skyfall.confirmRoutineActions") {
+        didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
+    }
+    var lastActionMs: Double?
+    var medianActionMs: Double?
     var onThresholdChange: ((Double) -> Void)?
     var onMicToggle: ((Bool) -> Void)?
+    var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
     /// Round 9: onboarding re-run and model removal (nil when the app
     /// launched without onboarding, e.g. demo/focus-test).
     var onRerunOnboarding: (() -> Void)?
@@ -333,32 +345,14 @@ final class SettingsController {
 
     func show() {
         if let window {
+            host?.rootView = makeView()
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let view = SettingsView(
-            threshold: Binding(get: { self.threshold }, set: {
-                self.threshold = $0
-                self.onThresholdChange?($0)
-            }),
-            micEnabled: Binding(get: { self.micEnabled }, set: {
-                self.micEnabled = $0
-                self.onMicToggle?($0)
-            }),
-            removalMessage: Binding(get: { self.removalMessage }, set: {
-                self.removalMessage = $0
-            }),
-            onRerunOnboarding: { [weak self] in self?.onRerunOnboarding?() },
-            onRemoveModels: { [weak self] in
-                guard let self else { return nil }
-                let message = self.onRemoveModels?()
-                self.removalMessage = message
-                return message
-            }
-        )
-        let host = NSHostingView(rootView: view)
+        let host = NSHostingView(rootView: makeView())
+        self.host = host
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 330),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 620),
             styleMask: [.titled, .closable],
             backing: .buffered, defer: true
         )
@@ -370,74 +364,168 @@ final class SettingsController {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
+
+    private func makeView() -> SettingsView {
+        let view = SettingsView(
+            threshold: Binding(get: { self.threshold }, set: {
+                self.threshold = $0
+                self.onThresholdChange?($0)
+            }),
+            micEnabled: Binding(get: { self.micEnabled }, set: {
+                self.micEnabled = $0
+                self.onMicToggle?($0)
+            }),
+            confirmAppLaunches: Binding(get: { self.confirmAppLaunches }, set: {
+                self.confirmAppLaunches = $0
+                self.onConfirmationPreferencesChange?($0, self.confirmRoutineActions)
+            }),
+            confirmRoutineActions: Binding(get: { self.confirmRoutineActions }, set: {
+                self.confirmRoutineActions = $0
+                self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
+            }),
+            lastActionMs: lastActionMs,
+            medianActionMs: medianActionMs,
+            removalMessage: Binding(get: { self.removalMessage }, set: {
+                self.removalMessage = $0
+            }),
+            onRerunOnboarding: { [weak self] in self?.onRerunOnboarding?() },
+            onRemoveModels: { [weak self] in
+                guard let self else { return nil }
+                let message = self.onRemoveModels?()
+                self.removalMessage = message
+                return message
+            }
+        )
+        return view
+    }
 }
 
 private struct SettingsView: View {
     @Binding var threshold: Double
     @Binding var micEnabled: Bool
+    @Binding var confirmAppLaunches: Bool
+    @Binding var confirmRoutineActions: Bool
+    let lastActionMs: Double?
+    let medianActionMs: Double?
     @Binding var removalMessage: String?
     let onRerunOnboarding: () -> Void
     let onRemoveModels: () -> String?
 
+    @State private var advancedThreshold = false
+
+    private var preset: String {
+        if threshold >= 0.65 { return "Cautious" }
+        if threshold <= 0.35 { return "Faster" }
+        return "Balanced"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Model confidence threshold")
-                    .font(.callout.weight(.medium))
-                HStack {
-                    Slider(value: $threshold, in: 0.3...0.95, step: 0.05) {
-                        Text("Threshold")
-                    }
-                    .frame(width: 240)
-                    Text(String(format: "%.2f", threshold))
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, alignment: .trailing)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                sectionTitle("Behavior")
+                Text("Choose how readily Skyfall accepts a model suggestion.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    presetButton("Cautious", value: 0.7, detail: "More fallbacks")
+                    presetButton("Balanced", value: 0.5, detail: "Recommended")
+                    presetButton("Faster", value: 0.3, detail: "Fewer fallbacks")
                 }
-                Text("Proposals below this confidence fall through to vision grounding.")
+                DisclosureGroup("Advanced confidence setting", isExpanded: $advancedThreshold) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Slider(value: $threshold, in: 0.3...0.95, step: 0.05)
+                            Text(String(format: "%.2f", threshold))
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 42, alignment: .trailing)
+                        }
+                        Text("Higher values make Skyfall ask or fall back more often.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.callout)
+
+                Divider()
+                sectionTitle("Confirm before")
+                Toggle("Also ask before opening or switching apps", isOn: $confirmAppLaunches)
+                Toggle("Also ask before routine clicks, typing, and scrolling", isOn: $confirmRoutineActions)
+                Label("Potentially irreversible actions always require confirmation, including deleting, sending, buying, publishing, or quitting.", systemImage: "lock.shield")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
 
-            Divider()
+                Divider()
+                sectionTitle("Voice")
+                Toggle("Voice input", isOn: $micEnabled)
 
-            Toggle(isOn: $micEnabled) {
-                Text("Microphone")
-                    .font(.callout.weight(.medium))
-            }
-            Text(micEnabled ? "Silero VAD at a 300 ms silence threshold (Parakeet TDT v3)." : "The waveform shows the muted state.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                Divider()
+                DisclosureGroup("Performance") {
+                    if let lastActionMs, let medianActionMs {
+                        HStack {
+                            metric("Last response", milliseconds: lastActionMs)
+                            Spacer()
+                            metric("Recent median", milliseconds: medianActionMs)
+                        }
+                        Text("Measured from request start to proposed action. Recent median uses up to 10 requests this session.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Response times will appear after Skyfall handles a request.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
-            Divider()
+                Divider()
+                sectionTitle("Models")
+                HStack(spacing: 10) {
+                    Button("Manage downloads…") { onRerunOnboarding() }
+                    Button("Remove downloaded models…") { _ = onRemoveModels() }
+                }
+                if let removalMessage {
+                    Text(removalMessage).font(.caption).foregroundStyle(.secondary)
+                }
 
-            HStack {
-                Text("Shortcuts")
-                    .font(.callout.weight(.medium))
-                Spacer()
+                Divider()
+                sectionTitle("Shortcuts")
+                shortcutRow("Type a request…", "Menu: Type a request…")
+                shortcutRow("Cancel request", "Esc Esc (twice within 600 ms)")
             }
-            shortcutRow("Type a request…", "Menu: Type a request…")
-            shortcutRow("Cancel request", "Esc Esc (twice within 600 ms)")
-
-            Divider()
-
-            HStack {
-                Text("Setup")
-                    .font(.callout.weight(.medium))
-                Spacer()
-            }
-            HStack(spacing: 10) {
-                Button("Run onboarding again…") { onRerunOnboarding() }
-                Button("Remove downloaded models…") { _ = onRemoveModels() }
-            }
-            if let removalMessage {
-                Text(removalMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .padding(20)
         }
-        .padding(20)
-        .frame(width: 420, alignment: .leading)
+        .frame(width: 500, height: 620)
+    }
+
+    private func presetButton(_ title: String, value: Double, detail: String) -> some View {
+        Button {
+            threshold = value
+        } label: {
+            VStack(spacing: 4) {
+                Text(title).font(.callout.weight(.medium))
+                Text(detail).font(.caption2).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(preset == title ? Color.accentColor.opacity(0.14) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(preset == title ? Color.accentColor : Color.secondary.opacity(0.25)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.headline)
+    }
+
+    private func metric(_ title: String, milliseconds: Double) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(milliseconds >= 1_000
+                 ? String(format: "%.1f s", milliseconds / 1_000)
+                 : String(format: "%.0f ms", milliseconds))
+                .font(.title3.monospacedDigit().weight(.medium))
+        }
     }
 
     private func shortcutRow(_ action: String, _ keys: String) -> some View {
@@ -635,6 +723,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let real = self?.driver as? RealSession { real.threshold = value }
         }
         settings.onMicToggle = { [weak self] value in self?.setMicEnabled(value) }
+        settings.onConfirmationPreferencesChange = { [weak self] confirmApps, confirmRoutine in
+            guard let real = self?.driver as? RealSession else { return }
+            real.confirmAppLaunches = confirmApps
+            real.confirmRoutineActions = confirmRoutine
+        }
 
         installGlobalMonitor()
         // --focus-test is --demo plus assertions (the mock timeline).
@@ -701,7 +794,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             demoSession.looping = !focusTest // design review loops the timeline
             newDriver = demoSession
         } else {
-            newDriver = RealSession(micEnabled: settings.micEnabled, modelsRoot: SkyfallCore.modelRoot())
+            let real = RealSession(micEnabled: settings.micEnabled, modelsRoot: SkyfallCore.modelRoot())
+            real.threshold = settings.threshold
+            real.confirmAppLaunches = settings.confirmAppLaunches
+            real.confirmRoutineActions = settings.confirmRoutineActions
+            newDriver = real
         }
         let newSession = SkyfallSession(driver: newDriver)
         session = newSession
@@ -931,6 +1028,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettings() {
         settings.threshold = (driver as? RealSession)?.threshold ?? 0.5
+        let performance = (driver as? RealSession)?.performanceSummary
+        settings.lastActionMs = performance?.lastMs
+        settings.medianActionMs = performance?.medianMs
         settings.show()
     }
 
