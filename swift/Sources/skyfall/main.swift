@@ -228,6 +228,9 @@ struct BenchSpeed: ParsableCommand {
     @Option(name: .long, help: "Minimum model self-score (P) to accept a pick.")
     var threshold: Double = 0.9
 
+    @Flag(name: .long, help: "Reuse the grounding of an unchanged screenshot (round 10).")
+    var visionCache = false
+
     func run() throws {
         try benchSpeed(
             SpeedArgs(
@@ -236,7 +239,7 @@ struct BenchSpeed: ParsableCommand {
                 tree: tree.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
                 treeNoSearch: treeNoSearch.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },
                 image: resolveRelative(image) ?? URL(fileURLWithPath: image),
-                threshold: threshold
+                threshold: threshold, visionCache: visionCache
             )
         )
     }

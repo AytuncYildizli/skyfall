@@ -148,13 +148,16 @@ public struct ActArgs {
     public var noSafetyCheck: Bool
     /// Minimum router score (P) to accept a route.
     public var routeThreshold: Double
+    /// Round 10 phase 3: reuse the grounding of an unchanged screenshot.
+    public var visionCache: VisionCache?
 
     public init(
         task: String, treeFile: URL?, image: URL?, threshold: Double, noVision: Bool,
         shortlist: Int?, model: URL,
         litertLib: URL?, dispatchDir: URL?, front: String? = nil, noSafetyCheck: Bool = false,
-        routeThreshold: Double = ROUTE_THRESHOLD
+        routeThreshold: Double = ROUTE_THRESHOLD, visionCache: VisionCache? = nil
     ) {
+        self.visionCache = visionCache
         self.task = task
         self.treeFile = treeFile
         self.image = image
@@ -1086,21 +1089,28 @@ func routeTurn(
         }
         if namesVisibleTarget(args.task), !args.noVision {
             let source = try visionSource(args: args, timings: &timings)
-            let groundStarted = DispatchTime.now()
+            let groundKey = try VisionCache.key(imagePath: source.path, target: phrase)
             let point: GroundPoint
-            do {
-                point = try model.ground(image: source.path, target: phrase)
-            } catch {
-                // A ground the model refuses to answer is a miss, not a failure.
-                let failure = "vision stage: ground failed (\(error))"
-                note = note.map { "\($0); \(failure)" } ?? failure
-                if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
-                return finish(
-                    baseDecision(task: args.task, stage: .none, element: nil, click: nil, p: nil, timings: timings, note: note),
-                    totalStarted: totalStarted
-                )
+            if let cached = args.visionCache?.ground(groundKey) {
+                // The screen region is unchanged: reuse the grounding.
+                point = cached
+            } else {
+                let groundStarted = DispatchTime.now()
+                do {
+                    point = try model.ground(image: source.path, target: phrase)
+                } catch {
+                    // A ground the model refuses to answer is a miss, not a failure.
+                    let failure = "vision stage: ground failed (\(error))"
+                    note = note.map { "\($0); \(failure)" } ?? failure
+                    if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
+                    return finish(
+                        baseDecision(task: args.task, stage: .none, element: nil, click: nil, p: nil, timings: timings, note: note),
+                        totalStarted: totalStarted
+                    )
+                }
+                timings.groundMs = elapsedMsPublic(groundStarted)
+                args.visionCache?.storeGround(groundKey, point)
             }
-            timings.groundMs = elapsedMsPublic(groundStarted)
             let (clickX, clickY) = gridToPoints(y: point.y, x: point.x, width: source.display.0, height: source.display.1)
             var result = baseDecision(
                 task: args.task, stage: .vision, element: nil,
@@ -1283,8 +1293,16 @@ func routeTurn(
             return ask("What is on this page? Reply yes or no.")
         }
         let source = try visionSource(args: args, timings: &timings)
-        let answer = try model.answer(image: source.path, question: args.task)
-        timings.answerMs = answer.totalMs
+        let answerKey = try VisionCache.key(imagePath: source.path, target: args.task)
+        let answer: AnswerResult
+        if let cached = args.visionCache?.answer(answerKey) {
+            // The screen region is unchanged: reuse the answer.
+            answer = cached
+        } else {
+            answer = try model.answer(image: source.path, question: args.task)
+            timings.answerMs = answer.totalMs
+            args.visionCache?.storeAnswer(answerKey, answer)
+        }
         if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
         var result = baseDecision(
             task: args.task, stage: .model, element: nil, click: nil, p: nil,

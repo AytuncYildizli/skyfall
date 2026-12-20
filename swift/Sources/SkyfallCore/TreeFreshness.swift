@@ -1,0 +1,107 @@
+import ApplicationServices
+import Foundation
+// ---------------------------------------------------------------------------
+// Round 10 phase 3: the live tree, kept fresh with an AXObserver.
+//
+// The front app's notifications (focus, window, value, layout changes)
+// invalidate the cached walk; between notifications the walk is reused for
+// up to `maxAgeMs`, so repeated requests in one conversation stop paying a
+// full AX walk per request.
+// ---------------------------------------------------------------------------
+public final class TreeFreshness: @unchecked Sendable {
+    /// A cached walk older than this is re-walked anyway.
+    public static let maxAgeMs: Double = 2000
+
+    private let lock = NSLock()
+    private var cachedTree: LiveTree?
+    private var cachedAtMs: Double = 0
+    private var stale = true
+    private var observer: AXObserver?
+    private var observedPid: pid_t = 0
+
+    public init() {}
+
+    private static func uptimeMs() -> Double {
+        Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+    }
+
+    /// The live tree of `frontPid`, served from the cache while fresh.
+    /// `walkMs` is the cost of the walk itself (0 when the cache answered).
+    public func liveTree(
+        frontPid: pid_t, excludePid: Int32?
+    ) throws -> (tree: LiveTree, walkMs: Double, cached: Bool) {
+        let now = Self.uptimeMs()
+        lock.lock()
+        let fresh = cachedTree != nil && !stale && now - cachedAtMs < TreeFreshness.maxAgeMs
+        let cached = fresh ? cachedTree : nil
+        lock.unlock()
+        if let cached {
+            return (
+                LiveTree(app: cached.app, elements: cached.elements, walkMs: 0), 0, true
+            )
+        }
+        observe(frontPid)
+        let started = DispatchTime.now()
+        let tree = try SkyfallCore.liveTree(excludePid: excludePid)
+        let walkMs =
+            Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+        lock.lock()
+        cachedTree = tree
+        cachedAtMs = now
+        stale = false
+        lock.unlock()
+        return (tree, walkMs, false)
+    }
+
+    /// Register the observer for `pid`'s front app (once per app).
+    private func observe(_ pid: pid_t) {
+        lock.lock()
+        let already = observedPid == pid, hasObserver = observer != nil
+        lock.unlock()
+        guard !already, !hasObserver else { return }
+        lock.lock()
+        observer = nil
+        observedPid = pid
+        lock.unlock()
+        var observer: AXObserver?
+        guard
+            AXObserverCreate(pid, notificationCallback, &observer) == .success,
+            let observer
+        else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let app = AXUIElementCreateApplication(pid)
+        // App-level: focus and window changes.
+        for name in ["AXFocusedUIElementChanged", "AXFocusedWindowChanged", "AXMainWindowChanged"] {
+            AXObserverAddNotification(observer, app, name as CFString, context)
+        }
+        // Element-level: the focused element's value and layout changes.
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            app, kAXFocusedUIElementAttribute as CFString, &focusedRef
+        ) == .success, let focused = (focusedRef as! AXUIElement?) {
+            for name in ["AXValueChanged", "AXLayoutChanged"] {
+                AXObserverAddNotification(observer, focused, name as CFString, context)
+            }
+        }
+        lock.lock()
+        self.observer = observer
+        lock.unlock()
+    }
+
+    /// Mark the cached walk stale: the front app changed.
+    func noteChange() {
+        lock.lock()
+        stale = true
+        lock.unlock()
+    }
+}
+
+private func notificationCallback(
+    observer: AXObserver, element: AXUIElement, notification: CFString,
+    context: UnsafeMutableRawPointer?
+) {
+    guard let context else { return }
+    let freshness = Unmanaged<TreeFreshness>.fromOpaque(context).takeUnretainedValue()
+    freshness.noteChange()
+}

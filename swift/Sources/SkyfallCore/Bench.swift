@@ -442,11 +442,14 @@ public struct SpeedArgs {
     public var treeNoSearch: URL?
     public var image: URL
     public var threshold: Double
+    /// Round 10 phase 3: reuse the grounding of the unchanged screenshot.
+    public var visionCache: Bool
 
     public init(
         runs: Int, seed: UInt64, label: String, out: URL?, tree: URL?, treeNoSearch: URL?,
-        image: URL, threshold: Double
+        image: URL, threshold: Double, visionCache: Bool = false
     ) {
+        self.visionCache = visionCache
         self.runs = runs
         self.seed = seed
         self.label = label
@@ -518,6 +521,8 @@ func unsupportedRun(_ run: Int) -> SpeedRun {
 struct ScenarioContext {
     var threshold: Double
     var model: URL
+    /// Round 10 phase 3: the grounding cache, nil when disabled.
+    var visionCache: VisionCache?
 }
 
 func runScenario(
@@ -527,7 +532,8 @@ func runScenario(
         ActArgs(
             task: task, treeFile: tree, image: image, threshold: context.threshold,
             noVision: false, shortlist: nil,
-            model: context.model, litertLib: nil, dispatchDir: nil
+            model: context.model, litertLib: nil, dispatchDir: nil,
+            visionCache: context.visionCache
         ),
         model: &model
     )
@@ -588,7 +594,10 @@ public func benchSpeed(_ args: SpeedArgs) throws {
     // One warm engine for the whole run; each scenario's tree change costs a
     // prefix prefill, nothing more.
     var model: (any Model)? = try spawnModel(model: modelPath, litertLib: nil, dispatchDir: nil)
-    let context = ScenarioContext(threshold: args.threshold, model: modelPath)
+    let context = ScenarioContext(
+        threshold: args.threshold, model: modelPath,
+        visionCache: args.visionCache ? VisionCache() : nil
+    )
 
     var search: [SpeedRun] = []
     for run in 1...args.runs {
@@ -655,6 +664,7 @@ public func benchSpeed(_ args: SpeedArgs) throws {
             ("timings", .string("real (cascade), not simulated; preview only, nothing injected")),
             ("tree", .string(tree.path)),
             ("tree_no_search", .string(treeNoSearch.path)),
+            ("vision_cache", .bool(args.visionCache)),
         ])),
         ("date", .string(today())),
         ("machine", .string(machine())),
