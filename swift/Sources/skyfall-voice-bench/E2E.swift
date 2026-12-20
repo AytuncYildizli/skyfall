@@ -182,6 +182,9 @@ struct E2E: AsyncParsableCommand {
     @Flag(help: "Speculative decide from the stable partial (round 10 phase 2).")
     var speculation: Bool = false
 
+    @Flag(help: "Round 11, section D: the session warms the model itself (as the app does when listening starts) and the bench hands it none, so the first request measures the warm path.")
+    var warmModel: Bool = false
+
     @Option(help: "Measurement set: the paced latency set, or the manifest's accuracy set (every fixture).")
     var set: String = "latency"
 
@@ -204,7 +207,10 @@ struct E2E: AsyncParsableCommand {
         path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
     }
 
-    /// Expand the manifest into the clips to feed, one per (entry, noise).
+    /// Expand the manifest into the clips to feed, one per (entry, noise),
+    /// noise on the outside: every noise variant replays a follow-up pair as
+    /// its own conversation, so the second noise never inherits the first
+    /// noise's follow-up record.
     func buildClips(paths: BenchPaths) throws -> [E2EClip] {
         let noiseList = noises.split(separator: ",").map {
             $0.trimmingCharacters(in: .whitespaces).lowercased()
@@ -221,8 +227,8 @@ struct E2E: AsyncParsableCommand {
                 dir = manifestURL.deletingLastPathComponent().appendingPathComponent("wavs")
             }
             let noiseSet = noiseList.isEmpty ? ["clean"] : noiseList
-            return entries.flatMap { entry in
-                noiseSet.map { noise in
+            return noiseSet.flatMap { noise in
+                entries.map { entry in
                     E2EClip(
                         id: entry.id, command: entry.command, group: entry.group,
                         voice: entry.voice, noise: noise,
@@ -293,11 +299,15 @@ struct E2E: AsyncParsableCommand {
         driver.speculativeDecide = speculation
         let session = SkyfallSession(driver: driver)
         _ = try await driver.prepareVoice()
-        let model = try spawnModel(
-            model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-            litertLib: nil, dispatchDir: nil
-        )
-        driver.modelOverride = model
+        if warmModel {
+            driver.warmModel()
+        } else {
+            let model = try spawnModel(
+                model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+                litertLib: nil, dispatchDir: nil
+            )
+            driver.modelOverride = model
+        }
 
         // The event consumer: the finals the pipeline saw, and the preview
         // handoff (the renderer's notePreviewRendered).

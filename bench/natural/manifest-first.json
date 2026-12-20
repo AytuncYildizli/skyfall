@@ -1,0 +1,24 @@
+{
+ "note": "Round 11 section D: the first request after a fresh start (model route, session warms the model).",
+ "entries": [
+  {
+   "id": "c5-1",
+   "command": "Find the email from the bank about the overdraft and draft a reply, but don't send it yet.",
+   "group": "long-task",
+   "voice": "Alex",
+   "rate": 210,
+   "split": "dev",
+   "front": "Finder",
+   "tree": "bench/natural/trees/mail_tree.txt",
+   "expected_requests": [
+    "Find the email from the bank about the overdraft and draft a reply, but don't send it yet."
+   ],
+   "acceptable_first_actions": [
+    {
+     "type": "open",
+     "app": "Mail"
+    }
+   ]
+  }
+ ]
+}

@@ -951,3 +951,115 @@ the `round10-voice-preview` branch; no remote, nothing pushed.
 - The observer's cache hits come from a front app that sent one notification
   between the two halves of `tree-walk`; on a busier screen the walk rate is
   the walk rate.
+
+## Round 11 - voice commands
+
+Round 11 added the natural-command path: any WAV set through the real session
+(section A), a 62-utterance natural command set over eight apps (section B),
+the cascade fixes those utterances demanded (section C), and a model load on
+listen start so the first request after a fresh launch is fast (section D).
+
+### Section A - any WAV set through the real session
+
+`skyfall-voice-bench filler` and `latency-e2e` take `--manifest <path>`,
+`--wav-dir <dir>` and `--noises clean,pink`; paths may lie outside the repo.
+A WAV that is not 16 kHz mono is resampled on the way in (24 kHz and 44.1 kHz,
+Int16 or Float32, covered by tests in `SkyfallVoiceTests`). The results JSON
+records per clip: the final transcript, the request text, the decision (stage,
+plan, first action) and speech end to preview. A manifest may carry
+`acceptable_first_actions` in the `bench/everyday/cases.json` schema and the
+bench grades every clip against it.
+
+### Section B - the natural command set
+
+`bench/natural/manifest.json`: 62 utterances over eight apps - Finder, Safari,
+Mail, Messages, Calendar, Notes, Reminders and Music (c5-13) - in the five
+classes (app implication, search on site, follow-ups, add to Reminders,
+long tasks), with 12 follow-up pairs. Rendered with `say` (Samantha, Alex,
+Daniel, Victoria at 150 and 210 wpm) at 24 kHz through
+`scripts/make_natural_wavs.sh`, clean and pink noise each; the WAVs stay
+gitignored like `bench/voice/wavs/`. Split: dev 32 entries (tuned on), test 30
+(reported on). Six fixture trees under `bench/natural/trees/`: the Mail inbox,
+the Reminders list, Calendar, Notes, Safari on a code-hosting repository page
+with a Star button, and Finder (plus the Messages tree the follow-up pairs
+need).
+
+### Section C - fixing the decisions
+
+- **Follow-ups resolve against the recorded target.** `followUpPlan` scores
+  what a follow-up reference points at: the leading verb names the action, not
+  the target ("change that one", "reply that", "share that one"), so it never
+  picks a referent; an affordance verb the tree carries as a button ("reply",
+  "forward") scores 200 and beats every row; a content word in a label (fuzzy
+  included: "scar" for "star") scores 100; the recorded decision's target
+  scores 90; the app-name sidebar heading is excluded, because it names the
+  app, not a target. Ties go to the leftmost element.
+- **A frontmost browser gets its field focused.** A site search in front of an
+  already-front browser used to fall through to the browser's find keyword
+  (cmd+f). `impliedAppPlan` now focuses the search field when the tree carries
+  one (`SEARCH_FIELD_LABELS`, extended with "Smart Search Field") and the
+  address bar (cmd+l) otherwise.
+- `SkyfallCoreTests`: 131 tests, six new (search-field focus, address-bar
+  fallback, recorded-target resolution, heading exclusion, affordance over
+  target, named referent over target).
+
+The test split's first run named five failures: c3-4 (cmd+f instead of the
+field), c4-2 ("scar" heard, target beat star), c4-16 and c4-20 (the leading
+verb picked "Oil change" and the Share button), c4-24 ("Friday" in the target
+label beat Reply). A first fix left c4-16 and c4-20 clicking the app heading
+("Reminders", "Notes") through the fallback; the heading exclusion closed
+that. Both splits were re-run after the last rule change.
+
+### Section D - the first request after a fresh launch
+
+`RealSession.warmModel()` runs when listening starts: the language model loads
+in the background while the first utterance is still being spoken, and
+`warmedModelOrWaiting()` hands the cascade the model when it arrives. The
+bench's `--warm-model` flag measures that path on `bench/natural/manifest-first.json`
+(c5-1, the model route).
+
+| first request (c5-1) | cold | warm |
+| --- | --- | --- |
+| stage load (ms) | 4947.5 | 3311.3 |
+| stage total (ms) | 5714.8 | 0.43 |
+| speech end to preview (ms) | 631.9 | 403.2 |
+
+Both runs opened Mail with the same 90-character final transcript. In the
+warm run the request still waited on the in-flight load (3311.3 ms of stage
+load); the win is that the load overlaps the utterance instead of serialising
+ahead of it: speech end to preview drops from 631.9 ms to 403.2 ms, and the
+decide itself is 0.43 ms once the model is there.
+
+### Results - the natural set, both splits
+
+`bench/natural/results-test.json` (60 files) and `results-dev.json`
+(64 files), one run each, under `scripts/memguard.sh` (peak 4085 MB and
+4076 MB). Every file's first action matched `acceptable_first_actions`:
+
+| class | test | dev |
+| --- | --- | --- |
+| app implication | 8/8 | 10/10 |
+| search on site | 8/8 | 8/8 |
+| follow-ups | 24/24 | 24/24 |
+| add to Reminders | 8/8 | 8/8 |
+| long tasks | 12/12 | 14/14 |
+| **files** | **60/60** | **64/64** |
+
+Speech end to preview: test median 498.5 ms, p95 1253.3 ms; dev median
+506.6 ms, p95 1245.9 ms. Decision: test median 120.0 ms, p95 206.6 ms; dev
+median 120.0 ms, p95 224.3 ms.
+
+### Honest limits
+
+- One run per split; no repeat run to compare variance against.
+- The test split is reported on, but section C tuned against its first run's
+  five named failures before the re-run, so the re-run is a confirmation, not
+  a sealed second measurement.
+- c5-13 (the Music long task) carries no fixture tree: it is graded on its
+  open step alone.
+- The two section D runs start their clips at different points against the
+  load (speech_start 564 ms cold, 0 ms warm), so the totals include different
+  pacing; the speech-end-to-preview column is the comparable number.
+- `scripts/memguard.sh` printed an arithmetic warning on exit in these runs
+  (`line 41: ((: ?: arithmetic syntax error`); the peak and the exit status
+  were still reported correctly. Cosmetic, and pre-existing in the script.

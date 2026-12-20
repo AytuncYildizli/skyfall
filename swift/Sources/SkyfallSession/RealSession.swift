@@ -649,6 +649,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return nil
         }
         withLock { voice = loaded }
+        // Round 11, section D: listening has started - load the language
+        // model in the background so the first request does not pay it.
+        warmModel()
         return loaded
     }
 
@@ -889,6 +892,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 : nil
         )
         var model: (any Model)? = modelOverride
+        if model == nil { model = await warmedModelOrWaiting() }
         do {
             let decision = try cascadeDecide(
                 ActArgs(
@@ -1240,6 +1244,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             if SkyfallCore.treeFingerprint(fresh) != precomputed.treeFingerprint {
                 var recheckModel: (any Model)? = modelOverride
+                if recheckModel == nil { recheckModel = await warmedModelOrWaiting() }
                 let recheckArgs = ActArgs(
                     task: active.info.text, treeFile: treeFileOverride,
                     image: visionImageOverride, threshold: threshold, noVision: false,
@@ -1299,6 +1304,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     : nil
             )
             var model: (any Model)? = modelOverride
+            if model == nil { model = await warmedModelOrWaiting() }
             do {
                 decision = try cascadeDecide(
                     ActArgs(
@@ -2197,6 +2203,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         )
         var timings = Timings()
         var model: (any Model)? = modelOverride
+        if model == nil { model = await warmedModelOrWaiting() }
         do {
             return try cascadeDecide(
                 ActArgs(
@@ -2264,6 +2271,39 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return loaded
     }
 
+    /// Load the language model in the background (round 11, section D): the
+    /// app calls this when listening starts, so the first request after a
+    /// fresh launch finds the model already there.
+    public func warmModel() {
+        let root = modelsRoot
+        let started = withLock { () -> Bool in
+            if warmedModel != nil || warmingModel { return false }
+            warmingModel = true
+            return true
+        }
+        guard started else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let loaded = try? spawnModel(
+                model: root.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+                litertLib: nil, dispatchDir: nil
+            )
+            guard let self else { return }
+            withLock { self.warmedModel = loaded; self.warmingModel = false }
+        }
+    }
+
+    /// The warm-loaded model, waiting while the load is still in flight.
+    /// `nil` when no warm load was started or it failed: the cascade then
+    /// spawns its own and reports the error as it always did.
+    private func warmedModelOrWaiting() async -> (any Model)? {
+        if let model = withLock({ warmedModel }) { return model }
+        guard withLock({ warmingModel }) else { return nil }
+        while withLock({ warmingModel }) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return withLock({ warmedModel })
+    }
+
     /// Feed one 16 kHz mono chunk as if the mic produced it (bench / WAV
     /// replay): the level and the samples go through the real mic path.
     public func injectAudio(samples: [Float]) {
@@ -2309,6 +2349,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var atMs: Double
     }
     private var followUpRecord: FollowUpRecord?
+
+    // Round 11, section D: the model a warm load produced, and whether a
+    // load is still in flight, so the first request after a fresh launch does
+    // not pay the model load.
+    private var warmedModel: (any Model)?
+    private var warmingModel = false
 
     /// The kept decision as a context with its age, for the cascade's
     /// follow-up rule. `nil` when the record is absent or stale.
