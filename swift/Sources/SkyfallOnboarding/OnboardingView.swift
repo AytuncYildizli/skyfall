@@ -22,6 +22,7 @@ public struct OnboardingRootView: View {
 
     @State private var current: OnboardingStep
     @State private var permissions: PermissionSnapshot
+    @State private var screenRecordingRequested = false
     @State private var progress: [String: DownloadProgress]
     @State private var phase: DownloadPhase?
     @State private var runningArtifact: String?
@@ -442,8 +443,11 @@ public struct OnboardingRootView: View {
                 granted: permissions.screenRecording,
                 required: true,
                 open: { controller.permissions.openScreenRecordingSettings() },
-                request: { controller.permissions.requestScreenRecording() },
-                footnote: "If Skyfall is missing, click + and add Skyfall.app. Then relaunch."
+                request: {
+                    screenRecordingRequested = true
+                    controller.permissions.requestScreenRecording()
+                },
+                footnote: "Turn on Skyfall in Screen & System Audio Recording (if it is missing, click + and add Skyfall.app), then relaunch."
             )
             permissionRow(
                 title: "Microphone",
@@ -453,7 +457,10 @@ public struct OnboardingRootView: View {
                 request: { Task { _ = await controller.permissions.requestMicrophone() } }
             )
 
-            if permissions.screenRecording {
+            // macOS applies a Screen Recording grant only to a new process:
+            // offer the relaunch once it has been requested and is still not
+            // visible to this one.
+            if screenRecordingRequested && !permissions.screenRecording {
                 Button("Relaunch Skyfall now") { controller.permissions.relaunch() }
             }
             Spacer()

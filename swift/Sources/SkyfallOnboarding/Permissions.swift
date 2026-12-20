@@ -1,6 +1,7 @@
 import AVFoundation
 import ApplicationServices
 import AppKit
+import ScreenCaptureKit
 import Foundation
 import SkyfallCore
 
@@ -51,16 +52,21 @@ public final class Permissions: @unchecked Sendable {
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
-    /// Ask macOS to register Skyfall for screen capture. Tahoe may not add an
-    /// app to the privacy list until the user adds it there, so open that pane
-    /// after the request as the next step. The grant only applies after relaunch.
-    @discardableResult
-    public func requestScreenRecording() -> Bool {
-        let granted = CGRequestScreenCaptureAccess()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            self.openScreenRecordingSettings()
+    /// Ask macOS to register Skyfall for screen capture.
+    ///
+    /// `CGRequestScreenCaptureAccess()` alone no longer registers an app on
+    /// recent macOS (observed: no prompt and no entry in "Screen & System
+    /// Audio Recording" for this menu-bar app). Asking ScreenCaptureKit for
+    /// shareable content is what makes TCC show its prompt and add Skyfall
+    /// to the list, so do both. The system prompt carries its own "Open
+    /// System Settings" button; opening the pane ourselves would cover it.
+    /// The grant only applies after a relaunch (`CGPreflightScreenCaptureAccess`
+    /// is cached per process).
+    public func requestScreenRecording() {
+        _ = CGRequestScreenCaptureAccess()
+        Task.detached(priority: .userInitiated) {
+            _ = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         }
-        return granted
     }
 
     /// Prompt for the microphone (AVCaptureDevice's own dialog).
