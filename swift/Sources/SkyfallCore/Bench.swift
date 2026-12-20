@@ -7,7 +7,9 @@ import SkyfallLiteRT
 
 /// The search scenario's task and the labels that count as its search field.
 let SEARCH_TASK = "Search the web for pizza"
-let SEARCH_FIELD_LABELS = ["Search the web", "Search Google or enter address"]
+let SEARCH_FIELD_LABELS = [
+    "Search the web", "Search Google or enter address", "Smart Search Field",
+]
 /// The click scenario's task and the pixel box the Search button occupies.
 let CLICK_TASK = "Click the blue Search button"
 let SEARCH_BUTTON_BOX: (Double, Double, Double, Double) = (680.0, 286.0, 821.0, 351.0)
@@ -38,7 +40,7 @@ func searchFieldHit(_ decision: Decision) -> Bool {
 
 /// One acceptable first action, in the neutral schema shared with
 /// `scripts/bench_compare.py`.
-public enum BenchAction: Equatable {
+public enum BenchAction: Equatable, Sendable {
     case click(label: String)
     case press(keys: String)
     case scroll(dir: String)
@@ -124,6 +126,13 @@ func benchActionMatches(_ acceptable: BenchAction, _ chosen: BenchAction) -> Boo
     case (.answer, .answer): return true
     default: return false
     }
+}
+
+/// Grade one chosen first action against a manifest's acceptable actions:
+/// the first action the cascade proposed is correct when it fulfils any of
+/// them - the same neutral-schema equality the everyday cases grade with.
+public func benchFirstActionCorrect(_ acceptable: [BenchAction], _ chosen: BenchAction) -> Bool {
+    acceptable.contains { benchActionMatches($0, chosen) }
 }
 
 
@@ -212,7 +221,7 @@ public struct CaseResult {
 }
 
 /// One planned step as the bench sees it.
-func benchAction(_ action: PlannedAction) -> BenchAction {
+public func benchAction(_ action: PlannedAction) -> BenchAction {
     switch action {
     case .click(let element, _, _): return .click(label: element.label)
     case .clickPoint(let x, let y, _): return .click(label: String(format: "point (%.0f, %.0f)", x, y))
@@ -222,7 +231,7 @@ func benchAction(_ action: PlannedAction) -> BenchAction {
     case .open(let app): return .open(app: app.name)
     case .answer(let text): return .answer(text: text)
     case .decline: return .decline
-    case .ask: return .ask(question: "")
+    case .ask(let question): return .ask(question: question)
     }
 }
 

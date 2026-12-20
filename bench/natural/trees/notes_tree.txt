@@ -1,0 +1,29 @@
+# Notes frontmost, 1440x900 points. Folder sidebar, the notes list and the
+# editor pane (round 11 natural-command fixtures).
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Notes|30|0|44|24
+AXMenuBarItem|File|80|0|30|24
+AXMenuBarItem|Edit|116|0|30|24
+AXMenuBarItem|View|152|0|34|24
+AXMenuBarItem|Window|192|0|54|24
+AXMenuBarItem|Help|252|0|34|24
+# Window controls
+AXButton|close button|40|60|14|14
+AXButton|minimize button|62|60|14|14
+AXButton|full screen button|84|60|14|14
+# Folder sidebar
+AXStaticText|Notes|24|120|100|22
+AXStaticText|Folders|24|146|100|22
+AXStaticText|All iCloud|24|172|100|22
+# Notes list
+AXButton|New Note|700|60|80|24
+AXButton|Share|790|60|60|24
+AXTextField|Search|1150|60|200|24
+AXStaticText|Interview questions|160|140|420|22
+AXStaticText|Cabin trip packing list|160|170|420|22
+AXStaticText|Grocery list|160|200|420|22
+AXStaticText|Wifi passwords|160|230|420|22
+# Editor pane
+AXStaticText|Note title|660|140|500|24
+AXStaticText|Note body|660|180|700|500

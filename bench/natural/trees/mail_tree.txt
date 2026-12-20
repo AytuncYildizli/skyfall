@@ -1,0 +1,35 @@
+# Mail inbox frontmost, 1440x900 points. Menu bar, mailbox sidebar, the
+# message list and the reading pane (round 11 natural-command fixtures).
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Mail|30|0|44|24
+AXMenuBarItem|File|80|0|30|24
+AXMenuBarItem|Edit|116|0|30|24
+AXMenuBarItem|View|152|0|34|24
+AXMenuBarItem|Message|192|0|64|24
+AXMenuBarItem|Mailbox|262|0|60|24
+AXMenuBarItem|Window|328|0|54|24
+AXMenuBarItem|Help|388|0|34|24
+# Window controls
+AXButton|close button|40|60|14|14
+AXButton|minimize button|62|60|14|14
+AXButton|full screen button|84|60|14|14
+# Mailbox sidebar
+AXStaticText|Inbox|24|120|100|22
+AXStaticText|Drafts|24|146|100|22
+AXStaticText|Sent|24|172|100|22
+AXStaticText|Archive|24|198|100|22
+AXStaticText|Trash|24|224|100|22
+# Message list
+AXButton|New Message|700|60|90|24
+AXTextField|Search|1150|60|200|24
+AXStaticText|Shipping confirmation|160|140|420|22
+AXStaticText|Overdraft notice|160|170|420|22
+AXStaticText|Invoice #2211|160|200|420|22
+AXStaticText|Flight confirmation|160|230|420|22
+AXStaticText|Dark mode rollout|160|260|420|22
+# Reading pane
+AXButton|Reply|660|300|70|24
+AXButton|Forward|740|300|80|24
+AXButton|Delete|830|300|70|24
+AXStaticText|Message body|660|340|700|400

@@ -1,0 +1,34 @@
+# Safari on a code-hosting repository page, 1440x900 points: the browser
+# chrome, the repo tabs, the Star button and the pull request list (round 11
+# natural-command fixtures).
+# Menu bar
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Safari|30|0|44|24
+AXMenuBarItem|File|80|0|30|24
+AXMenuBarItem|Edit|116|0|30|24
+AXMenuBarItem|View|152|0|34|24
+AXMenuBarItem|History|192|0|48|24
+AXMenuBarItem|Bookmarks|246|0|70|24
+AXMenuBarItem|Window|322|0|54|24
+AXMenuBarItem|Help|382|0|34|24
+# Window controls and toolbar
+AXButton|close button|40|60|14|14
+AXButton|minimize button|62|60|14|14
+AXButton|full screen button|84|60|14|14
+AXButton|Back|160|60|24|24
+AXButton|Forward|190|60|24|24
+AXTextField|Smart Search Field|300|60|800|24
+# Page header
+AXStaticText|skyfall/skyfall|160|140|300|22
+AXButton|Star|1100|140|80|24
+AXStaticText|1.2k|1190|140|50|22
+# Repo tabs
+AXButton|Code|160|200|60|24
+AXButton|Issues|230|200|70|24
+AXButton|Pull requests|310|200|110|24
+AXButton|Actions|430|200|80|24
+# Pull request list
+AXLink|Add dark mode|160|280|500|22
+AXLink|Fix the login redirect|160|310|500|22
+AXStaticText|Comments|160|400|200|22
+AXStaticText|README|160|440|200|22

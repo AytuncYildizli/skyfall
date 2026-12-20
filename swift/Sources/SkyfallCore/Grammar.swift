@@ -123,18 +123,6 @@ private func splitCompound(_ text: String, lowered: String, separator: String) -
     return parts
 }
 
-/// True when the text after "find " is a short in-app search query.
-private func isInAppFindQuery(_ rest: String) -> Bool {
-    let words = rest.split(whereSeparator: { $0.isWhitespace })
-    if words.count > 5 { return false }
-    if rest.contains(" and ") { return false }
-    let blockers = [
-        "newest", "latest", "oldest", "copy", "folder", "draft", "reply",
-        "move", "rename", "delete", "open the",
-    ]
-    return !blockers.contains { rest.contains($0) }
-}
-
 private func parseSingle(_ lowered: String, original: String) -> Command? {
     // Session control.
     switch lowered {
@@ -215,9 +203,7 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
     default: break
     }
 
-    // Find. A short query is in-app find (⌘F). A longer "find …" request
-    // such as "find the three newest PDFs and copy them" is a multi-step
-    // task and must fall through to the cascade.
+    // Find.
     if lowered == "find" { return .find(text: "") }
     if lowered.hasPrefix("find ") {
         var rest = String(lowered.dropFirst(5)).trimmingCharacters(in: .whitespaces)
@@ -225,7 +211,7 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
             rest = String(rest.dropLast(" on this page".count))
         }
         rest = rest.trimmingCharacters(in: .whitespaces)
-        if !rest.isEmpty, isInAppFindQuery(rest) { return .find(text: rest) }
+        if !rest.isEmpty { return .find(text: rest) }
     }
 
     // Press.

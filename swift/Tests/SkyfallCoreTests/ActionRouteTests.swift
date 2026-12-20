@@ -777,10 +777,47 @@ final class RouteTestModel: Model, @unchecked Sendable {
         #expect(benchAction(.press(KeyCombo(machine: "cmd+q")!)) == .press(keys: "cmd+q"))
         #expect(benchAction(.open(app: AppRef(bundleId: "com.apple.Notes", name: "Notes"))) == .open(app: "Notes"))
         #expect(benchAction(.type(text: "hello", into: nil)) == .type(text: "hello"))
-        #expect(benchAction(.ask(question: "?")) == .ask(question: ""))
+        #expect(benchAction(.ask(question: "?")) == .ask(question: "?"))
         #expect(benchAction(.decline(reason: "nothing to do")) == .decline)
         let round = BenchAction(json: benchAction(.press(KeyCombo(machine: "cmd+q")!)).jsonValue)
         #expect(round == .press(keys: "cmd+q"))
+        // Round 11b: the ask keeps its question through the mapping.
+        let askRound = BenchAction(
+            json: benchAction(.ask(question: "Did you mean Star? Reply yes or no.")).jsonValue
+        )
+        #expect(askRound == .ask(question: "Did you mean Star? Reply yes or no."))
+    }
+
+    @Test("Round 11b: an ask always carries a question the user can answer")
+    func askAlwaysCarriesAQuestion() throws {
+        #expect(askQuestion(task: "weather forecast")
+            == "Did you mean weather forecast? Reply yes or no.")
+        #expect(askQuestion(task: "") == "What did you mean? Reply yes or no.")
+
+        // finish fixes an empty ask at the one point every decision passes.
+        let empty = finish(
+            Decision(task: "weather forecast", actions: [.ask(question: "   ")]),
+            totalStarted: DispatchTime.now()
+        )
+        guard case .ask(let question)? = empty.actions.first else {
+            Issue.record("finish should keep the ask")
+            return
+        }
+        #expect(question == "Did you mean weather forecast? Reply yes or no.")
+
+        // A real question passes through untouched.
+        let real = finish(
+            Decision(
+                task: "weather forecast",
+                actions: [.ask(question: "Did you mean Star? Reply yes or no.")]
+            ),
+            totalStarted: DispatchTime.now()
+        )
+        guard case .ask(let kept)? = real.actions.first else {
+            Issue.record("finish should keep the ask")
+            return
+        }
+        #expect(kept == "Did you mean Star? Reply yes or no.")
     }
 
     // MARK: Press-route scoring internals

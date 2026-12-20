@@ -14,7 +14,31 @@ import SkyfallVoice
 // request pipeline and the cascade all run as they do live. The session's
 // utterance timeline records every anchor; the bench consumes the events and
 // reports the handoff (proposedAction -> notePreviewRendered).
+//
+// Round 11: `--manifest` points the bench at the natural-command set
+// (bench/natural/manifest.json) with `--wav-dir`, `--noises` and `--split`;
+// the default manifest is the voice accuracy set. Per clip the results JSON
+// now carries the request text the gate submitted, the cascade's stage and
+// plan (on the record), the first action, and - when the manifest lists
+// `acceptable_first_actions` - whether the first action is correct.
 // ---------------------------------------------------------------------------
+
+/// One clip to feed: a manifest entry expanded with its noise variant, the
+/// tree and front app it assumes, and the first actions that would count.
+struct E2EClip {
+    var id: String
+    var command: String
+    var group: String
+    var voice: String
+    var noise: String
+    var tree: String?
+    var front: String?
+    var fileURL: URL
+    var acceptable: [BenchAction]?
+    /// The parent clip id when this is a follow-up; the bench skips the
+    /// reset between the pair so the context carries over.
+    var followUpOf: String? = nil
+}
 
 /// One file's measured timeline: anchors, deltas and stage timings.
 struct E2EFileResult: Sendable {
@@ -24,9 +48,23 @@ struct E2EFileResult: Sendable {
     var voice: String
     var noise: String
     var tree: String?
+    var front: String?
+    /// The manifest's acceptable first actions (nil when it lists none).
+    var acceptable: [BenchAction]?
     var finalText: TextMark?
     var record: UtteranceRecord?
     var timedOut: Bool
+
+    /// The first action the cascade proposed, in the neutral bench schema.
+    var firstAction: BenchAction? { record?.decisionPlan?.first }
+
+    /// The first action's correctness: nil when the manifest lists no
+    /// acceptable actions, otherwise whether the proposal fulfils one.
+    var decisionCorrect: Bool? {
+        guard let acceptable, !acceptable.isEmpty else { return nil }
+        guard let firstAction else { return false }
+        return SkyfallCore.benchFirstActionCorrect(acceptable, firstAction)
+    }
 
     private func delta(_ end: Double?, _ start: Double?) -> Double? {
         guard let end, let start else { return nil }
@@ -55,8 +93,15 @@ struct E2EFileResult: Sendable {
             ("voice", .string(voice)),
             ("noise", .string(noise)),
             ("tree", tree.map { JSONValue.string($0) } ?? .null),
+            ("front", front.map { JSONValue.string($0) } ?? .null),
             ("timed_out", .bool(timedOut)),
             ("final_text", finalText?.jsonValue ?? .null),
+            ("first_action", firstAction.map { $0.jsonValue } ?? .null),
+            (
+                "acceptable_first_actions",
+                acceptable.map { actions in .array(actions.map { $0.jsonValue }) } ?? .null
+            ),
+            ("decision_correct", decisionCorrect.map { JSONValue.bool($0) } ?? .null),
         ]
         let anchors: [(String, Double?)]
         if let record {
@@ -137,14 +182,98 @@ struct E2E: AsyncParsableCommand {
     @Flag(help: "Speculative decide from the stable partial (round 10 phase 2).")
     var speculation: Bool = false
 
+    @Flag(help: "Round 11, section D: the session warms the model itself (as the app does when listening starts) and the bench hands it none, so the first request measures the warm path.")
+    var warmModel: Bool = false
+
     @Option(help: "Measurement set: the paced latency set, or the manifest's accuracy set (every fixture).")
     var set: String = "latency"
 
     @Option(help: "Only the first N files (quick runs).")
     var limit: Int = 0
 
+    @Option(help: "Manifest: absolute, repo-relative, or cwd-relative. Default bench/voice/manifest.json (the voice set); pass bench/natural/manifest.json for the natural command set.")
+    var manifest: String?
+
+    @Option(help: "Directory the clip WAVs live in. Default: bench/voice/wavs for the voice manifest, the manifest's sibling wavs/ otherwise.")
+    var wavDir: String?
+
+    @Option(help: "Comma-separated noise variants to run, for the natural manifest (clean,pink).")
+    var noises: String = "clean,pink"
+
+    @Option(help: "Only entries of this split (dev/test) when the manifest carries splits.")
+    var split: String?
+
     func resolve(_ path: String, root: URL) -> URL {
         path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+    }
+
+    /// Expand the manifest into the clips to feed, one per (entry, noise),
+    /// noise on the outside: every noise variant replays a follow-up pair as
+    /// its own conversation, so the second noise never inherits the first
+    /// noise's follow-up record.
+    func buildClips(paths: BenchPaths) throws -> [E2EClip] {
+        let noiseList = noises.split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespaces).lowercased()
+        }.filter { !$0.isEmpty }
+        if let manifest, !manifest.isEmpty {
+            let manifestURL = resolveBenchPath(manifest, root: paths.root)
+            let natural = try NaturalManifest.load(manifestURL)
+            let entries = natural.filtered(split: split)
+            let dir: URL
+            if let wavDir {
+                dir = resolveBenchPath(wavDir, root: paths.root)
+            } else {
+                // A manifest outside the repo: its sibling wavs/ directory.
+                dir = manifestURL.deletingLastPathComponent().appendingPathComponent("wavs")
+            }
+            let noiseSet = noiseList.isEmpty ? ["clean"] : noiseList
+            return noiseSet.flatMap { noise in
+                entries.map { entry in
+                    E2EClip(
+                        id: entry.id, command: entry.command, group: entry.group,
+                        voice: entry.voice, noise: noise,
+                        tree: entry.tree ?? "bench/everyday/finder_tree.txt",
+                        front: entry.front,
+                        fileURL: dir.appendingPathComponent(entry.wavFileName(noise: noise)),
+                        acceptable: entry.acceptableFirstActions.isEmpty
+                            ? nil : entry.acceptableFirstActions,
+                        followUpOf: entry.followUpOf
+                    )
+                }
+            }
+        }
+        // The voice set: every entry already names its file and noise variant.
+        let voiceManifest = try VoiceManifest.load(paths.manifestFile)
+        var specsByText = [String: CommandSpec]()
+        for spec in commandSpecs() { specsByText[spec.text] = spec }
+        let all: [ManifestEntry]
+        if set == "accuracy" {
+            // The round 6 accuracy set: every fixture, every voice.
+            all = voiceManifest.entries
+        } else {
+            guard let first = voiceManifest.entries.first else { return [] }
+            all = voiceManifest.entries.filter {
+                $0.voice == first.voice && $0.ratePercent == first.ratePercent
+                    && ($0.noise == "clean" || $0.noise == "pink")
+            }
+        }
+        let picked: [ManifestEntry]
+        if noiseList.isEmpty {
+            picked = all
+        } else {
+            let noiseSet = Set(noiseList)
+            picked = all.filter { noiseSet.contains($0.noise) }
+        }
+        let limited = limit > 0 ? Array(picked.prefix(limit)) : picked
+        let dir = wavDir.map { resolve($0, root: paths.root) } ?? paths.wavDir
+        return limited.map { entry in
+            let spec = specsByText[entry.command]
+            return E2EClip(
+                id: entry.id, command: entry.command, group: entry.group,
+                voice: entry.voice, noise: entry.noise, tree: spec?.tree, front: nil,
+                fileURL: dir.appendingPathComponent(entry.file), acceptable: nil
+            )
+        }
     }
 
     func run() async throws {
@@ -153,29 +282,11 @@ struct E2E: AsyncParsableCommand {
         _ = await MainActor.run { NSApplication.shared }
         let paths = BenchPaths()
         let resultsURL = resolve(out ?? "bench/voice/results-latency-e2e.json", root: paths.root)
-        let manifest = try VoiceManifest.load(paths.manifestFile)
-
-        // The same latency set the streamed bench measures: one voice at the
-        // default rate, clean plus pink noise, fed at real time.
-        let files: [ManifestEntry] = {
-            let all: [ManifestEntry]
-            if set == "accuracy" {
-                // The round 6 accuracy set: every fixture, every voice.
-                all = manifest.entries
-            } else {
-                guard let first = manifest.entries.first else { return [] }
-                all = manifest.entries.filter {
-                    $0.voice == first.voice && $0.ratePercent == first.ratePercent
-                        && ($0.noise == "clean" || $0.noise == "pink")
-                }
-            }
-            return limit > 0 ? Array(all.prefix(limit)) : all
-        }()
-        var specsByText = [String: CommandSpec]()
-        for spec in commandSpecs() { specsByText[spec.text] = spec }
+        let clips = try buildClips(paths: paths)
+        guard !clips.isEmpty else { throw SkyfallError("no clips to feed") }
 
         let modelsRoot = paths.repoRoot.appendingPathComponent("models")
-        print("latency-e2e: \(files.count) files, vad \(Int(vadSilenceMs)) ms, partials every \(Int(partialIntervalMs)) ms")
+        print("latency-e2e: \(clips.count) files, vad \(Int(vadSilenceMs)) ms, partials every \(Int(partialIntervalMs)) ms")
 
         // The real session: mic off (WAV replay feeds it), the fixture trees,
         // one model spawn reused across every file.
@@ -188,11 +299,15 @@ struct E2E: AsyncParsableCommand {
         driver.speculativeDecide = speculation
         let session = SkyfallSession(driver: driver)
         _ = try await driver.prepareVoice()
-        let model = try spawnModel(
-            model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-            litertLib: nil, dispatchDir: nil
-        )
-        driver.modelOverride = model
+        if warmModel {
+            driver.warmModel()
+        } else {
+            let model = try spawnModel(
+                model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+                litertLib: nil, dispatchDir: nil
+            )
+            driver.modelOverride = model
+        }
 
         // The event consumer: the finals the pipeline saw, and the preview
         // handoff (the renderer's notePreviewRendered).
@@ -241,10 +356,10 @@ struct E2E: AsyncParsableCommand {
         // Speaking probe: one utterance's samples at real time, sampled every
         // 250 ms - the listening cost while speech runs (round 10b item 2).
         var speaking: JSONValue?
-        if speakingSeconds > 0, let first = files.first {
+        if speakingSeconds > 0, let first = clips.first {
             let requestsBefore = tap.count()
             let sealsBefore = driver.completedTimelineRecords.count
-            let wav = try WavFile.read(paths.wavDir.appendingPathComponent(first.file))
+            let wav = try WavFile.readMono16k(first.fileURL)
             speaking = try await speakingProbe(
                 driver: driver, seconds: speakingSeconds, samples: wav.samples
             )
@@ -267,14 +382,17 @@ struct E2E: AsyncParsableCommand {
         let sidecarURL = URL(fileURLWithPath: resultsURL.path + ".jsonl")
         FileManager.default.createFile(atPath: sidecarURL.path, contents: nil)
         let sidecar = try FileHandle(forWritingTo: sidecarURL)
-        for entry in files {
-            let spec = specsByText[entry.command]
-            driver.treeFileOverride = spec?.tree.map { paths.repoRoot.appendingPathComponent($0) }
-            driver.resetVoiceState()
+        for clip in clips {
+            driver.treeFileOverride = clip.tree.map { resolveBenchPath($0, root: paths.root) }
+            driver.frontAppOverride = clip.front.map { FrontAppInfo(name: $0, bundleId: nil) }
+            // A follow-up clip continues its parent's request: the reset is
+            // skipped so the front app and the recent decision carry over.
+            if clip.followUpOf == nil {
+                driver.resetVoiceState()
+            }
             let expectedRecords = driver.completedTimelineRecords.count + 1
-            let finalsBefore = tap.count()
 
-            let wav = try WavFile.read(paths.wavDir.appendingPathComponent(entry.file))
+            let wav = try WavFile.readMono16k(clip.fileURL)
             let pacer = ChunkPacer(onChunk: { chunk, _ in driver.injectAudio(samples: Array(chunk)) })
             _ = pacer.run(wav.samples)
             // The feed ends like a mic turning off: flush the VAD tail so a
@@ -289,27 +407,31 @@ struct E2E: AsyncParsableCommand {
             }
             let sealed = driver.completedTimelineRecords.count >= expectedRecords
             let record = sealed ? driver.completedTimelineRecords.last : nil
-            let finals = tap.since(finalsBefore)
             let result = E2EFileResult(
-                id: entry.id, command: entry.command, group: entry.group,
-                voice: entry.voice, noise: entry.noise, tree: spec?.tree,
+                id: clip.id, command: clip.command, group: clip.group,
+                voice: clip.voice, noise: clip.noise, tree: clip.tree, front: clip.front,
+                acceptable: clip.acceptable,
                 finalText: record?.finalText, record: record, timedOut: !sealed
             )
-            _ = finals
             results.append(result)
             let line = JSON.stringify(.array([result.jsonValue]), sortedKeys: true)
             try sidecar.write(contentsOf: Data(line.utf8) + Data([0x0A]))
 
             let total = result.deltas.first { $0.0 == "total" }?.1
             print(String(
-                format: "%@/%d  %@  %@  total %@  decision %@  preview %@",
-                entry.id, files.count, String(entry.command.prefix(24)), entry.noise,
+                format: "%@/%d  %@  %@  total %@  decision %@  preview %@  %@",
+                clip.id, clips.count, String(clip.command.prefix(24)), clip.noise,
                 total.map { String(format: "%.0f ms", $0) } ?? "—",
                 result.deltas.first { $0.0 == "decision" }?.1.map { String(format: "%.0f ms", $0) } ?? "—",
-                result.deltas.first { $0.0 == "preview" }?.1.map { String(format: "%.0f ms", $0) } ?? "—"
+                result.deltas.first { $0.0 == "preview" }?.1.map { String(format: "%.0f ms", $0) } ?? "—",
+                result.decisionCorrect.map { $0 ? "ok" : "wrong" } ?? "—"
             ))
         }
         consumer.cancel()
+
+        // Round 11b item 6: settle the warm model before the process exits -
+        // a warm load tearing down inside exit raced it (Abort trap: 6).
+        await driver.finishWarming()
 
         // The summary: median and p95 across files, per delta and per stage.
         func summarize(_ key: String, _ values: [Double?]) -> JSONValue {
@@ -366,8 +488,17 @@ struct E2E: AsyncParsableCommand {
             stageMedians.append((key, summarize(key, values)))
         }
 
+        // The decision check: how many clips the manifest graded, and how
+        // many of those the first action fulfilled.
+        let graded = results.filter { $0.decisionCorrect != nil }
+        let decisionCorrectCount = graded.filter { $0.decisionCorrect == true }.count
+
         let document: JSONValue = .object([
             ("args", .object([
+                ("manifest", .string(manifest ?? "bench/voice/manifest.json")),
+                ("wav_dir", .string(wavDir ?? "bench/voice/wavs")),
+                ("noises", .string(noises)),
+                ("split", split.map { JSONValue.string($0) } ?? .null),
                 ("vad_silence_ms", .number(vadSilenceMs)),
                 ("partial_interval_ms", .number(partialIntervalMs)),
                 ("early_endpoint", .bool(earlyEndpoint)),
@@ -393,6 +524,9 @@ struct E2E: AsyncParsableCommand {
                 ("speculation", .object(
                     speculationCounts.keys.sorted().map { ($0, .int(speculationCounts[$0] ?? 0)) }
                 )),
+                ("graded", .int(graded.count)),
+                ("decision_correct", .int(decisionCorrectCount)),
+                ("decision_wrong", .int(graded.count - decisionCorrectCount)),
             ])),
             ("files", .array(results.map { $0.jsonValue })),
         ])
@@ -400,6 +534,9 @@ struct E2E: AsyncParsableCommand {
             to: resultsURL, atomically: true, encoding: .utf8
         )
         print("wrote \(resultsURL.path)")
+        if !graded.isEmpty {
+            print(String(format: "first action: %d/%d correct", decisionCorrectCount, graded.count))
+        }
 
         // The table.
         print("")

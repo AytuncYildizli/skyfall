@@ -337,6 +337,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// kept for the join window while the rest of the utterance may follow.
     private var heldFragment: HeldFragment?
     private var heldFragmentSeq = 0
+    /// Round 11b item 7: the audio feed ended (endOfAudio). A fragment held
+    /// from here on can never be joined - no later segment can arrive - so
+    /// it goes through at once instead of waiting out the join window.
+    private var audioEnded = false
     /// The question of a pending yes/no `ask`: the next yes/no final is its
     /// answer, not a new request.
     private var pendingAsk: String?
@@ -669,6 +673,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let proceed = withLock { () -> Bool in
             if micStarting || mic != nil { return false }
             micStarting = true
+            audioEnded = false
             return true
         }
         guard proceed else { return }
@@ -729,6 +734,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return nil
         }
         withLock { voice = loaded }
+        // Round 11, section D: listening has started - load the language
+        // model in the background so the first request does not pay it.
+        warmModel()
         return loaded
     }
 
@@ -969,13 +977,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 : nil
         )
         var model: (any Model)? = modelOverride
+        if model == nil { model = await warmedModelOrWaiting() }
         do {
             let decision = try cascadeDecide(
                 ActArgs(
                     task: text, treeFile: treeFileOverride, image: visionImageOverride,
                     threshold: threshold, noVision: true, shortlist: nil,
                     model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
+                    followUp: currentFollowUpContext()
                 ),
                 elements: elements, frontApp: frontApp, model: &model,
                 timings: &timings, totalStarted: DispatchTime.now()
@@ -1072,11 +1082,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let id: Int
         let window: Double
         let maxHold: Double
-        (id, window, maxHold) = withLock {
+        let ended: Bool
+        (id, window, maxHold, ended) = withLock {
             heldFragmentSeq += 1
             let newId = heldFragmentSeq
             heldFragment = HeldFragment(id: newId, text: text, heldAtMs: uptimeMs())
-            return (newId, joinWindowMs, max(maxHoldMs, joinWindowMs))
+            // Round 11b item 7: the window measures the speaker's pause from
+            // when the segment closed, not from when the decode finished -
+            // the decode's own milliseconds used to come on top of it.
+            let sinceEndpoint = timeline?.msSinceEndpoint(uptimeMs()) ?? 0
+            let remaining = max(0, joinWindowMs - sinceEndpoint)
+            return (newId, remaining, max(maxHoldMs, joinWindowMs), audioEnded)
+        }
+        // Round 11b item 7: the feed ended while this fragment was being
+        // held - the end-of-audio release was queued before this final got
+        // routed, or ran and found nothing yet. Nothing can join the
+        // fragment any more, so it goes through now instead of waiting out
+        // the window.
+        if ended {
+            releaseHeldFragment(onlyIfQuiet: false)
+            return
         }
         vadDebugLog("final: fragment held (\(text))")
         Task.detached { [weak self] in
@@ -1280,6 +1305,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var target: TargetInfo
         var timings = Timings()
         var decision: Decision
+        /// The frontmost app the decision saw, for the follow-up context.
+        var frontAppNameForContext: String?
         var precomputed: SpeculativeResult?
         var discardedDecision: Decision?
         if let speculative {
@@ -1317,6 +1344,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             if SkyfallCore.treeFingerprint(fresh) != precomputed.treeFingerprint {
                 var recheckModel: (any Model)? = modelOverride
+                if recheckModel == nil { recheckModel = await warmedModelOrWaiting() }
                 let recheckArgs = ActArgs(
                     task: active.info.text, treeFile: treeFileOverride,
                     image: visionImageOverride, threshold: threshold, noVision: false,
@@ -1376,6 +1404,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     : nil
             )
             var model: (any Model)? = modelOverride
+            if model == nil { model = await warmedModelOrWaiting() }
             do {
                 decision = try cascadeDecide(
                     ActArgs(
@@ -1383,7 +1412,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                         image: visionImageOverride, threshold: threshold, noVision: false,
                         shortlist: nil,
                         model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                        litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
+                        litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
+                        followUp: currentFollowUpContext()
                     ),
                     elements: elements, frontApp: frontApp, model: &model,
                     timings: &timings, totalStarted: DispatchTime.now()
@@ -1392,11 +1422,29 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 fail(active, "cascade failed (\(error))")
                 return
             }
+            frontAppNameForContext = frontApp?.name
         }
         // finish() records the wall time on the decision's own copy of the
         // timings; carry it onto the inout copy the timeline logs.
         timings.totalMs = decision.timings.totalMs
         withLock { timeline?.noteDecisionReady(timings: timings) }
+        withLock {
+            timeline?.noteDecision(
+                requestText: active.info.text,
+                stage: decision.stage.rawValue,
+                plan: decision.actions.map(SkyfallCore.benchAction)
+            )
+        }
+        // Round 11: remember this decision so a short follow-up within the
+        // window ("give it a star") can resolve against it.
+        withLock {
+            followUpRecord = FollowUpRecord(
+                task: active.info.text,
+                targetLabel: decision.element?.label ?? Self.followUpTargetLabel(decision),
+                targetApp: frontAppNameForContext ?? (target.pid > 0 ? target.appName : nil),
+                atMs: uptimeMs()
+            )
+        }
         if let discardedDecision {
             // A discarded speculation: would it have shown something
             // different from the final decision? It must not be shown.
@@ -2289,6 +2337,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         )
         var timings = Timings()
         var model: (any Model)? = modelOverride
+        if model == nil { model = await warmedModelOrWaiting() }
         do {
             return try cascadeDecide(
                 ActArgs(
@@ -2427,6 +2476,48 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return loaded
     }
 
+    /// Load the language model in the background (round 11, section D): the
+    /// app calls this when listening starts, so the first request after a
+    /// fresh launch finds the model already there.
+    public func warmModel() {
+        let root = modelsRoot
+        let started = withLock { () -> Bool in
+            if warmedModel != nil || warmingModel { return false }
+            warmingModel = true
+            return true
+        }
+        guard started else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let loaded = try? spawnModel(
+                model: root.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+                litertLib: nil, dispatchDir: nil
+            )
+            guard let self else { return }
+            withLock { self.warmedModel = loaded; self.warmingModel = false }
+        }
+    }
+
+    /// The warm-loaded model, waiting while the load is still in flight.
+    /// `nil` when no warm load was started or it failed: the cascade then
+    /// spawns its own and reports the error as it always did.
+    private func warmedModelOrWaiting() async -> (any Model)? {
+        if let model = withLock({ warmedModel }) { return model }
+        guard withLock({ warmingModel }) else { return nil }
+        while withLock({ warmingModel }) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return withLock({ warmedModel })
+    }
+
+    /// Round 11b item 6: settle the warm load and drop the model. The bench
+    /// exits right after the last clip; a warm model - loaded or still
+    /// loading - tearing down inside process exit raced it and aborted
+    /// (Abort trap: 6).
+    public func finishWarming() async {
+        _ = await warmedModelOrWaiting()
+        withLock { warmedModel = nil }
+    }
+
     /// Feed one 16 kHz mono chunk as if the mic produced it (bench / WAV
     /// replay): the level and the samples go through the real mic path.
     public func injectAudio(samples: [Float]) {
@@ -2439,8 +2530,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The audio feed ended (mic off, or a replay finished): flush the VAD's
     /// buffered tail so a segment that never saw its silence threshold still
     /// closes - a replayed fixture can end before the 300 ms of silence the
-    /// VAD waits for.
+    /// VAD waits for - and a fragment held from here on can no longer be
+    /// joined (round 11b item 7).
     public func endOfAudio() {
+        withLock { audioEnded = true }
         guard let voice = withLock({ voice }) else { return }
         if let segment = voice.vad.flush() {
             vadDebugLog("endOfAudio pop start=\(segment.start) count=\(segment.samples.count)")
@@ -2464,6 +2557,44 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// The last decision a short follow-up may refer back to (round 11).
+    private struct FollowUpRecord {
+        var task: String
+        var targetLabel: String?
+        var targetApp: String?
+        var atMs: Double
+    }
+    private var followUpRecord: FollowUpRecord?
+
+    // Round 11, section D: the model a warm load produced, and whether a
+    // load is still in flight, so the first request after a fresh launch does
+    // not pay the model load.
+    private var warmedModel: (any Model)?
+    private var warmingModel = false
+
+    /// The kept decision as a context with its age, for the cascade's
+    /// follow-up rule. `nil` when the record is absent or stale.
+    private func currentFollowUpContext() -> FollowUpContext? {
+        let record = withLock { followUpRecord }
+        guard let record else { return nil }
+        let ageMs = uptimeMs() - record.atMs
+        guard ageMs <= SkyfallCore.FOLLOW_UP_WINDOW_MS else { return nil }
+        return FollowUpContext(
+            task: record.task, targetLabel: record.targetLabel,
+            targetApp: record.targetApp, ageMs: ageMs
+        )
+    }
+
+    /// The label of the decision's first click or open, for the context.
+    private static func followUpTargetLabel(_ decision: Decision) -> String? {
+        guard let action = decision.actions.first else { return nil }
+        switch action {
+        case .click(let element, _, _): return element.label
+        case .open(let app): return app.name
+        default: return nil
+        }
+    }
+
     /// Clear the voice state between replayed files (bench): VAD buffers,
     /// pending speech, partials, and any unfinished timeline.
     public func resetVoiceState() {
@@ -2483,8 +2614,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             speculativeJob?.task.cancel()
             speculativeJob = nil
             heldFragment = nil
+            audioEnded = false
             pendingAsk = nil
             pendingAskLabel = nil
+            followUpRecord = nil
         }
         withLock({ voice })?.vad.reset()
     }

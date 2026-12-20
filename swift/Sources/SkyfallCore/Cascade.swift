@@ -173,15 +173,19 @@ public struct ActArgs {
     /// Skip grammar/keymap/app-index so a live follow-up cannot replay the
     /// first instant command after the screen has changed.
     public var skipInstant: Bool
+    /// Round 11: the previous decision, so a short follow-up can refer back.
+    public var followUp: FollowUpContext?
 
     public init(
         task: String, treeFile: URL?, image: URL?, threshold: Double, noVision: Bool,
         shortlist: Int?, model: URL,
         litertLib: URL?, dispatchDir: URL?, front: String? = nil, noSafetyCheck: Bool = false,
         routeThreshold: Double = ROUTE_THRESHOLD, visionCache: VisionCache? = nil,
-        skipInstant: Bool = false
+        skipInstant: Bool = false,
+        followUp: FollowUpContext? = nil
     ) {
         self.visionCache = visionCache
+        self.followUp = followUp
         self.task = task
         self.treeFile = treeFile
         self.image = image
@@ -316,6 +320,12 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
     guard let parse = parseRequest(args.task) else { return nil }
     switch parse {
     case .single(let command):
+        // Round 11: the front app's keyword rules only apply when no other
+        // app is implied; an implied app opens instead, and a frontmost
+        // browser gets its address field focused instead of the keyword.
+        if isKeymapVerbCommand(command), let plan = impliedAppPlan(args.task, elements: elements, frontApp: frontApp) {
+            return plan
+        }
         let steps = instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp)
         if !steps.isEmpty {
             return InstantPlan(
@@ -1001,6 +1011,40 @@ public func cascadeDecide(
         note = "rule match ambiguous (\(matches.count) elements labelled \(debugQuote(phrase)))"
     }
 
+    // Stage 1b: app implication (round 11). The request names or implies an
+    // app that is not frontmost: open it first. The front app's keyword
+    // rules already ran in the instant layer; the router keeps the rest.
+    if let plan = impliedAppPlan(args.task, elements: elements, frontApp: frontApp) {
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: nil, click: nil, p: 1.0,
+            timings: timings, note: plan.note
+        )
+        decision.actions = plan.steps
+        decision.continues = plan.continues
+        if case .click(let element, let x, let y)? = plan.steps.first {
+            decision.element = element
+            decision.click = Click(x: x, y: y)
+        }
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+
+    // Stage 1c: follow-up context (round 11). Within the window, a request
+    // that refers back resolves against the previous decision and this tree.
+    if let context = args.followUp, context.ageMs <= FOLLOW_UP_WINDOW_MS,
+        let steps = followUpPlan(context, task: args.task, elements: elements, frontApp: frontApp) {
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: nil, click: nil, p: 1.0,
+            timings: timings,
+            note: "follow-up: refers back to \(debugQuote(context.task)) \(Int(context.ageMs)) ms ago"
+        )
+        decision.actions = steps
+        if case .click(let element, let x, let y)? = steps.first {
+            decision.element = element
+            decision.click = Click(x: x, y: y)
+        }
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+
     // Stages 2–3: the local model (started only when needed).
     if model == nil {
         model = try spawnModel(
@@ -1451,10 +1495,28 @@ func baseDecision(
     )
 }
 
+/// The question an empty ask falls back to (round 11b): an ask must carry a
+/// question the user can answer, so the ask names the request itself instead
+/// of proposing nothing.
+func askQuestion(task: String) -> String {
+    let phrase = normalizePhrase(task)
+    return phrase.isEmpty
+        ? "What did you mean? Reply yes or no."
+        : "Did you mean \(phrase)? Reply yes or no."
+}
+
 func finish(
     _ decision: Decision, totalStarted: DispatchTime, frontAppName: String? = nil
 ) -> Decision {
     var decision = decision
+    // Round 11b: an ask with an empty question proposes nothing the user can
+    // answer - a request that lost its words used to reach the ask route
+    // with an empty phrase. The ask names the request itself instead.
+    if case .ask(let question)? = decision.actions.first,
+        question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+        decision.actions[0] = .ask(question: askQuestion(task: decision.task))
+    }
     if let action = decision.actions.first {
         decision.needsConfirmation = needsConfirmationAction(
             task: decision.task, action: action, frontAppName: frontAppName
