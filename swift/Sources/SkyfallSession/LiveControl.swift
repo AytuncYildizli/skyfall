@@ -1,0 +1,288 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import SkyfallCore
+
+// ---------------------------------------------------------------------------
+// Round 12: live control support
+//
+// - The local action log: every performed action with time, request, target,
+//   app and result, stored as JSONL under Application Support/Skyfall.
+// - Undo offers: typing (⌘Z), closing a tab (⌘⇧T), moving to Trash (Put Back).
+// - The live screen seam (fresh AX tree + notification counter) and pause
+//   latency metrics.
+// ---------------------------------------------------------------------------
+
+/// A local action-log row. Never leaves the Mac: written as JSONL under
+/// `~/Library/Application Support/Skyfall/action-log.jsonl`.
+public struct ActionLogEntry: Codable, Sendable, Equatable {
+    public var timestamp: Date
+    public var request: String
+    public var action: String
+    public var target: String?
+    public var app: String?
+    public var result: String
+
+    public init(
+        timestamp: Date = Date(), request: String, action: String,
+        target: String? = nil, app: String? = nil, result: String
+    ) {
+        self.timestamp = timestamp
+        self.request = request
+        self.action = action
+        self.target = target
+        self.app = app
+        self.result = result
+    }
+}
+
+/// The local action log (append-only JSONL; clearable).
+public final class ActionLog: @unchecked Sendable {
+    public static let shared = ActionLog()
+
+    private let directory: URL
+    private let fileURL: URL
+    private let lock = NSLock()
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+
+    public init(directory: URL? = nil) {
+        if let directory {
+            self.directory = directory
+        } else {
+            let base = FileManager.default.urls(
+                for: .applicationSupportDirectory, in: .userDomainMask
+            ).first
+                ?? URL(fileURLWithPath: NSHomeDirectory())
+                    .appendingPathComponent("Library/Application Support")
+            self.directory = base.appendingPathComponent("Skyfall")
+        }
+        self.fileURL = self.directory.appendingPathComponent("action-log.jsonl")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        self.encoder = encoder
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        self.decoder = decoder
+    }
+
+    public var logURL: URL { fileURL }
+
+    /// Append one row to the local log.
+    public func record(_ entry: ActionLogEntry) {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard var data = try? encoder.encode(entry) else { return }
+        data.append(0x0A)
+        if let handle = try? FileHandle(forWritingTo: fileURL) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    /// Read every row in order.
+    public func entries() -> [ActionLogEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [] }
+        var result: [ActionLogEntry] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard let data = line.data(using: .utf8),
+                let entry = try? decoder.decode(ActionLogEntry.self, from: data)
+            else { continue }
+            result.append(entry)
+        }
+        return result
+    }
+
+    /// Remove the log file's content.
+    public func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+}
+
+/// What the last live action can undo.
+public enum UndoKind: String, Sendable, Codable, Equatable {
+    /// Typing: ⌘Z.
+    case typing
+    /// A closed tab: ⌘⇧T.
+    case reopenTab
+    /// A move to Trash: Put Back.
+    case putBack
+}
+
+/// The undo affordance offered on the bar/card after an action where the
+/// platform allows undoing it. Absent where undo is impossible.
+public struct UndoOffer: Sendable, Equatable {
+    public var kind: UndoKind
+    public var label: String
+    public var shortcut: String?
+    public var appName: String?
+
+    public init(kind: UndoKind, label: String, shortcut: String? = nil, appName: String? = nil) {
+        self.kind = kind
+        self.label = label
+        self.shortcut = shortcut
+        self.appName = appName
+    }
+}
+
+/// The live screen seam: a fresh AX walk and AX-notification bookkeeping.
+/// Production uses `TreeFreshness` (and the fixture tree override); tests
+/// inject a scripted probe.
+public protocol LiveScreenProbe: AnyObject, Sendable {
+    var notificationCount: Int { get }
+    var lastNotificationMs: Double? { get }
+    func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element]
+}
+
+/// The production screen probe backed by `TreeFreshness`.
+public final class TreeFreshnessProbe: LiveScreenProbe, @unchecked Sendable {
+    private let freshness: TreeFreshness
+
+    public init(_ freshness: TreeFreshness = TreeFreshness()) {
+        self.freshness = freshness
+    }
+
+    public var notificationCount: Int { freshness.notificationCount }
+    public var lastNotificationMs: Double? { freshness.lastNotificationMs }
+
+    public func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element] {
+        try freshness.freshTree(frontPid: frontPid, excludePid: excludePid).tree.elements
+    }
+}
+
+/// Pause-latency samples: event timestamp to paused-and-released.
+public struct LivePauseStats: Sendable, Equatable {
+    public var count: Int
+    public var medianMs: Double?
+    public var p95Ms: Double?
+    public var maxMs: Double?
+    public var samples: [Double]
+
+    public init(count: Int = 0, medianMs: Double? = nil, p95Ms: Double? = nil, maxMs: Double? = nil, samples: [Double] = []) {
+        self.count = count
+        self.medianMs = medianMs
+        self.p95Ms = p95Ms
+        self.maxMs = maxMs
+        self.samples = samples
+    }
+}
+
+public final class LivePauseMetrics: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Double] = []
+
+    public init() {}
+
+    public func record(_ ms: Double) {
+        lock.lock()
+        samples.append(max(0, ms))
+        lock.unlock()
+    }
+
+    public func reset() {
+        lock.lock()
+        samples.removeAll()
+        lock.unlock()
+    }
+
+    public var stats: LivePauseStats {
+        lock.lock()
+        let values = samples.sorted()
+        lock.unlock()
+        guard !values.isEmpty else { return LivePauseStats() }
+        let middle = values.count / 2
+        let median = values.count.isMultiple(of: 2)
+            ? (values[middle - 1] + values[middle]) / 2
+            : values[middle]
+        let rank = Int(ceil(0.95 * Double(values.count)))
+        let p95 = values[min(values.count - 1, max(0, rank - 1))]
+        return LivePauseStats(
+            count: values.count, medianMs: median, p95Ms: p95,
+            maxMs: values.last, samples: values
+        )
+    }
+}
+
+/// The result of opening an app from a live plan.
+public struct LiveOpenedApp: Sendable {
+    public var ok: Bool
+    public var pid: Int32?
+    public var message: String
+
+    public init(ok: Bool, pid: Int32? = nil, message: String = "") {
+        self.ok = ok
+        self.pid = pid
+        self.message = message
+    }
+}
+
+/// One physical confirmation proof captured from the listen-only event tap:
+/// only untagged HID-system hardware events qualify.
+struct HardwareProof: Sendable {
+    var type: CGEventType
+    var timestampMs: Double
+    var location: CGPoint
+}
+
+/// Hardware-only confirmation gate. Software paths (tagged events, non-HID
+/// sources, AXPress, AppleScript, CLI) never satisfy this check.
+public enum LiveConfirmationGate {
+    public static let escapeKeyCode: Int64 = 53
+
+    /// True when the event is an untagged HID click or key press.
+    public static func isHardwareConfirmEvent(_ event: TapEvent) -> Bool {
+        guard event.isHardware else { return false }
+        switch event.type {
+        case .leftMouseDown, .keyDown:
+            return event.keyCode != escapeKeyCode
+        default:
+            return false
+        }
+    }
+
+    /// True when a CoreGraphics event carries Skyfall's tag or is not HID.
+    public static func isSoftwareEvent(userData: Int64, sourceStateID: Int32) -> Bool {
+        userData == SKYFALL_EVENT_TAG || sourceStateID != SKYFALL_HID_EVENT_SOURCE_STATE
+    }
+}
+
+/// The exact action, target and app shown on a confirmation strip.
+public struct ConfirmationDetails: Sendable, Equatable, Codable {
+    /// What will happen (for example "Click", "Type", "Open").
+    public var action: String
+    /// The target element, text, or app name.
+    public var target: String
+    /// The app the action lands in.
+    public var app: String
+    /// One-line rendering of all three, for accessibility and tests.
+    public var summary: String
+
+    public init(action: String, target: String, app: String) {
+        self.action = action
+        self.target = target
+        self.app = app
+        self.summary = "\(action) \(target) in \(app)"
+    }
+}
+
+/// The pause information carried by the livePaused event.
+public struct LivePauseInfo: Sendable, Equatable {
+    public var reason: String
+    public var releasedInputs: Int
+    public var latencyMs: Double?
+
+    public init(reason: String, releasedInputs: Int, latencyMs: Double? = nil) {
+        self.reason = reason
+        self.releasedInputs = releasedInputs
+        self.latencyMs = latencyMs
+    }
+}
