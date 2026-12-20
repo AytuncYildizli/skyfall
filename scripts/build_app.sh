@@ -12,10 +12,11 @@
 #
 # Without --release the script assembles from an existing
 # swift/.build/release/SkyfallApp (fast re-assembly); with --release it runs
-# `swift build -c release` first. Codesigned in place — using the persistent
-# local identity when available, otherwise ad-hoc. Set SIGN_IDENTITY to use a
-# distribution identity; scripts/sign_app.sh and scripts/notarize.sh do the
-# release pass on top.
+# `swift build -c release` first. Codesigned in place with the keychain's
+# Developer ID identity when there is one (so privacy grants survive rebuilds
+# and match the notarized release), else the persistent local identity, else
+# ad-hoc. SIGN_IDENTITY overrides; scripts/sign_app.sh and scripts/notarize.sh
+# do the timestamped release pass on top.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -169,21 +170,36 @@ PLIST
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 echo "==> codesign"
+# Identity order: SIGN_IDENTITY (env) > the first Developer ID Application
+# identity in the keychain > the self-signed "Skyfall Local Development"
+# identity (scripts/setup_local_codesign.sh) > ad-hoc.
+#
+# Developer ID first: privacy grants (Accessibility, Screen Recording,
+# Microphone) are stored against the designated requirement, which for a
+# Developer ID signature is bundle id + team. Local builds then share their
+# grants with the notarized release, and every rebuild keeps them.
+# Local builds skip the secure timestamp so they work offline; the release
+# pass (scripts/sign_app.sh) re-signs with one.
 sign_identity="${SIGN_IDENTITY:-}"
 local_identity="Skyfall Local Development"
-if [[ -z "$sign_identity" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$local_identity\""; then
+identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+if [[ -z "$sign_identity" ]]; then
+	sign_identity="$(printf '%s\n' "$identities" |
+		sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)"
+	[[ -n "$sign_identity" ]] && echo "    using the keychain's Developer ID identity"
+fi
+if [[ -z "$sign_identity" ]] && printf '%s\n' "$identities" | grep -Fq "\"$local_identity\""; then
 	sign_identity="$local_identity"
 	echo "    using persistent local signing identity"
 fi
+[[ -n "$sign_identity" ]] || echo "    no signing identity found: ad-hoc (privacy grants reset on every rebuild)"
 
 sign_args=(--force --sign "${sign_identity:--}")
 if [[ -n "$sign_identity" ]]; then
-	sign_args+=(--options runtime)
-	# Local identities have no timestamp server. Distribution identities do.
-	[[ "$sign_identity" == "$local_identity" ]] || sign_args+=(--timestamp)
+	sign_args+=(--options runtime --timestamp=none)
 	for dylib in "$app"/Contents/Frameworks/*.dylib; do
 		[[ -f "$dylib" ]] || continue
-		codesign --force --sign "$sign_identity" --options runtime "$dylib"
+		codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$dylib"
 	done
 	[[ -f "$entitlements" ]] && sign_args+=(--entitlements "$entitlements")
 fi
