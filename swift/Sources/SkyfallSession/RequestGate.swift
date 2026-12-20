@@ -21,8 +21,9 @@ enum RequestGate {
         ["and", "then"], ["that", "s"], ["let", "s"], ["all", "right"],
         ["okay"], ["ok"], ["yeah"], ["yes"], ["no"], ["um"], ["uh"], ["hmm"],
         ["mm"], ["so"], ["well"], ["alright"],
-        // Not "right": it opens real commands ("right click the file",
-        // "right arrow") and is a command on its own.
+        // Not "right" here: it opens real commands ("right click the file",
+        // "right arrow"). It is a filler only as its own sentence ("Right.",
+        // "Right, delete it") - see `acknowledgedRight`.
     ].map { tokens($0.joined(separator: " ")) }
 
     /// A yes/no answer to a pending confirmation or ask.
@@ -66,9 +67,23 @@ enum RequestGate {
         return nil
     }
 
+    /// "Right" said as an acknowledgement: its own sentence, closed by
+    /// punctuation or the end of the text. Returns the text after it, or nil
+    /// when "right" is part of a command ("right click", "right arrow").
+    static func acknowledgedRight(_ text: String) -> Substring? {
+        let trimmed = text.drop(while: { $0.isWhitespace || $0.isPunctuation })
+        guard trimmed.lowercased().hasPrefix("right") else { return nil }
+        let after = trimmed.dropFirst(5)
+        if after.isEmpty { return after }
+        guard let next = after.first, next.isPunctuation else { return nil }
+        return after.drop(while: { $0.isWhitespace || $0.isPunctuation })
+    }
+
     /// Only fillers: every word is an acknowledgement or hesitation.
     static func isFiller(_ text: String) -> Bool {
-        let toks = tokens(text)
+        let rest = stripPreamble(text)
+        if rest.isEmpty { return true }
+        let toks = tokens(rest)
         guard !toks.isEmpty else { return true }
         var index = 0
         while index < toks.count, let phrase = fillerAt(toks, index) {
@@ -83,6 +98,20 @@ enum RequestGate {
     /// ("Okay, type Dear John." -> "type Dear John."): only the filler words
     /// are cut.
     static func stripPreamble(_ text: String) -> String {
+        // Fillers and a sentence-like "Right." can alternate ("Okay, right.
+        // Delete it"): strip both until neither applies.
+        var current = text
+        while true {
+            let next = stripFillerWords(current)
+            if let rest = acknowledgedRight(next) {
+                current = String(rest)
+                continue
+            }
+            return next
+        }
+    }
+
+    private static func stripFillerWords(_ text: String) -> String {
         let toks = tokens(text)
         var index = 0
         while index < toks.count, let phrase = fillerAt(toks, index) {

@@ -636,12 +636,17 @@ final class FakeModel: Model, @unchecked Sendable {
         }
     }
 
-    @Test("The gate keeps \"right\", the speaker's casing, and pronoun endings")
+    @Test("The gate keeps \"right\" commands, the speaker's casing, and pronoun endings")
     func requestGateReviewFixes() async throws {
-        // "right" is a command word, never a filler.
-        #expect(!RequestGate.isFiller("Right."))
+        // "right" opening a command is a command word; "Right." as its own
+        // sentence is an acknowledgement.
         #expect(RequestGate.stripPreamble("Right click the file") == "Right click the file")
         #expect(RequestGate.stripPreamble("Okay, right arrow") == "right arrow")
+        #expect(!RequestGate.isFiller("right arrow"))
+        #expect(RequestGate.isFiller("Right."))
+        #expect(RequestGate.isFiller("Okay, right."))
+        #expect(RequestGate.stripPreamble("Right. Delete the Q3 receipts.") == "Delete the Q3 receipts.")
+        #expect(RequestGate.stripPreamble("Okay, right, open Safari") == "open Safari")
         // Stripping a filler keeps the rest verbatim: case and punctuation.
         #expect(RequestGate.stripPreamble("Okay, type Dear John, thanks.") == "type Dear John, thanks.")
         #expect(RequestGate.stripPreamble("So, um, open Safari.") == "open Safari.")
