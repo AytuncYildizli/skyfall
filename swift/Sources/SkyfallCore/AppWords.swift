@@ -188,29 +188,41 @@ public func followUpContentWords(_ task: String) -> [String] {
     appTokens(task).filter { $0.count >= 3 && !FOLLOW_UP_STOPWORDS.contains($0) }
 }
 
+/// Follow-up verbs whose target may be a text field: the request types into
+/// it or searches through it. Any other verb - "star that", "share that
+/// one" - must not land a click on the address bar.
+let FOLLOW_UP_TEXT_FIELD_VERBS: Set<String> = ["type", "search", "enter"]
+
+func mayTargetTextField(_ verb: String?) -> Bool {
+    guard let verb else { return false }
+    return FOLLOW_UP_TEXT_FIELD_VERBS.contains(verb)
+}
+
 /// Enabled elements whose label shares a content word with the task, best
-/// (most shared words, then leftmost) first. Menu bar items never qualify.
-/// A word one letter off ("scar" for "star") still counts, but only against
-/// a label token of the same length and at least four letters.
+/// (most shared words, then leftmost) first. Menu bar items never qualify,
+/// and a text field only qualifies when the leading verb is a typing or
+/// search verb. A word the recognizer misheard ("scar" for "star") counts
+/// within the edit-distance threshold.
 func followUpCandidates(
     _ task: String, _ elements: [Element], excludeLabel: String? = nil
 ) -> [Int] {
     let words = followUpContentWords(task)
     guard !words.isEmpty else { return [] }
+    let lead = appTokens(task).first
     var scored: [(score: Int, index: Int)] = []
     for (index, element) in elements.enumerated() {
         guard element.enabled,
-            element.role != "AXMenuBarItem", element.role != "AXMenuBar"
+            element.role != "AXMenuBarItem", element.role != "AXMenuBar",
+            element.role != "AXTextField" || mayTargetTextField(lead)
         else { continue }
         let label = normalizeLabel(element.label)
         if let excludeLabel, label == excludeLabel { continue }
         let tokens = label.split(separator: " ").map(String.init)
         let score = words.reduce(0) { total, word in
             // An exact word in the label counts double: a fuzzy near-miss
-            // ("scar" for "star") must never outrank a word the label
-            // actually carries.
+            // must never outrank a word the label actually carries.
             if label.contains(word) { return total + 2 }
-            if tokens.contains(where: { hamming1(word, $0) }) { return total + 1 }
+            if tokens.contains(where: { heardAs(word, $0) }) { return total + 1 }
             return total
         }
         if score > 0 { scored.append((score, index)) }
@@ -221,22 +233,46 @@ func followUpCandidates(
     }.map { $0.index }
 }
 
-/// True when two words of the same length differ at exactly one position:
-/// the recognizer heard one letter off. Only same-length pairs count, and
-/// only words of four letters or more, so short words cannot misfire.
-func hamming1(_ a: String, _ b: String) -> Bool {
-    guard a.count == b.count, a.count >= 4 else { return false }
+/// Edit distance between two words with adjacent transpositions, capped at 3
+/// so long words stop counting early.
+func editDistance(_ a: String, _ b: String) -> Int {
     let left = Array(a), right = Array(b)
-    var diffs = 0
-    for i in 0..<left.count where left[i] != right[i] { diffs += 1 }
-    return diffs == 1
+    guard !left.isEmpty, !right.isEmpty else { return min(max(left.count, right.count), 3) }
+    var row2 = Array(0...right.count)  // row i-2: the transposition reaches back two
+    var row1 = Array(0...right.count)  // row i-1
+    var row = [Int](repeating: 0, count: right.count + 1)
+    for i in 1...left.count {
+        row[0] = i
+        for j in 1...right.count {
+            let cost = left[i - 1] == right[j - 1] ? 0 : 1
+            var best = min(row1[j] + 1, row[j - 1] + 1, row1[j - 1] + cost)
+            if i > 1, j > 1, left[i - 1] == right[j - 2], left[i - 2] == right[j - 1] {
+                best = min(best, row2[j - 2] + 1)
+            }
+            row[j] = best
+        }
+        (row2, row1, row) = (row1, row, row2)
+    }
+    return min(row1[right.count], 3)
+}
+
+/// True when the recognizer heard `a` as `b`: within the edit-distance
+/// threshold for the word's length - one edit for words of four letters or
+/// more, two for six or more ("sart" for "start", "renaim" for "rename").
+/// Exact matches are handled by the callers' contains, so only near-misses
+/// count here, and short words cannot misfire.
+func heardAs(_ a: String, _ b: String) -> Bool {
+    guard a != b, min(a.count, b.count) >= 4 else { return false }
+    return editDistance(a, b) <= (min(a.count, b.count) >= 6 ? 2 : 1)
 }
 
 /// What a follow-up reference points at, scored: the affordance button the
-/// leading verb names (200), the recorded decision's target (90), or a
-/// content word in a label (100). The leading verb never names a target -
-/// "change that one", "reply that" and "share that one" all take the verb
-/// from the action, not from the referent. Ties go to the leftmost element.
+/// leading verb names (200), a label the heard action word names (200), the
+/// recorded decision's target (90), or a content word of the request in a
+/// label (100). The previous request's words count only when the request's
+/// own words match nothing (50 each) - they name the referent, not the
+/// target. A text field qualifies only for a typing or search verb. Two
+/// elements tied at the top fall to the model as the tie-breaker.
 func followUpReferenceTarget(
     _ context: FollowUpContext, task: String, elements: [Element],
     excludeLabel: String? = nil
@@ -247,25 +283,47 @@ func followUpReferenceTarget(
     let words = tokens.dropFirst().filter {
         $0.count >= 3 && !FOLLOW_UP_STOPWORDS.contains($0)
     }
-    guard affordance || !words.isEmpty else { return nil }
-    var best: (score: Int, index: Int)?
+    let referentWords = followUpContentWords(context.task)
+    guard affordance || !words.isEmpty || !referentWords.isEmpty else { return nil }
+    var bestScore = 0
+    var tied = 0
+    var bestIndex: Int?
     for (index, element) in elements.enumerated() {
-        guard element.enabled, element.role != "AXMenuBarItem", element.role != "AXMenuBar"
+        guard element.enabled, element.role != "AXMenuBarItem", element.role != "AXMenuBar",
+            element.role != "AXTextField" || mayTargetTextField(lead)
         else { continue }
         let label = normalizeLabel(element.label)
         if let excludeLabel, label == excludeLabel { continue }
         let labelTokens = label.split(separator: " ").map(String.init)
         var score = 0
         if affordance, label.contains(lead) { score += 200 }
+        if labelTokens.contains(where: { heardAs(lead, $0) }) { score += 200 }
         if let target = context.targetLabel, label == normalizeLabel(target) { score += 90 }
         for word in words {
-            if label.contains(word) || labelTokens.contains(where: { hamming1(word, $0) }) {
+            if label.contains(word) || labelTokens.contains(where: { heardAs(word, $0) }) {
                 score += 100
             }
         }
-        if score > 0, best == nil || score > best!.score { best = (score, index) }
+        if score == 0 {
+            // The referent counts once: carrying it is what matters, not how
+            // many of its words the label repeats.
+            for word in referentWords where label.contains(word) {
+                score += 50
+                break
+            }
+        }
+        if score > 0 {
+            if score > bestScore {
+                bestScore = score
+                tied = 1
+                bestIndex = index
+            } else if score == bestScore {
+                tied += 1
+            }
+        }
     }
-    return best?.index
+    if tied > 1 { return nil }
+    return bestIndex
 }
 
 /// A decision the session keeps so a later short request can refer back.

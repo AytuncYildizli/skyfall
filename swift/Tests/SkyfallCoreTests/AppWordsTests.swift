@@ -511,3 +511,101 @@ private var safariPage: [Element] {
     }
     #expect(clicked.label == "Star")
 }
+
+// MARK: Round 11b - follow-ups resolve by edit distance, not by tuning
+
+/// The edit-distance rule itself: one edit for words of four letters, two
+/// for six or more; transpositions are one edit; exact matches and short
+/// words never count.
+@Test func heardAsMatchesMishearingsWithinTheThreshold() {
+    #expect(heardAs("scar", "star"))
+    #expect(heardAs("sart", "start"))
+    #expect(heardAs("satrt", "start"))
+    #expect(heardAs("renaim", "rename"))
+    #expect(!heardAs("start", "start"))
+    #expect(!heardAs("star", "stop"))
+    #expect(!heardAs("cat", "cot"))
+}
+
+/// The reviewer's case: "start" heard as "sart". The action word is one edit
+/// off, the address bar sits in the tree, and the follow-up must click the
+/// Start button - a follow-up whose verb is not typing or searching never
+/// lands on a text field.
+@Test func followUpReferenceHeardsAMisheardActionWord() throws {
+    let elements = [
+        element("1", role: "AXTextField", label: "Search Google or enter address"),
+        element("2", role: "AXButton", label: "Start"),
+    ]
+    let context = FollowUpContext(
+        task: "Open the timer for the pasta.", targetLabel: nil, targetApp: nil, ageMs: 2_000
+    )
+    let plan = try #require(
+        followUpPlan(context, task: "Sart it.", elements: elements, frontApp: front("Safari"))
+    )
+    guard case .click(let clicked, _, _) = plan[0] else {
+        Issue.record("expected a click, got \(plan[0])")
+        return
+    }
+    #expect(clicked.label == "Start")
+}
+
+/// The same rule at edit distance two: "rename" heard as "renaim".
+@Test func followUpReferenceHeardsAMisheardActionWordAtTwoEdits() throws {
+    let elements = [
+        element("1", role: "AXTextField", label: "Search Google or enter address"),
+        element("2", role: "AXButton", label: "Rename"),
+    ]
+    let context = FollowUpContext(
+        task: "Open the file called draft.", targetLabel: nil, targetApp: nil, ageMs: 2_000
+    )
+    let plan = try #require(
+        followUpPlan(context, task: "Renaim it.", elements: elements, frontApp: front("Finder"))
+    )
+    guard case .click(let clicked, _, _) = plan[0] else {
+        Issue.record("expected a click, got \(plan[0])")
+        return
+    }
+    #expect(clicked.label == "Rename")
+}
+
+/// Nothing on the tree matches the request or the referent: the follow-up
+/// rule proposes nothing and falls to the model, which asks - with a real
+/// question naming the request.
+@Test func followUpReferenceWithNothingToMatchAsksARealQuestion() throws {
+    let elements = [
+        element("1", role: "AXButton", label: "Star"),
+        element("2", role: "AXTextField", label: "Search Google or enter address"),
+    ]
+    let context = FollowUpContext(
+        task: "Open the reminder I set for the dentist.",
+        targetLabel: "Dentist appointment", targetApp: "Safari", ageMs: 2_000
+    )
+    #expect(
+        followUpPlan(
+            context, task: "Share that one with Dana.", elements: elements,
+            frontApp: front("Safari")
+        ) == nil
+    )
+
+    // The model stage asks, and the ask carries a real question.
+    var model: (any Model)? = RouteTestModel()
+    (model as? RouteTestModel)?.routeDecision = RouteDecision(route: .ask, p: 0.95)
+    var timings = Timings()
+    let args = ActArgs(
+        task: "Share that one with Dana.", treeFile: nil, image: nil, threshold: 0.9,
+        noVision: false, shortlist: nil,
+        model: URL(fileURLWithPath: "/nonexistent"), litertLib: nil, dispatchDir: nil,
+        followUp: context
+    )
+    let decision = try cascadeDecide(
+        args, elements: elements, frontApp: front("Safari"),
+        model: &model, timings: &timings, totalStarted: DispatchTime.now()
+    )
+    guard case .ask(let question)? = decision.actions.first else {
+        Issue.record("expected an ask, got \(decision.actions)")
+        return
+    }
+    #expect(!question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    #expect(question.hasPrefix("Did you mean "))
+    #expect(question.hasSuffix("Reply yes or no."))
+}
