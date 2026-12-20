@@ -1317,6 +1317,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // timings; carry it onto the inout copy the timeline logs.
         timings.totalMs = decision.timings.totalMs
         withLock { timeline?.noteDecisionReady(timings: timings) }
+        withLock {
+            timeline?.noteDecision(
+                requestText: active.info.text,
+                stage: decision.stage.rawValue,
+                plan: decision.actions.map(SkyfallCore.benchAction)
+            )
+        }
         if let discardedDecision {
             // A discarded speculation: would it have shown something
             // different from the final decision? It must not be shown.

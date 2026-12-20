@@ -38,7 +38,7 @@ func searchFieldHit(_ decision: Decision) -> Bool {
 
 /// One acceptable first action, in the neutral schema shared with
 /// `scripts/bench_compare.py`.
-public enum BenchAction: Equatable {
+public enum BenchAction: Equatable, Sendable {
     case click(label: String)
     case press(keys: String)
     case scroll(dir: String)
@@ -124,6 +124,13 @@ func benchActionMatches(_ acceptable: BenchAction, _ chosen: BenchAction) -> Boo
     case (.answer, .answer): return true
     default: return false
     }
+}
+
+/// Grade one chosen first action against a manifest's acceptable actions:
+/// the first action the cascade proposed is correct when it fulfils any of
+/// them - the same neutral-schema equality the everyday cases grade with.
+public func benchFirstActionCorrect(_ acceptable: [BenchAction], _ chosen: BenchAction) -> Bool {
+    acceptable.contains { benchActionMatches($0, chosen) }
 }
 
 
@@ -212,7 +219,7 @@ public struct CaseResult {
 }
 
 /// One planned step as the bench sees it.
-func benchAction(_ action: PlannedAction) -> BenchAction {
+public func benchAction(_ action: PlannedAction) -> BenchAction {
     switch action {
     case .click(let element, _, _): return .click(label: element.label)
     case .clickPoint(let x, let y, _): return .click(label: String(format: "point (%.0f, %.0f)", x, y))

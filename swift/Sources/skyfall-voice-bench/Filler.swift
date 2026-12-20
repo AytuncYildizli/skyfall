@@ -17,7 +17,27 @@ import SkyfallVoice
 // compares the request texts (normalised) with the manifest's expectations,
 // and measures the last request's speech end -> preview - the latency the
 // join window adds on top of the plain pipeline.
+//
+// Round 11: `--manifest` points the bench at any WAV set with the natural
+// manifest's schema (bench/natural/manifest.json) via `--wav-dir`,
+// `--noises` and `--split`; the default is the filler manifest. Per file the
+// results JSON now carries the final transcript, the request text the gate
+// submitted, the cascade's stage and first action, and - when the manifest
+// lists `acceptable_first_actions` - whether the first action is correct.
 // ---------------------------------------------------------------------------
+
+/// One file to feed: a manifest entry expanded with its noise variant.
+struct FillerClip {
+    var id: String
+    var command: String
+    var voice: String
+    var noise: String
+    var tree: String?
+    var front: String?
+    var fileURL: URL
+    var expected: [String]
+    var acceptable: [BenchAction]?
+}
 
 struct FillerPart: Decodable {
     let text: String
@@ -57,6 +77,20 @@ struct FillerFileResult: Sendable {
     var actual: [String]
     var speechEndToPreviewMs: Double?
     var timedOut: Bool
+    /// The manifest's acceptable first actions (nil when it lists none).
+    var acceptable: [BenchAction]?
+    var record: UtteranceRecord?
+
+    /// The first action the cascade proposed, in the neutral bench schema.
+    var firstAction: BenchAction? { record?.decisionPlan?.first }
+
+    /// The first action's correctness: nil when the manifest lists no
+    /// acceptable actions, otherwise whether the proposal fulfils one.
+    var decisionCorrect: Bool? {
+        guard let acceptable, !acceptable.isEmpty else { return nil }
+        guard let firstAction else { return false }
+        return SkyfallCore.benchFirstActionCorrect(acceptable, firstAction)
+    }
 
     /// The gate's output matches: same count, every text equal normalised
     /// (the recognizer's punctuation is not the assertion).
@@ -75,6 +109,15 @@ struct FillerFileResult: Sendable {
             ("expected_requests", .array(expected.map { .string($0) })),
             ("actual_requests", .array(actual.map { .string($0) })),
             ("match", .bool(matches)),
+            ("final_text", record?.finalText?.jsonValue ?? .null),
+            ("request_text", record?.requestText.map { JSONValue.string($0) } ?? .null),
+            ("decision_stage", record?.decisionStage.map { JSONValue.string($0) } ?? .null),
+            ("first_action", firstAction.map { $0.jsonValue } ?? .null),
+            (
+                "acceptable_first_actions",
+                acceptable.map { actions in .array(actions.map { $0.jsonValue }) } ?? .null
+            ),
+            ("decision_correct", decisionCorrect.map { JSONValue.bool($0) } ?? .null),
             ("speech_end_to_preview_ms", speechEndToPreviewMs.map { .number($0) } ?? .null),
             ("timed_out", .bool(timedOut)),
         ])
@@ -105,8 +148,28 @@ struct Filler: AsyncParsableCommand {
     @Option(help: "Comma-separated entry ids to run (for re-runs).")
     var only: String = ""
 
+    @Option(help: "Manifest: absolute, repo-relative, or cwd-relative. Default bench/voice/filler-manifest.json; pass bench/natural/manifest.json for the natural command set.")
+    var manifest: String?
+
+    @Option(help: "Directory the clip WAVs live in. Default: bench/voice/wavs for the filler manifest, the manifest's sibling wavs/ otherwise.")
+    var wavDir: String?
+
+    @Option(help: "Comma-separated noise variants to run, for the natural manifest (clean,pink).")
+    var noises: String = "clean,pink"
+
+    @Option(help: "Only entries of this split (dev/test) when the manifest carries splits.")
+    var split: String?
+
     func resolve(_ path: String, root: URL) -> URL {
         path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+    }
+
+    /// The noise variants to run for the natural manifest.
+    var noiseList: [String] {
+        let parsed = noises.split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespaces).lowercased()
+        }.filter { !$0.isEmpty }
+        return parsed.isEmpty ? ["clean"] : parsed
     }
 
     func run() async throws {
@@ -115,18 +178,66 @@ struct Filler: AsyncParsableCommand {
         _ = await MainActor.run { NSApplication.shared }
         let paths = BenchPaths()
         let resultsURL = resolve(out ?? "bench/voice/results-filler.json", root: paths.root)
-        let manifestURL = paths.root.appendingPathComponent("bench/voice/filler-manifest.json")
-        let manifest = try JSONDecoder().decode(FillerManifest.self, from: Data(contentsOf: manifestURL))
 
-        // Every entry, clean and pink noise - the script renders both.
-        let noises = ["clean", "pink"]
-        var entries = limit > 0 ? Array(manifest.entries.prefix(limit)) : manifest.entries
-        if !only.isEmpty {
-            let wanted = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
-            entries = entries.filter { wanted.contains($0.id) }
+        // The clips to feed: the filler manifest (round 10b item 1) or any
+        // WAV set with the natural manifest's schema via --manifest.
+        let clips: [FillerClip]
+        if let manifest, !manifest.isEmpty {
+            let manifestURL = resolveBenchPath(manifest, root: paths.root)
+            let natural = try NaturalManifest.load(manifestURL)
+            var entries = natural.filtered(split: split)
+            if !only.isEmpty {
+                let wanted = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+                entries = entries.filter { wanted.contains($0.id) }
+            }
+            if limit > 0 { entries = Array(entries.prefix(limit)) }
+            let dir: URL
+            if let wavDir {
+                dir = resolve(wavDir, root: paths.root)
+            } else {
+                // A manifest outside the repo: its sibling wavs/ directory.
+                dir = manifestURL.deletingLastPathComponent().appendingPathComponent("wavs")
+            }
+            let noiseSet = noiseList
+            clips = entries.flatMap { entry in
+                noiseSet.map { noise in
+                    FillerClip(
+                        id: entry.id, command: entry.command, voice: entry.voice,
+                        noise: noise, tree: entry.tree, front: entry.front,
+                        fileURL: dir.appendingPathComponent(entry.wavFileName(noise: noise)),
+                        expected: entry.expectedRequests,
+                        acceptable: entry.acceptableFirstActions.isEmpty
+                            ? nil : entry.acceptableFirstActions
+                    )
+                }
+            }
+        } else {
+            let manifestURL = paths.root.appendingPathComponent("bench/voice/filler-manifest.json")
+            let fillerManifest = try JSONDecoder().decode(
+                FillerManifest.self, from: Data(contentsOf: manifestURL)
+            )
+            var entries = limit > 0 ? Array(fillerManifest.entries.prefix(limit)) : fillerManifest.entries
+            if !only.isEmpty {
+                let wanted = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+                entries = entries.filter { wanted.contains($0.id) }
+            }
+            // Every entry, clean and pink noise - the script renders both.
+            let dir = wavDir.map { resolve($0, root: paths.root) } ?? paths.wavDir
+            clips = entries.flatMap { entry in
+                ["clean", "pink"].map { noise in
+                    FillerClip(
+                        id: entry.id, command: entry.command, voice: entry.voice,
+                        noise: noise, tree: entry.tree, front: nil,
+                        fileURL: dir.appendingPathComponent(
+                            "\(entry.id)-\(entry.voice.lowercased())-r0-\(noise).wav"
+                        ),
+                        expected: entry.expectedRequests, acceptable: nil
+                    )
+                }
+            }
         }
-        let files = entries.flatMap { entry in noises.map { (entry, $0) } }
-        print("filler: \(files.count) files, vad \(Int(vadSilenceMs)) ms, partials every \(Int(partialIntervalMs)) ms")
+        guard !clips.isEmpty else { throw SkyfallError("no clips to feed") }
+        print("filler: \(clips.count) files, vad \(Int(vadSilenceMs)) ms, partials every \(Int(partialIntervalMs)) ms")
 
         // The real session: mic off (WAV replay feeds it), the fixture trees,
         // one model spawn reused across every file.
@@ -180,15 +291,14 @@ struct Filler: AsyncParsableCommand {
         }
 
         var results = [FillerFileResult]()
-        for (entry, noise) in files {
-            driver.treeFileOverride = entry.tree.map { paths.repoRoot.appendingPathComponent($0) }
+        for clip in clips {
+            driver.treeFileOverride = clip.tree.map { resolveBenchPath($0, root: paths.root) }
+            driver.frontAppOverride = clip.front.map { FrontAppInfo(name: $0, bundleId: nil) }
             driver.resetVoiceState()
             let requestsBefore = tap.count()
             let recordsBefore = driver.completedTimelineRecords.count
 
-            let wav = try WavFile.read(paths.wavDir.appendingPathComponent(
-                "\(entry.id)-\(entry.voice.lowercased())-r0-\(noise).wav"
-            ))
+            let wav = try WavFile.readMono16k(clip.fileURL)
             let pacer = ChunkPacer(onChunk: { chunk, _ in driver.injectAudio(samples: Array(chunk)) })
             _ = pacer.run(wav.samples)
             // The feed ends like a mic turning off: flush the VAD tail.
@@ -200,17 +310,17 @@ struct Filler: AsyncParsableCommand {
             // leaked request has time to surface.
             var timedOut = false
             let deadline = uptimeMs() + 30_000
-            while tap.count() - requestsBefore < entry.expectedRequests.count, uptimeMs() < deadline {
+            while tap.count() - requestsBefore < clip.expected.count, uptimeMs() < deadline {
                 try await Task.sleep(nanoseconds: 25_000_000)
             }
-            if tap.count() - requestsBefore < entry.expectedRequests.count { timedOut = true }
-            if entry.expectedRequests.isEmpty {
+            if tap.count() - requestsBefore < clip.expected.count { timedOut = true }
+            if clip.expected.isEmpty {
                 try await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
             } else {
                 // Every request seals exactly one timeline when it exits, so
                 // the clip is sealed when all its requests have.
                 let sealDeadline = uptimeMs() + 15_000
-                let wanted = recordsBefore + entry.expectedRequests.count
+                let wanted = recordsBefore + clip.expected.count
                 while driver.completedTimelineRecords.count < wanted, uptimeMs() < sealDeadline {
                     try await Task.sleep(nanoseconds: 25_000_000)
                 }
@@ -226,18 +336,20 @@ struct Filler: AsyncParsableCommand {
                 latency = nil
             }
             let result = FillerFileResult(
-                id: entry.id, command: entry.command, noise: noise,
-                expected: entry.expectedRequests, actual: actual,
-                speechEndToPreviewMs: latency, timedOut: timedOut
+                id: clip.id, command: clip.command, noise: clip.noise,
+                expected: clip.expected, actual: actual,
+                speechEndToPreviewMs: latency, timedOut: timedOut,
+                acceptable: clip.acceptable, record: record
             )
             results.append(result)
             print(String(
-                format: "%@/%d  %@  %@  expected %d  got %d  %@  preview %@",
-                entry.id, files.count, noise,
-                String(entry.command.prefix(30)),
+                format: "%@/%d  %@  %@  expected %d  got %d  %@  preview %@  %@",
+                clip.id, clips.count, clip.noise,
+                String(clip.command.prefix(30)),
                 result.expected.count, result.actual.count,
                 result.matches ? "match" : "DIFF",
-                latency.map { String(format: "%.0f ms", $0) } ?? "—"
+                latency.map { String(format: "%.0f ms", $0) } ?? "—",
+                result.decisionCorrect.map { $0 ? "ok" : "wrong" } ?? "—"
             ))
         }
         consumer.cancel()
@@ -246,6 +358,10 @@ struct Filler: AsyncParsableCommand {
         // adds over the single-request clips.
         let passed = results.filter { $0.matches }.count
         let latencies = results.filter { $0.expected.count == 1 }.compactMap { $0.speechEndToPreviewMs }
+        // The decision check: how many files the manifest graded, and how
+        // many of those the first action fulfilled.
+        let graded = results.filter { $0.decisionCorrect != nil }
+        let decisionCorrectCount = graded.filter { $0.decisionCorrect == true }.count
         func summarize(_ values: [Double]) -> JSONValue {
             guard !values.isEmpty else { return .null }
             return .object([
@@ -257,6 +373,10 @@ struct Filler: AsyncParsableCommand {
 
         let document: JSONValue = .object([
             ("args", .object([
+                ("manifest", .string(manifest ?? "bench/voice/filler-manifest.json")),
+                ("wav_dir", .string(wavDir ?? "bench/voice/wavs")),
+                ("noises", .string(noises)),
+                ("split", split.map { JSONValue.string($0) } ?? .null),
                 ("vad_silence_ms", .number(vadSilenceMs)),
                 ("partial_interval_ms", .number(partialIntervalMs)),
                 ("settle_seconds", .number(settleSeconds)),
@@ -274,6 +394,9 @@ struct Filler: AsyncParsableCommand {
                 ("failed", .int(results.count - passed)),
                 ("timed_out", .int(results.filter { $0.timedOut }.count)),
                 ("speech_end_to_preview_ms", summarize(latencies)),
+                ("graded", .int(graded.count)),
+                ("decision_correct", .int(decisionCorrectCount)),
+                ("decision_wrong", .int(graded.count - decisionCorrectCount)),
             ])),
             ("files", .array(results.map { $0.jsonValue })),
         ])
@@ -282,6 +405,9 @@ struct Filler: AsyncParsableCommand {
         )
         print("wrote \(resultsURL.path)")
         print(String(format: "%d/%d clips match the expected requests", passed, results.count))
+        if !graded.isEmpty {
+            print(String(format: "first action: %d/%d correct", decisionCorrectCount, graded.count))
+        }
 
         // The table.
         print("")

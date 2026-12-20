@@ -99,6 +99,14 @@ public struct UtteranceRecord: Sendable {
     /// A discarded speculation that would have shown a different decision
     /// from the final one (round 10 phase 2).
     public var speculationDiffers: Bool?
+    /// The request text the gate submitted (round 11: the bench reports what
+    /// the request actually said, not only the final transcript).
+    public var requestText: String?
+    /// The cascade stage that produced the decision.
+    public var decisionStage: String?
+    /// The decision's plan as neutral bench actions (round 11: the decision
+    /// check grades the first action against the manifest's expectations).
+    public var decisionPlan: [BenchAction]?
 
     public init() {}
 
@@ -122,6 +130,12 @@ public struct UtteranceRecord: Sendable {
             ("input_ack_ms", opt(inputAckMs)),
             ("speculation", speculation.map { JSONValue.string($0) } ?? .null),
             ("speculation_differs", speculationDiffers.map { JSONValue.bool($0) } ?? .null),
+            ("request_text", requestText.map { JSONValue.string($0) } ?? .null),
+            ("decision_stage", decisionStage.map { JSONValue.string($0) } ?? .null),
+            (
+                "decision_plan",
+                decisionPlan.map { plan in .array(plan.map { $0.jsonValue }) } ?? .null
+            ),
         ])
     }
 }
@@ -159,6 +173,10 @@ final class UtteranceTimeline: @unchecked Sendable {
     var speculation: String?
     /// A discarded speculation that would have differed (round 10 phase 2).
     var speculationDiffers: Bool?
+    /// The submitted request, its cascade stage, and the plan (round 11).
+    var requestText: String?
+    var decisionStage: String?
+    var decisionPlan: [BenchAction]?
     /// Live mode: time from posting the event to the first AX notification
     /// from the target app.
     private(set) var inputAckMs: Double?
@@ -208,6 +226,14 @@ final class UtteranceTimeline: @unchecked Sendable {
         stages = timings
     }
 
+    /// The request the gate submitted and the decision the cascade made
+    /// (round 11: the bench grades the first action and reports the text).
+    func noteDecision(requestText: String, stage: String, plan: [BenchAction]) {
+        self.requestText = requestText
+        self.decisionStage = stage
+        self.decisionPlan = plan
+    }
+
     func notePreviewSent() {
         previewSent = true
     }
@@ -234,6 +260,9 @@ final class UtteranceTimeline: @unchecked Sendable {
         record.inputAckMs = inputAckMs
         record.speculation = speculation
         record.speculationDiffers = speculationDiffers
+        record.requestText = requestText
+        record.decisionStage = decisionStage
+        record.decisionPlan = decisionPlan
         return record
     }
 }
