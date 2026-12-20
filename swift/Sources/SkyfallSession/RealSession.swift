@@ -202,6 +202,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private let segmentQueue = DispatchQueue(label: "skyfall.session.voice.segments")
     private var pendingSpeech = [Float]()
     private var lastPartialMs: Double = 0
+    /// The last time the VAD was inside speech: partials keep running for
+    /// the endpoint's silence threshold plus one cadence tick after it, so
+    /// the stabilizing partials (the text stops changing in the tail) still
+    /// land. Idle listening - no recent speech - decodes nothing.
+    private var lastSpeakingMs: Double = 0
+    /// Speech has been buffered since the last endpoint: the trim that keeps
+    /// idle listening bounded must not eat the earlier words of a paused
+    /// utterance, so it only runs with no speech buffered.
+    private var speechBuffered = false
     private var lastLevelMs: Double = 0
     private var partialGeneration = 0
     /// Absolute input samples since the current VAD was created/reset.
@@ -429,16 +438,48 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     )
                     timeline?.noteEndpoint(at: timeline!.mark(now))
                 }
+                // The utterance is finished: the next idle stretch may trim
+                // the buffer back to its pre-roll.
+                if !segments.isEmpty {
+                    speechBuffered = false
+                }
             } else {
                 pendingSpeech.append(contentsOf: samples)
+                let speaking = voice.vad.isSpeaking
+                if speaking {
+                    speechBuffered = true
+                    lastSpeakingMs = now
+                }
+                // Inside a speech segment, or within the endpoint's silence
+                // threshold plus one cadence tick of it: keep the partial
+                // cadence. Outside it - idle listening - no partial decodes:
+                // the decoder on its 250 ms cadence was decoding silence
+                // (~155 % cpu on the idle probe, round 10b item 2). The tail
+                // window matters: the text stops changing in the silence
+                // after the last word, and the two identical partials that
+                // make it stable - the speculation's trigger - land there,
+                // after speech ended but before the final.
+                let inWindow = speaking
+                    || now - lastSpeakingMs < vadSilenceMs + partialIntervalMs
+                if !inWindow, !speechBuffered, pendingSpeech.count > 16000 {
+                    // Idle: keep only a second of pre-roll. The VAD reports
+                    // speech a few chunks late, and the partial that fires at
+                    // onset must still hear the utterance's first words -
+                    // buffering from detection alone decoded "Seven" where
+                    // the pre-gate run heard "Press 7."
+                    pendingSpeech.removeFirst(pendingSpeech.count - 16000)
+                }
                 // Speech resumed inside a join window: the held fragment's
                 // timer must not release it while the utterance continues.
-                if heldFragment != nil, voice.vad.isSpeaking {
+                if heldFragment != nil, speaking {
                     heldFragment?.speechResumed = true
                 }
-                // A speculative partial on the cadence while speech buffers;
-                // a decode still running drops the new partial.
-                if now - lastPartialMs > partialIntervalMs, pendingSpeech.count > 16000, !partialDecoding {
+                // A speculative partial on the cadence while speech buffers.
+                // Parakeet decodes the whole buffer, there is no seek: the
+                // !partialDecoding guard is the cap - a decode still running
+                // skips the tick instead of queueing behind it, so one decode
+                // never overlaps the next.
+                if inWindow, now - lastPartialMs > partialIntervalMs, pendingSpeech.count > 8000, !partialDecoding {
                     lastPartialMs = now
                     partialGeneration += 1
                     generation = partialGeneration
@@ -1082,6 +1123,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             partialDecoding = false
             partialGeneration += 1
             lastPartialMs = uptimeMs()
+            lastSpeakingMs = 0
+            speechBuffered = false
             timeline = nil
             audioSamplesProcessed = 0
             lastPartialText = nil

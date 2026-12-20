@@ -585,6 +585,93 @@ memguard peak 3963 MB (limit 6144). Raw:
 - `scripts/eval_cascade.sh`: correct/doable 11/12, ask 1, wrong actions 0,
   confirmation check ok, peak 3294 MB.
 
+## Idle listening must not decode silence - round 10b item 2
+
+Round 10's idle probe measured 153.0 % average cpu (313.6 % max) against the
+round 6 baseline's 19.2 %: the partial decoder ran on its 250 ms cadence four
+times a second while the app just sat listening - silence, decoded.
+
+### The fix
+
+`RealSession.handleMic` keeps the partial cadence only inside a speech
+segment, or within `vadSilenceMs + partialIntervalMs` (550 ms) of the last
+speech tick. Three parts, each load-bearing:
+
+- The 550 ms tail window. The text stops changing in the silence after the
+  last word, and the two identical partials that make it stable - the
+  speculation's trigger - land there, after speech ended but before the
+  final. Gating on `isSpeaking` alone cut the stabilizing partials: the hit
+  rate fell 45 -> 8 and `speech_end_to_preview` rose to 527 ms.
+- The skip, not the queue. Parakeet decodes the whole buffer each time -
+  there is no seek - so the `!partialDecoding` guard is the cap: a decode
+  still running skips the tick instead of queueing behind it, and one decode
+  never overlaps the next.
+- The pre-roll trim. Buffering stays continuous, because the VAD reports
+  speech a few chunks late: buffering from detection alone heard "Seven"
+  where the pre-gate run heard "Press 7." - the first word never entered the
+  buffer, the stable partial never completed the request, and speculation
+  collapsed to 8/59. When idle, with no speech buffered since the last
+  endpoint, the buffer trims to a second of pre-roll so the partial at onset
+  still hears the first words. The `speechBuffered` flag keeps a mid-utterance
+  pause longer than the window from trimming the earlier words away.
+
+The bench gained a speaking probe (`--speaking-seconds`, default 5): one
+utterance's samples fed at real time (padded to 5 s), sampled every 250 ms,
+the session's own request from the probe's audio drained before the file
+loop. The probe also loads the model, so the first file no longer pays the
+cold load the way every earlier run did.
+
+### Idle and speaking (10 s of silence; 5 s of speech)
+
+| probe | run | cpu avg % | cpu max % | rss avg MiB |
+| --- | --- | ---: | ---: | ---: |
+| idle | round 6 baseline | 19.2 | — | 1204.1 |
+| idle | round 10 (speculation) | 153.0 | 313.6 | 1188.4 |
+| idle | round 10b item 2 | 0.8 | 1.0 | 1136.8 |
+| speaking | round 10b item 2 | 59.0 | 265.1 | 3013.6 |
+
+Targets: idle avg <= 25 %, max <= 60 % - measured 0.8 / 1.0. The speaking
+probe's max is the cascade of the probe's own "press 7" request plus the
+partial decodes; its floor samples (0.7 %) are the trailing silence of the
+padded utterance, where the gate has closed again. Footprint during speech:
+1289.5 MiB average, 1772.5 MiB max.
+
+### The latency-e2e set after the gate
+
+Same 60 paced files, `--speculation`, re-measured:
+
+```
+swift build -c release
+scripts/memguard.sh -- swift/.build/release/skyfall-voice-bench \
+latency-e2e --speculation \
+--out bench/voice/results-latency-e2e-item2.json
+```
+
+memguard peak 4527 MB (limit 6144). Raw:
+`bench/voice/results-latency-e2e-item2.json`.
+
+| delta | median | p95 | n | item 0 median |
+| --- | ---: | ---: | ---: | ---: |
+| endpoint | 295.7 | 303.7 | 60 | 298.8 |
+| final | 0.2 | 2.7 | 60 | 0.2 |
+| decision | 326.7 | 564.7 | 59 | 293.2 |
+| decision_start | -163.7 | 736.6 | 59 | -104.9 |
+| preview | 0.02 | 0.04 | 54 | 0.02 |
+| speech_end_to_preview | 337.0 | 1542.9 | 54 | 336.5 |
+| total | 1438.4 | 2519.0 | 54 | 1441.7 |
+
+- `speech_end_to_preview` median 336.5 -> 337.0 ms: within noise of item 0's.
+  The p95 band (854.3 -> 1542.9) is model-route clips landing slower this
+  run - `eval-10` pink 1770.8, `everyday-9` clean 1589.1, `eval-6` pink
+  1563.8 - the same run-to-run variance the filler re-measurement showed
+  (1551.7 on the same code); the cold-load outlier left the set because the
+  speaking probe loads the model first.
+- Speculation: 45 hits, 14 misses, 1 started, 2 differs-after-miss - the
+  counts identical to the item 0 run. Per file, 58 of 60 agree; two boundary
+  files flipped (`eval-8` pink hit -> miss, `everyday-10` pink miss -> hit),
+  the 250 ms cadence against decode jitter.
+- `decision` median 293.2 -> 326.7 ms, p95 573.2 -> 564.7: within noise.
+
 ## Early endpoint — round 10 phase 2, the accuracy set
 
 `--early-endpoint`: a stable partial that completes the request closes the

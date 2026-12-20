@@ -122,6 +122,9 @@ struct E2E: AsyncParsableCommand {
     @Option(help: "Seconds of silence for the continuous-listening CPU/RSS probe.")
     var idleSeconds: Double = 10
 
+    @Option(help: "Seconds of speech for the speaking CPU/RSS probe (0 to skip).")
+    var speakingSeconds: Double = 5
+
     @Option(help: "VAD silence threshold in ms (200 with the early endpoint).")
     var vadSilenceMs: Double = 300
 
@@ -233,6 +236,29 @@ struct E2E: AsyncParsableCommand {
         var idle: JSONValue?
         if idleSeconds > 0 {
             idle = try await idleProbe(driver: driver, seconds: idleSeconds)
+        }
+
+        // Speaking probe: one utterance's samples at real time, sampled every
+        // 250 ms - the listening cost while speech runs (round 10b item 2).
+        var speaking: JSONValue?
+        if speakingSeconds > 0, let first = files.first {
+            let requestsBefore = tap.count()
+            let sealsBefore = driver.completedTimelineRecords.count
+            let wav = try WavFile.read(paths.wavDir.appendingPathComponent(first.file))
+            speaking = try await speakingProbe(
+                driver: driver, seconds: speakingSeconds, samples: wav.samples
+            )
+            // The probe's audio goes through the pipeline like a mic: let any
+            // request it started finish and seal, so the file loop starts from
+            // a quiet session.
+            driver.endOfAudio()
+            let started = tap.count() - requestsBefore
+            let deadline = uptimeMs() + 20_000
+            while driver.completedTimelineRecords.count < sealsBefore + started,
+                uptimeMs() < deadline
+            {
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
         }
 
         var results = [E2EFileResult]()
@@ -347,6 +373,7 @@ struct E2E: AsyncParsableCommand {
                 ("early_endpoint", .bool(earlyEndpoint)),
                 ("speculation", .bool(speculation)),
                 ("idle_seconds", .number(idleSeconds)),
+                ("speaking_seconds", .number(speakingSeconds)),
                 ("limit", .int(limit)),
             ])),
             ("machine", .object([
@@ -356,6 +383,7 @@ struct E2E: AsyncParsableCommand {
                 ("date", .string(isoDate())),
             ])),
             ("idle", idle ?? .null),
+            ("speaking", speaking ?? .null),
             ("summary", .object([
                 ("files", .int(results.count)),
                 ("timed_out", .int(results.filter { $0.timedOut }.count)),
@@ -388,12 +416,36 @@ struct E2E: AsyncParsableCommand {
                 result.id, cell("endpoint"), cell("final"), cell("decision"), cell("preview"), cell("total")
             ))
         }
+
     }
 
     /// Feed silence for `seconds` at real time while sampling CPU/RSS every
     /// 250 ms — the continuous-listening cost of the pipeline.
     func idleProbe(driver: RealSession, seconds: Double) async throws -> JSONValue {
-        let silence = [Float](repeating: 0, count: Int(seconds * 16000))
+        try await listeningProbe(
+            driver: driver, seconds: seconds,
+            feed: [Float](repeating: 0, count: Int(seconds * 16000))
+        )
+    }
+
+    /// Feed one utterance's samples at real time (padded with silence to
+    /// `seconds`, truncated if longer) while sampling CPU/RSS every 250 ms —
+    /// the listening cost while speech runs (round 10b item 2).
+    func speakingProbe(driver: RealSession, seconds: Double, samples: [Float]) async throws -> JSONValue {
+        let target = Int(seconds * 16000)
+        var feed = samples
+        if feed.count < target {
+            feed += [Float](repeating: 0, count: target - feed.count)
+        } else if feed.count > target {
+            feed = Array(feed.prefix(target))
+        }
+        return try await listeningProbe(driver: driver, seconds: seconds, feed: feed)
+    }
+
+    /// The shared probe: feed `feed` at real time, sample every 250 ms.
+    private func listeningProbe(
+        driver: RealSession, seconds: Double, feed: [Float]
+    ) async throws -> JSONValue {
         let readings = IdleReadings()
         let sampler = Task.detached {
             var lastCpu = ProcessMetrics.cpuSeconds()
@@ -413,7 +465,7 @@ struct E2E: AsyncParsableCommand {
             }
         }
         let probePacer = ChunkPacer(onChunk: { chunk, _ in driver.injectAudio(samples: Array(chunk)) })
-        _ = probePacer.run(silence)
+        _ = probePacer.run(feed)
         sampler.cancel()
         await sampler.value
 
