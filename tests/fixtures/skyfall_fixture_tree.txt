@@ -1,0 +1,12 @@
+# Skyfall Fixture window (live-control unit tests).
+# One element per line: role|label|x|y|w|h.
+
+AXButton|Search|40|80|80|28
+AXButton|Add One|130|80|80|28
+AXButton|Move to Trash|220|80|120|28
+AXButton|Put Back|350|80|80|28
+AXTextField|Name Field|40|120|280|24
+AXStaticText|Fixture Heading|40|40|160|24
+AXRow|Receipt 1|40|180|400|24
+AXRow|Receipt 2|40|204|400|24
+AXRow|Receipt 3|40|228|400|24

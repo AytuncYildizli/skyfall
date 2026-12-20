@@ -49,9 +49,11 @@ a first-time user through:
 Settings holds the confidence presets (Cautious, Balanced, Faster) with an
 advanced slider, the confirmation toggles ("also ask before opening or
 switching apps", "also ask before routine clicks, typing, and scrolling";
-irreversible actions always confirm), the voice-input toggle, a
-last/recent-median response readout, model management ("Manage downloads…",
-"Remove downloaded models…") and the fixed shortcut list.
+irreversible actions always confirm), the live-mode switch (off by default),
+the voice-input toggle, a last/recent-median response readout, model
+management ("Manage downloads…", "Remove downloaded models…") and the fixed
+shortcut list. While live mode is on, the bar shows a Live badge, a Stop
+button, and Undo when the last action can be undone.
 
 ![Onboarding: welcome](bench/gui/onboarding/welcome-light.png)
 ![Onboarding: permissions](bench/gui/onboarding/permissions-dark.png)
@@ -275,6 +277,7 @@ swift/
     SkyfallOnboarding/ download manager, permissions, models.lock parsing,
                        onboarding UI
     SkyfallApp/        the menu-bar app: bar, card, settings, onboarding
+    SkyfallFixtureApp/ live-control fixture (buttons, field, list, trash, undo)
     skyfall/           the CLI
     skyfall-voice-bench/  voice, E2E and tree-walk benchmarks
   Tests/               core, session, voice, onboarding suites
@@ -289,8 +292,10 @@ assets/          app icon source + .icns
 
 `swift test` runs the core, session, voice and onboarding suites (download
 manager against a local test server, onboarding state machine, cascade and
-grammar). Two tests (`RealModelTests`: element decision and vision grounding)
-load the real model and skip unless `SKYFALL_REAL_MODEL=1`.
+grammar, live-control with an injected poster and event tap). Two tests
+(`RealModelTests`: element decision and vision grounding) load the real
+model and skip unless `SKYFALL_REAL_MODEL=1`. Tests that post real CGEvents
+run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 
 ## Scripts
 
@@ -308,6 +313,10 @@ load the real model and skip unless `SKYFALL_REAL_MODEL=1`.
 
 ## Status
 
-Everything is preview-only for now: the cascade proposes an element and a
-click point and the overlay shows them; live mouse/keyboard injection is a
-separate, not-yet-enabled switch.
+Preview is the default: the cascade proposes an element and a click point
+and the overlay shows them. Live mode is an explicit switch in Settings and
+the menu bar. When it is on, Skyfall performs actions one step at a time,
+pauses on physical mouse or keyboard takeover, and stops on Esc, the bar
+Stop button, or ⇧⌘Esc. Irreversible actions need a hardware click or key
+press. Every performed action is logged locally under
+`~/Library/Application Support/Skyfall`.
