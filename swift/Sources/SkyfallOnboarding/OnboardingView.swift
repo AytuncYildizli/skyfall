@@ -27,6 +27,9 @@ public struct OnboardingRootView: View {
     @State private var runningArtifact: String?
     @State private var downloadError: String?
     @State private var busy = false
+    /// Per-artifact installed-scan progress (0...1), present while the
+    /// background SHA-256 check runs.
+    @State private var checking: [String: Double] = [:]
     @State private var prepareStatus: String?
     @State private var prepareResult: ModelPreparer.Result?
     @State private var preparing = false
@@ -59,6 +62,13 @@ public struct OnboardingRootView: View {
             && selectedArtifacts.allSatisfy { state.downloadStatuses[$0.id] == .verified }
     }
 
+    /// The Gemma terms are accepted whenever a model artifact is selected
+    /// (voice artifacts need no terms box — their licenses and attribution
+    /// are listed on the card).
+    private var termsSatisfied: Bool {
+        !selectedArtifacts.contains(where: { $0.group == "model" }) || state.acceptedTerms
+    }
+
     private var prepareReady: Bool {
         state.prepareDone || state.completed.contains(OnboardingStep.prepare.rawValue)
     }
@@ -70,7 +80,10 @@ public struct OnboardingRootView: View {
     private func stepReady(_ step: OnboardingStep) -> Bool {
         switch step {
         case .welcome: return true
-        case .download: return downloadsVerified
+        // Verified downloads alone are not enough: the terms acceptance is
+        // recorded once, before Continue, even when the model was already
+        // installed and the scan verified it without downloading.
+        case .download: return downloadsVerified && termsSatisfied
         case .prepare: return prepareReady
         case .permissions: return permissionsReady
         case .tryIt: return tryItReady
@@ -96,6 +109,14 @@ public struct OnboardingRootView: View {
         }
         .frame(minWidth: 620, minHeight: 500)
         .task { await pollPermissions() }
+        .onChange(of: current) { _, step in
+            if step == .download { scanInstalled() }
+        }
+        // The scan runs once per controller: onAppear fires again on every
+        // render pass, ImageRenderer's warm-up pass included.
+        .onAppear {
+            if current == .download { scanInstalled() }
+        }
     }
 
     // MARK: Rail
@@ -162,9 +183,9 @@ public struct OnboardingRootView: View {
 
     private var welcomeStep: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Skyfall drives your Mac from a spoken request.")
+            Text("Skyfall reads your screen from a spoken request.")
                 .font(.system(size: 20, weight: .semibold))
-            Text("Speak a request; Skyfall reads the screen, proposes one action, previews it, and performs it after you confirm. The model runs entirely on this Mac.")
+            Text("Speak a request; Skyfall walks the screen, understands it with models installed on this Mac, and shows the action it would take. Preview only for now: Skyfall shows what it would do and does not control the computer yet — live control comes in a later release.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -218,7 +239,7 @@ public struct OnboardingRootView: View {
                 Button(busy ? "Pause" : (downloadsVerified ? "Re-download" : "Download")) {
                     if busy { controller.manager.pause() } else { runDownloads() }
                 }
-                .disabled(busy == false && downloadsVerified)
+                .disabled(busy == false && (downloadsVerified || !termsSatisfied))
                 if busy {
                     Button("Resume") { runDownloads() }
                         .disabled(runningArtifact == nil)
@@ -254,6 +275,16 @@ public struct OnboardingRootView: View {
                 .disabled(busy)
                 .toggleStyle(.checkbox)
             }
+            if let fraction = checking[artifact.id] {
+                HStack(spacing: 8) {
+                    ProgressView(value: fraction)
+                        .frame(maxWidth: 180)
+                    Text(String(format: "Checking existing model… %.0f%%", fraction * 100))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
             switch status {
             case .pending:
                 EmptyView()
@@ -267,7 +298,7 @@ public struct OnboardingRootView: View {
                         .monospacedDigit()
                 }
             case .verified:
-                Label("Verified", systemImage: "checkmark.circle.fill")
+                Label("Installed", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.green)
             case .failed(let message):
@@ -482,10 +513,34 @@ public struct OnboardingRootView: View {
 
     // MARK: Actions
 
+    /// Kick the background installed-model scan for the step (an artifact
+    /// already verified, or already being checked, is skipped).
+    private func scanInstalled() {
+        guard controller.shouldRunInstalledScan(),
+              !busy, runningArtifact == nil else { return }
+        let pending = selectedArtifacts.filter {
+            state.downloadStatuses[$0.id] != .verified && checking[$0.id] == nil
+        }
+        guard !pending.isEmpty else { return }
+        for artifact in pending { checking[artifact.id] = 0 }
+        Task {
+            let installed = await controller.checkInstalled(pending) { id, fraction in
+                Task { @MainActor in checking[id] = fraction }
+            }
+            for artifact in pending {
+                checking[artifact.id] = nil
+                if installed[artifact.id] == true {
+                    state.setDownloadStatus(.verified, for: artifact.id)
+                }
+            }
+        }
+    }
+
     private func runDownloads() {
         guard !busy else { return }
         busy = true
         downloadError = nil
+        runningArtifact = selectedArtifacts.first?.id
         let selected = selectedArtifacts
         let token = selected.contains(where: \.gated)
             ? (tokenDraft.isEmpty ? HFTokenStore.read() : tokenDraft)
@@ -497,25 +552,10 @@ public struct OnboardingRootView: View {
             Task { @MainActor in phase = value }
         }
         Task {
-            for artifact in selected {
-                if state.downloadStatuses[artifact.id] == .verified { continue }
-                runningArtifact = artifact.id
-                state.setDownloadStatus(.running(progress: progress[artifact.id]?.fraction), for: artifact.id)
-                do {
-                    try await controller.manager.fetch(
-                        artifact, modelsRoot: controller.modelsRoot, token: token
-                    )
-                    try controller.manager.install(artifact, modelsRoot: controller.modelsRoot)
-                    state.setDownloadStatus(.verified, for: artifact.id)
-                } catch is CancellationError {
-                    state.setDownloadStatus(
-                        .running(progress: progress[artifact.id]?.fraction), for: artifact.id
-                    )
-                } catch {
-                    state.setDownloadStatus(.failed(describe(error)), for: artifact.id)
-                    downloadError = describe(error)
-                }
-            }
+            // The controller owns the loop (and the terms gate); the view
+            // only renders the statuses it records.
+            let result = await controller.runDownloads(artifacts: selected, token: token)
+            if let error = result.error { downloadError = describe(error) }
             runningArtifact = nil
             busy = false
             if downloadsVerified { state.markComplete(.download) }
@@ -523,6 +563,12 @@ public struct OnboardingRootView: View {
     }
 
     private func describe(_ error: Error) -> String {
+        if let error = error as? DownloadStartError {
+            switch error {
+            case .termsNotAccepted:
+                return "Accept the Gemma Terms of Use first."
+            }
+        }
         if let error = error as? DownloadManager.ManagerError {
             switch error {
             case .insufficientSpace(let free, let required):

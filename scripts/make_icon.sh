@@ -5,9 +5,9 @@
 #
 # The source is one square PNG (1254x1254) WITHOUT alpha: a rounded-square
 # icon body on a white background. The pipeline:
-#   1. flood-fill the white background from the image borders to transparent
-#      (the body's own light pixels survive — they are not border-connected),
-#   2. crop to the icon body's bounding box and scale it to the macOS grid:
+#   1. flood-fill the light, grey background from the borders (white page and
+#      soft drop shadow) into black-with-alpha, so the shadow stays a shadow,
+#   2. find the opaque body's box and scale it to the macOS grid:
 #      an 824x824 body centred on a 1024x1024 canvas (the margin keeps the
 #      body's own shadow/glow inside the canvas),
 #   3. write the master to build/icon/AppIcon-1024.png for inspection,
@@ -63,52 +63,39 @@ ctx.draw(srcImage, in: CGRect(x: 0, y: 0, width: w, height: h))
 var px = [UInt8](UnsafeBufferPointer(start: ctx.data!.bindMemory(
 	to: UInt8.self, capacity: w * h * 4), count: w * h * 4))
 
-func isWhite(_ i: Int) -> Bool {
-	px[i * 4] >= 244 && px[i * 4 + 1] >= 244 && px[i * 4 + 2] >= 244
+// Background = pixels connected to the border that are light and nearly grey:
+// the white page plus the soft drop shadow the source paints on it. Each such
+// pixel becomes black with alpha = its darkness, so the shadow survives as a
+// real transparent shadow and the white goes away entirely.
+func lum(_ i: Int) -> Int { (Int(px[i * 4]) * 3 + Int(px[i * 4 + 1]) * 6 + Int(px[i * 4 + 2])) / 10 }
+func chroma(_ i: Int) -> Int {
+	let r = Int(px[i * 4]), g = Int(px[i * 4 + 1]), b = Int(px[i * 4 + 2])
+	return Swift.max(r, g, b) - Swift.min(r, g, b)
 }
+func isBackground(_ i: Int) -> Bool { lum(i) >= 150 && chroma(i) <= 24 }
 
-// 2. Flood-fill the white background from every border pixel (4-connected).
 var stack = [Int]()
-for x in 0..<w { stack.append(x); stack.append((h - 1) * w + x) }
-for y in 0..<h { stack.append(y * w); stack.append(y * w + w - 1) }
 var seen = [Bool](repeating: false, count: w * h)
 func push(_ i: Int) {
-	if !seen[i] && isWhite(i) { seen[i] = true; stack.append(i) }
+	if !seen[i] && isBackground(i) { seen[i] = true; stack.append(i) }
 }
+for x in 0..<w { push(x); push((h - 1) * w + x) }
+for y in 0..<h { push(y * w); push(y * w + w - 1) }
 while let i = stack.popLast() {
-	px[i * 4 + 3] = 0
+	let a = UInt8(Swift.max(0, Swift.min(255, (255 - lum(i)) * 255 / 105)))
+	px[i * 4] = 0; px[i * 4 + 1] = 0; px[i * 4 + 2] = 0; px[i * 4 + 3] = a
 	let x = i % w, y = i / w
 	if x > 0 { push(i - 1) }
 	if x < w - 1 { push(i + 1) }
 	if y > 0 { push(i - w) }
 	if y < h - 1 { push(i + w) }
 }
-
-// 3. One erosion pass over the anti-aliased fringe: an opaque pixel with two
-//    or more transparent neighbours that is still nearly white goes too.
 func alpha(_ i: Int) -> UInt8 { px[i * 4 + 3] }
-func nearWhite(_ i: Int) -> Bool {
-	px[i * 4] >= 232 && px[i * 4 + 1] >= 232 && px[i * 4 + 2] >= 232
-}
-var toClear = [Int]()
-for y in 1..<(h - 1) {
-	for x in 1..<(w - 1) {
-		let i = y * w + x
-		guard alpha(i) > 0, nearWhite(i) else { continue }
-		var transparent: Int = 0
-		if alpha(i - 1) == 0 { transparent += 1 }
-		if alpha(i + 1) == 0 { transparent += 1 }
-		if alpha(i - w) == 0 { transparent += 1 }
-		if alpha(i + w) == 0 { transparent += 1 }
-		if transparent >= 2 { toClear.append(i) }
-	}
-}
-for i in toClear { px[i * 4 + 3] = 0 }
 
-// 4. Bounding box of the remaining body.
+// Body box = fully opaque pixels (not the shadow).
 var minX = w, minY = h, maxX = 0, maxY = 0
 for y in 0..<h {
-	for x in 0..<w where alpha(y * w + x) > 0 {
+	for x in 0..<w where alpha(y * w + x) == 255 && !seen[y * w + x] {
 		minX = Swift.min(minX, x); maxX = Swift.max(maxX, x)
 		minY = Swift.min(minY, y); maxY = Swift.max(maxY, y)
 	}
@@ -122,13 +109,17 @@ let bodyFull = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 3
 	bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
 	bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
 	provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-let body = bodyFull.cropping(to: CGRect(x: minX, y: minY, width: bw, height: bh))!
-
-// 5. Master canvas: 824x824 body centred on 1024x1024.
+// Master canvas: the body scaled to 824x824 and centred on 1024x1024; the
+// whole source (shadow included) is drawn with the same transform, so the
+// shadow falls into the margin.
 let canvas = 1024, bodySide = 824
-let margin = (canvas - bodySide) / 2
+let scale = Double(bodySide) / Double(Swift.max(bw, bh))
+let bodyCX = Double(minX) + Double(bw) / 2, bodyCY = Double(minY) + Double(bh) / 2
+// CoreGraphics origin is bottom-left; pixel rows are top-down.
+let originX = Double(canvas) / 2 - bodyCX * scale
+let originY = Double(canvas) / 2 - (Double(h) - bodyCY) * scale
 let masterCtx = context(canvas, canvas)
-masterCtx.draw(body, in: CGRect(x: margin, y: margin, width: bodySide, height: bodySide))
+masterCtx.draw(bodyFull, in: CGRect(x: originX, y: originY, width: Double(w) * scale, height: Double(h) * scale))
 let masterImage = masterCtx.makeImage()!
 
 func writePNG(_ image: CGImage, _ path: String) {

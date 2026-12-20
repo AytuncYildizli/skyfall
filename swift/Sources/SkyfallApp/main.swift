@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SkyfallCore
+import SkyfallOnboarding
 import SkyfallSession
 
 // ---------------------------------------------------------------------------
@@ -14,6 +15,10 @@ import SkyfallSession
 //   SkyfallApp --light         force Light Mode (design review)
 //   SkyfallApp --allow-capture debug-only: panels keep the default
 //                              sharingType so `screencapture` sees them
+//   SkyfallApp --onboarding-autopilot debug-only: the scripted fresh-user
+//                              onboarding run (a release assembly needs
+//                              SKYFALL_DEBUG=1; the fake model is served
+//                              from a loopback test server)
 // ---------------------------------------------------------------------------
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -29,6 +34,7 @@ var logEvents = false
 var allowCapture = false
 var darkAppearance = false
 var lightAppearance = false
+var onboardingAutopilot = false
 
 var index = 0
 while index < arguments.count {
@@ -57,6 +63,8 @@ while index < arguments.count {
         if index < arguments.count, !arguments[index].hasPrefix("--") {
             snapshotsDir = arguments[index]
         }
+    case "--onboarding-autopilot":
+        onboardingAutopilot = true
     case "--real-check":
         index += 1
         if index < arguments.count { realCheckWav = arguments[index] }
@@ -93,13 +101,34 @@ if snapshotsRequested || onboardingSnapshotsRequested {
         }
         _ = NSApplication.shared // AppKit for ImageRenderer's font/icon path.
         if onboardingSnapshotsRequested {
-            try Snapshots.renderOnboarding(to: dir)
+            try await Snapshots.renderOnboarding(to: dir)
         } else {
             try Snapshots.renderAll(to: dir)
         }
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("snapshots failed: \(error)\n".utf8))
+        exit(1)
+    }
+}
+
+// --onboarding-autopilot: debug-only (a release assembly needs
+// SKYFALL_DEBUG=1). Start the loopback test server and write the fake model
+// lock before the onboarding controller reads it.
+var autopilotServer: AutopilotModelServer?
+if onboardingAutopilot {
+    guard OnboardingAutopilot.allowed else {
+        FileHandle.standardError.write(Data(
+            "--onboarding-autopilot is debug-only: use a debug assembly, or set SKYFALL_DEBUG=1\n".utf8
+        ))
+        exit(2)
+    }
+    // A fresh-user run: the walk starts at Welcome with nothing completed.
+    OnboardingState.reset()
+    do {
+        autopilotServer = try OnboardingAutopilot.installFakeModel()
+    } catch {
+        FileHandle.standardError.write(Data("autopilot setup failed: \(error)\n".utf8))
         exit(1)
     }
 }
@@ -111,7 +140,8 @@ app.setActivationPolicy(.accessory)
 let delegate = AppDelegate(
     demo: demoMode, focusTest: focusTest,
     logEvents: logEvents, requestText: requestText,
-    allowCapture: allowCapture, darkAppearance: darkAppearance, lightAppearance: lightAppearance
+    allowCapture: allowCapture, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
+    autopilot: onboardingAutopilot
 )
 app.delegate = delegate
 app.run()

@@ -231,9 +231,17 @@ enum Snapshots {
     /// done); the permissions step renders the satisfied-with-optional-mic
     /// snapshot.
     @MainActor
-    static func renderOnboarding(to dir: URL) throws {
+    static func renderOnboarding(to dir: URL) async throws {
         let onboarding = dir.appendingPathComponent("onboarding")
         try FileManager.default.createDirectory(at: onboarding, withIntermediateDirectories: true)
+        // The download step's scan hashes whatever the model root holds;
+        // point it at an empty scratch root so the snapshots show the
+        // fresh-user state without hashing the real multi-GB model.
+        let scratchModels = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("skyfall.snapshot-models")
+        try FileManager.default.createDirectory(
+            at: scratchModels, withIntermediateDirectories: true)
+        setenv("SKYFALL_MODEL_PATH", scratchModels.path, 1)
         let permissions = PermissionSnapshot(
             accessibility: true, screenRecording: true, microphone: false
         )
@@ -260,11 +268,18 @@ enum Snapshots {
                     state: state, controller: controller,
                     startingStep: step, initialPermissions: permissions
                 )
+                // The download step kicks its installed-model scan off
+                // from onAppear, which ImageRenderer fires; warm the view
+                // with a discarded render, let the scan settle, and render
+                // the settled step — not the transient "Checking…" line.
+                _ = ImageRenderer(content: snapshotContent(view, dark: dark)).cgImage
+                try await Task.sleep(nanoseconds: 150_000_000)
                 try render(
                     view.frame(width: 680, height: 560),
                     to: onboarding,
                     name: "\(stepName)-\(dark ? "dark" : "light")",
-                    dark: dark
+                    dark: dark,
+                    backdrop: .window
                 )
             }
         }
@@ -278,24 +293,53 @@ enum Snapshots {
         }
     }
 
+    /// What the rendered view composites over: ImageRenderer has no window
+    /// and no desktop, so the snapshot would otherwise float on transparency.
+    private enum SnapshotBackdrop {
+        /// The desktop-like gradient the overlay panels float over.
+        case desktop
+        /// The standard window background the onboarding window's content
+        /// sits on — the real onboarding window is a standard titled window,
+        /// not a panel over the desktop.
+        case window
+    }
+
+    /// The content the renderer sees: the snapshot-surface flag plus the
+    /// appearance the Light/Dark snapshots render in.
+    @MainActor
+    private static func snapshotContent(
+        _ view: some View, dark: Bool
+    ) -> AnyView {
+        AnyView(
+            view
+                .environment(\.skyfallSnapshotSurface, true)
+                .environment(\.colorScheme, dark ? .dark : .light)
+        )
+    }
+
     @MainActor
     private static func render(
         _ view: some View, to dir: URL, name: String,
-        dark: Bool = false, scale: CGFloat = 2
+        dark: Bool = false, scale: CGFloat = 2,
+        backdrop: SnapshotBackdrop = .desktop
     ) throws {
-        var content = AnyView(view.environment(\.skyfallSnapshotSurface, true))
-        if dark {
-            content = AnyView(content.environment(\.colorScheme, .dark))
-        }
-        let renderer = ImageRenderer(content: content)
+        // Semantic colors resolve against the process appearance and
+        // ImageRenderer has no window, so pin the appearance around the
+        // render (the environment alone does not reach NSColor bridging).
+        let previousAppearance = NSApplication.shared.appearance
+        NSApplication.shared.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        defer { NSApplication.shared.appearance = previousAppearance }
+        let renderer = ImageRenderer(content: snapshotContent(view, dark: dark))
         renderer.scale = scale
         renderer.isOpaque = false
         guard let cgImage = renderer.cgImage else {
             throw SnapshotsError.renderFailed(name)
         }
-        // Over a desktop-like backdrop: ImageRenderer has no desktop, so the
-        // snapshot would otherwise float on transparency.
-        let composited = backdropComposited(under: cgImage) ?? cgImage
+        let composited: CGImage
+        switch backdrop {
+        case .desktop: composited = backdropComposited(under: cgImage) ?? cgImage
+        case .window: composited = windowBackgroundComposited(under: cgImage, dark: dark) ?? cgImage
+        }
         let rep = NSBitmapImageRep(cgImage: composited)
         guard let data = rep.representation(using: .png, properties: [:]) else {
             throw SnapshotsError.renderFailed(name)
@@ -329,6 +373,31 @@ enum Snapshots {
             options: []
         )
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
+    /// The standard window background, resolved per appearance: the
+    /// onboarding window's content view is transparent, so its content reads
+    /// over `NSColor.windowBackgroundColor` — the snapshot fills the same
+    /// color first and looks like the real standard window.
+    private static func windowBackgroundComposited(under image: CGImage, dark: Bool) -> CGImage? {
+        let width = image.width, height = image.height
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        // Resolve inside the drawing appearance: .cgColor outside it drops
+        // back to the catalog default (white) in every appearance.
+        var cgColor: CGColor = NSColor.windowBackgroundColor.cgColor
+        appearance.performAsCurrentDrawingAppearance {
+            cgColor = NSColor.windowBackgroundColor.cgColor
+        }
+        context.setFillColor(cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
         return context.makeImage()
     }
 }

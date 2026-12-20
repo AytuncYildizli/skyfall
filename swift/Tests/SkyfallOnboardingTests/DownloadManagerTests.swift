@@ -337,6 +337,85 @@ final class DownloadManagerTests: XCTestCase {
         }
     }
 
+    // MARK: Install safety + hashing progress
+
+    /// A pre-existing destination may be a hard link to a developer copy
+    /// (and a failed or cancelled download must leave it alone): install()
+    /// replaces only the directory entry after the checksum matched — the
+    /// copy's other name keeps its content.
+    func testInstallReplacesDestinationKeepingHardLink() throws {
+        let body = Data("fresh download".utf8)
+        let old = Data("developer copy".utf8)
+        let url = "http://127.0.0.1:1/link.bin"
+        let subject = ModelArtifact(
+            id: "thing", group: "model", name: "Thing", dest: "thing.bin",
+            archive: nil, url: url, sha256: Self.sha(body),
+            bytes: Int64(body.count), license: "MIT",
+            licenseURL: "https://example.com", gated: false
+        )
+        // A hard link at the destination: another name for the same file.
+        let devCopy = tmp.appendingPathComponent("dev-copy.bin")
+        try old.write(to: devCopy)
+        let dest = modelsRoot.appendingPathComponent("thing.bin")
+        try FileManager.default.linkItem(at: devCopy, to: dest)
+        // Stage the verified file directly: install()'s contract is about
+        // the destination, not the transport.
+        let manager = DownloadManager(session: stubbedSession())
+        let staging = manager.stagedURL(for: subject, modelsRoot: modelsRoot)
+        try FileManager.default.createDirectory(
+            at: staging.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try body.write(to: staging)
+        try manager.install(subject, modelsRoot: modelsRoot)
+        XCTAssertEqual(try Data(contentsOf: dest), body)
+        // The other name survived with its old content.
+        XCTAssertEqual(try Data(contentsOf: devCopy), old)
+    }
+
+    /// A destination already holds a file (a hard link to a developer
+    /// copy); the download fails verification — staging is removed, and the
+    /// destination keeps its content: nothing writes into it in place.
+    func testFailedDownloadLeavesExistingDestinationAlone() async throws {
+        let body = Data("fresh download".utf8)
+        let old = Data("developer copy".utf8)
+        let url = "http://127.0.0.1:1/fail.bin"
+        StubDownloadProtocol.install(.init(url: url, body: body))
+        let subject = ModelArtifact(
+            id: "thing", group: "model", name: "Thing", dest: "thing.bin",
+            archive: nil, url: url, sha256: Self.sha(Data("wrong".utf8)),
+            bytes: Int64(body.count), license: "MIT",
+            licenseURL: "https://example.com", gated: false
+        )
+        let devCopy = tmp.appendingPathComponent("dev-copy-fail.bin")
+        try old.write(to: devCopy)
+        let dest = modelsRoot.appendingPathComponent("thing.bin")
+        try FileManager.default.linkItem(at: devCopy, to: dest)
+        let manager = DownloadManager(session: stubbedSession())
+        do {
+            try await manager.fetch(
+                subject, modelsRoot: modelsRoot, space: StubVolumeSpace(free: 1 << 40))
+            XCTFail("expected a checksum mismatch")
+        } catch let error as DownloadManager.ManagerError {
+            XCTAssertEqual(
+                error, .checksumMismatch(expected: subject.sha256, actual: Self.sha(body)))
+        }
+        XCTAssertEqual(try Data(contentsOf: dest), old)
+        XCTAssertEqual(try Data(contentsOf: devCopy), old)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: manager.stagedURL(for: subject, modelsRoot: modelsRoot).path))
+    }
+
+    func testSha256OfFileReportsProgress() throws {
+        // 2 MB: one report per 1 MB chunk, ending at exactly 1.
+        let data = Data(repeating: 0x41, count: 2 << 20)
+        let file = tmp.appendingPathComponent("hash.bin")
+        try data.write(to: file)
+        var fractions: [Double] = []
+        let digest = DownloadManager.sha256OfFile(file) { fractions.append($0) }
+        XCTAssertEqual(digest, Self.sha(data))
+        XCTAssertEqual(fractions, [0.5, 1.0])
+    }
+
     // MARK: Helpers
 
     static func sha(_ data: Data) -> String {

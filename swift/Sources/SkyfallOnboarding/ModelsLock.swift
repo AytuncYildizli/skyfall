@@ -120,9 +120,14 @@ public struct ModelsLock: Equatable, Sendable {
         try parse(String(contentsOf: url, encoding: .utf8))
     }
 
-    /// The committed lock: the bundle's copy when running from one, else
+    /// The committed lock: `SKYFALL_MODELS_LOCK` when set (the autopilot's
+    /// fake lock), the bundle's copy when running from one, else
     /// `<repo>/config/models.lock`.
     public static func bundledOrRepo() throws -> ModelsLock {
+        if let override = ProcessInfo.processInfo.environment["SKYFALL_MODELS_LOCK"],
+           !override.isEmpty {
+            return try load(url: URL(fileURLWithPath: override))
+        }
         if let url = Bundle.main.url(forResource: "models", withExtension: "lock") {
             return try load(url: url)
         }

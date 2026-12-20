@@ -1,0 +1,229 @@
+import CryptoKit
+import Foundation
+import SkyfallOnboarding
+import XCTest
+
+// ---------------------------------------------------------------------------
+// OnboardingControllerTests — the controller's own orchestration: the terms
+// gate on the download loop, the installed-model scan and its cache, and
+// model removal (installed destinations, extracted directories, staged
+// files). The terms gate is controller-level on purpose: every path into a
+// download — the step's button, the keyboard, the autopilot — goes through
+// runDownloads.
+// ---------------------------------------------------------------------------
+
+@MainActor
+final class OnboardingControllerTests: XCTestCase {
+    private var tmp: URL!
+    private var modelsRoot: URL!
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+
+    override func setUp() async throws {
+        tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("skyfall.controller-tests.\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        modelsRoot = tmp.appendingPathComponent("models")
+        try FileManager.default.createDirectory(at: modelsRoot, withIntermediateDirectories: true)
+        suiteName = "skyfall.onboarding.tests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+        // The controller's model root is SkyfallCore.modelRoot(); point it
+        // at the sandbox so the scan and removal see the test's files.
+        setenv("SKYFALL_MODEL_PATH", modelsRoot.path, 1)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        unsetenv("SKYFALL_MODEL_PATH")
+        try? FileManager.default.removeItem(at: tmp)
+    }
+
+    private func controller(_ artifacts: [ModelArtifact]) throws -> OnboardingController {
+        try OnboardingController(
+            state: OnboardingState(defaults: defaults),
+            lock: try ModelsLock.parse(Self.lockText(artifacts)),
+            manager: DownloadManager()
+        )
+    }
+
+    /// Serializes the artifacts back into lock text (the parser is the
+    /// public way in; the memberwise init is internal).
+    private static func lockText(_ artifacts: [ModelArtifact]) -> String {
+        var lines: [String] = []
+        var group = ""
+        for artifact in artifacts {
+            if artifact.group != group {
+                lines.append("[\(artifact.group)]")
+                group = artifact.group
+            }
+            lines += [
+                "id: \(artifact.id)",
+                "name: \(artifact.name)",
+                "dest: \(artifact.dest)",
+                "url: \(artifact.url)",
+                "sha256: \(artifact.sha256)",
+                "bytes: \(artifact.bytes)",
+                "license: \(artifact.license)",
+                "license_url: \(artifact.licenseURL)",
+                "gated: \(artifact.gated)",
+            ]
+            if let archive = artifact.archive {
+                lines.append("archive: \(archive)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func artifact(
+        id: String = "thing", group: String = "model", dest: String,
+        archive: String? = nil, sha256: String = "aa"
+    ) -> ModelArtifact {
+        ModelArtifact(
+            id: id, group: group, name: "Thing", dest: dest, archive: archive,
+            url: "http://127.0.0.1:1/none.bin", sha256: sha256, bytes: 1,
+            license: "MIT", licenseURL: "https://example.com", gated: false
+        )
+    }
+
+    // MARK: Terms gate
+
+    func testModelDownloadRefusedWithoutAcceptedTerms() async throws {
+        let subject = try controller([artifact(dest: "thing.bin")])
+        XCTAssertFalse(subject.state.acceptedTerms)
+        let result = await subject.runDownloads(artifacts: subject.artifacts(includeVoice: false))
+        XCTAssertEqual(result.error as? DownloadStartError, .termsNotAccepted)
+        XCTAssertFalse(result.verified)
+        XCTAssertTrue(
+            subject.state.downloadStatuses.isEmpty,
+            "the gate refuses before any status starts"
+        )
+        XCTAssertFalse(subject.state.acceptedTerms, "the refusal does not record acceptance")
+    }
+
+    func testAcceptedTermsLetTheModelThrough() async throws {
+        // The gate passes; the download itself fails against the dead port
+        // (nothing listens there) — a per-artifact failure, not the terms
+        // refusal.
+        let subject = try controller([artifact(dest: "thing.bin")])
+        subject.state.setAcceptedTerms(true)
+        let result = await subject.runDownloads(artifacts: subject.artifacts(includeVoice: false))
+        XCTAssertFalse(result.error is DownloadStartError)
+        XCTAssertFalse(result.verified)
+        let status = subject.state.downloadStatuses["thing"]
+        guard case .failed = status else {
+            XCTFail("expected .failed, got \(String(describing: status))")
+            return
+        }
+    }
+
+    func testVoiceOnlySelectionNeedsNoTerms() async throws {
+        // The gate belongs to the Gemma terms: a model artifact requires
+        // them, a voice-only selection does not.
+        let subject = try controller([
+            artifact(dest: "thing.bin"),
+            artifact(id: "voice", group: "voice", dest: "voice/sherpa", archive: "sherpa.tar.bz2"),
+        ])
+        XCTAssertFalse(subject.state.acceptedTerms)
+        let result = await subject.runDownloads(
+            artifacts: subject.artifacts(includeVoice: true).filter { $0.group == "voice" }
+        )
+        XCTAssertFalse(result.error is DownloadStartError)
+    }
+
+    // MARK: Installed scan
+
+    func testCheckInstalledHashesAndCaches() async throws {
+        let body = Data("verify me".utf8)
+        let dest = modelsRoot.appendingPathComponent("thing.bin")
+        try body.write(to: dest)
+        let sha = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        let subject = try controller([artifact(dest: "thing.bin", sha256: sha)])
+
+        // A local box so the @Sendable progress callback can report.
+        final class Box: @unchecked Sendable { var fractions: [Double] = [] }
+        let box = Box()
+
+        let first = await subject.checkInstalled(
+            subject.artifacts(includeVoice: false)
+        ) { _, fraction in box.fractions.append(fraction) }
+        XCTAssertEqual(first["thing"], true)
+        XCTAssertFalse(box.fractions.isEmpty, "the first scan hashes and reports progress")
+        let afterFirst = box.fractions.count
+
+        // The stat has not moved: the second scan is served from the cache —
+        // no re-hash, no progress callbacks.
+        let second = await subject.checkInstalled(
+            subject.artifacts(includeVoice: false)
+        ) { _, _ in }
+        XCTAssertEqual(second["thing"], true)
+        XCTAssertEqual(box.fractions.count, afterFirst, "the cached scan never re-hashes")
+
+        // The file changed (size moved): the cache is invalidated and the
+        // new content no longer matches the checksum.
+        try (try Data(contentsOf: dest) + Data("!".utf8)).write(to: dest)
+        let third = await subject.checkInstalled(
+            subject.artifacts(includeVoice: false)
+        ) { _, _ in }
+        XCTAssertEqual(third["thing"], false, "a changed file invalidates the cache")
+    }
+
+    func testArchiveInstalledWhenDirectoryHoldsFiles() async throws {
+        let voice = modelsRoot.appendingPathComponent("voice/sherpa")
+        let subject = try controller([
+            artifact(id: "voice", group: "voice", dest: "voice/sherpa", archive: "sherpa.tar.bz2")
+        ])
+        // An extracted archive is installed when its directory holds files —
+        // no hashing needed.
+        try FileManager.default.createDirectory(at: voice, withIntermediateDirectories: true)
+        try Data("dylib".utf8).write(to: voice.appendingPathComponent("libsherpa.dylib"))
+        let full = await subject.checkInstalled(
+            subject.artifacts(includeVoice: true)
+        ) { _, _ in }
+        XCTAssertEqual(full["voice"], true)
+        // An empty directory is not installed.
+        try FileManager.default.removeItem(at: voice)
+        try FileManager.default.createDirectory(at: voice, withIntermediateDirectories: true)
+        let empty = await subject.checkInstalled(
+            subject.artifacts(includeVoice: true)
+        ) { _, _ in }
+        XCTAssertEqual(empty["voice"], false)
+    }
+
+    // MARK: Removal
+
+    func testRemoveDownloadedModelsRemovesDestinationsAndStagedFiles() throws {
+        let model = artifact(dest: "thing.bin")
+        let voice = artifact(id: "voice", group: "voice", dest: "voice/sherpa", archive: "sherpa.tar.bz2")
+        let subject = try controller([model, voice])
+
+        // An installed model and its staged copy (staging lives beside the
+        // model root, one directory per artifact).
+        try Data(repeating: 7, count: 1500).write(
+            to: modelsRoot.appendingPathComponent("thing.bin"))
+        let modelStaging = subject.manager.stagedURL(for: model, modelsRoot: modelsRoot)
+        try FileManager.default.createDirectory(
+            at: modelStaging.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data(repeating: 7, count: 500).write(to: modelStaging)
+        // The extracted archive directory and the archive's staged file.
+        let sherpa = modelsRoot
+            .appendingPathComponent("voice/sherpa/sherpa-onnx-v2.0.4")
+        try FileManager.default.createDirectory(at: sherpa, withIntermediateDirectories: true)
+        try Data("dylib bytes".utf8).write(
+            to: sherpa.appendingPathComponent("libsherpa.dylib"))
+        let voiceStaging = subject.manager.stagedURL(for: voice, modelsRoot: modelsRoot)
+        try Data("archive bytes".utf8).write(to: voiceStaging)
+
+        let label = subject.removeDownloadedModels()
+
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: modelsRoot.appendingPathComponent("thing.bin").path))
+        XCTAssertFalse(fm.fileExists(atPath: modelStaging.path))
+        XCTAssertFalse(
+            fm.fileExists(atPath: modelsRoot.appendingPathComponent(voice.dest).path),
+            "the extracted directory is gone"
+        )
+        XCTAssertFalse(fm.fileExists(atPath: voiceStaging.path))
+        XCTAssertTrue(label.contains("freed"), "got \(label)")
+    }
+}

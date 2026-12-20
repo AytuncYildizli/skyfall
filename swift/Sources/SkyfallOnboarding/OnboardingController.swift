@@ -6,15 +6,36 @@ import SwiftUI
 // ---------------------------------------------------------------------------
 // OnboardingController — owns the onboarding window and the first-run
 // orchestration the views call into: downloads (fetch + install, with the
-// progress/phase callbacks the step renders), the prepare warm-up, and the
-// practice request the Try-it step submits through the live session.
+// progress/phase callbacks the step renders), the installed-model scan, the
+// prepare warm-up, and the practice request the Try-it step submits through
+// the live session.
+//
+// The download loop lives here (not in the view) so the step's button, the
+// autopilot and the tests all run the same path — including the terms gate:
+// a model artifact may not start without accepted terms.
 // ---------------------------------------------------------------------------
+
+/// The outcome of one `runDownloads` pass.
+public struct DownloadRunResult: Sendable {
+    /// Every selected artifact ended `.verified`.
+    public var verified: Bool
+    /// The last failure, if any (cancelled/paused runs report none).
+    public var error: (any Error)?
+}
+
+/// Refusals raised before a download starts.
+public enum DownloadStartError: Error, Equatable {
+    /// A model artifact was selected but the Gemma Terms of Use were never
+    /// accepted (the checkbox in state is the record; the controller is the
+    /// gate, so no path — button, keyboard or autopilot — slips past it).
+    case termsNotAccepted
+}
 
 @MainActor
 public final class OnboardingController {
     public let state: OnboardingState
     public let permissions = Permissions()
-    public let manager = DownloadManager()
+    public let manager: DownloadManager
     private let preparer = ModelPreparer()
 
     /// The committed download manifest (bundle copy, else repo config).
@@ -25,6 +46,16 @@ public final class OnboardingController {
     /// the first responseDone while onboarding is open).
     private var practiceInFlight = false
 
+    /// Installed-scan results keyed by artifact id, invalidated by the
+    /// destination's size or mtime: re-entering the step never re-hashes a
+    /// 3.2 GB file whose stat has not moved.
+    private struct InstalledCacheEntry {
+        var size: Int64
+        var mtime: Int64
+        var installed: Bool
+    }
+    private var installedCache: [String: InstalledCacheEntry] = [:]
+
     /// Submits a request through the live session (wired by AppDelegate).
     public var practiceSubmit: ((String) -> Void)?
 
@@ -32,9 +63,14 @@ public final class OnboardingController {
     /// step links to it).
     public var openSettings: (() -> Void)?
 
-    public init(state: OnboardingState = OnboardingState(), lock: ModelsLock? = nil) throws {
+    public init(
+        state: OnboardingState = OnboardingState(),
+        lock: ModelsLock? = nil,
+        manager: DownloadManager? = nil
+    ) throws {
         self.state = state
         self.lock = try lock ?? ModelsLock.bundledOrRepo()
+        self.manager = manager ?? DownloadManager()
     }
 
     public var modelsRoot: URL { SkyfallCore.modelRoot() }
@@ -89,6 +125,122 @@ public final class OnboardingController {
         state.markTryItDone()
     }
 
+    // MARK: Downloads
+
+    /// The download loop the step's button and the autopilot share: fetch +
+    /// install each selected artifact (skipping verified ones), recording the
+    /// per-artifact status in state. A model artifact without accepted terms
+    /// is refused before anything starts.
+    @discardableResult
+    public func runDownloads(
+        artifacts: [ModelArtifact],
+        token: String? = nil
+    ) async -> DownloadRunResult {
+        if artifacts.contains(where: { $0.group == "model" }), !state.acceptedTerms {
+            return DownloadRunResult(verified: false, error: DownloadStartError.termsNotAccepted)
+        }
+        var lastError: (any Error)?
+        for artifact in artifacts {
+            if state.downloadStatuses[artifact.id] == .verified { continue }
+            state.setDownloadStatus(.running(progress: nil), for: artifact.id)
+            do {
+                try await manager.fetch(artifact, modelsRoot: modelsRoot, token: token)
+                try manager.install(artifact, modelsRoot: modelsRoot)
+                state.setDownloadStatus(.verified, for: artifact.id)
+            } catch is CancellationError {
+                // Paused mid-stream: the partial stays on disk for resume.
+                state.setDownloadStatus(.running(progress: nil), for: artifact.id)
+            } catch {
+                state.setDownloadStatus(.failed(describe(error)), for: artifact.id)
+                lastError = error
+            }
+        }
+        let verified = !artifacts.isEmpty
+            && artifacts.allSatisfy { state.downloadStatuses[$0.id] == .verified }
+        return DownloadRunResult(verified: verified, error: lastError)
+    }
+
+    private func describe(_ error: any Error) -> String {
+        if let error = error as? DownloadManager.ManagerError {
+            switch error {
+            case .insufficientSpace(let free, let required):
+                return "Not enough disk space: \(freeLabel(free)) free, \(freeLabel(required)) needed."
+            case .checksumMismatch:
+                return "The downloaded file didn't match its checksum; it was removed. Press Download to try again."
+            case .unexpectedStatus(let code):
+                return "The server responded with status \(code)."
+            case .extractionFailed(let code):
+                return "Extracting the archive failed (tar exit \(code))."
+            }
+        }
+        return (error as any CustomStringConvertible).description
+    }
+
+    private func freeLabel(_ bytes: Int64) -> String {
+        String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
+    }
+
+    // MARK: Installed scan
+
+    /// The download step's installed-model scan has been kicked for this
+    /// controller. The step view asks instead of latching itself: its
+    /// onAppear fires again on every render pass (ImageRenderer's warm-up
+    /// included) and @State does not survive those passes.
+    private var installedScanDone = false
+
+    /// Whether the step should kick its installed-model scan; true the
+    /// first time, false afterwards.
+    public func shouldRunInstalledScan() -> Bool {
+        if installedScanDone { return false }
+        installedScanDone = true
+        return true
+    }
+
+    /// Which of `artifacts` are already installed (a single-file destination
+    /// whose SHA-256 matches, or an archive whose destination directory holds
+    /// files). The hashing runs off the main actor — a 3.2 GB file takes
+    /// seconds — and `progress` reports `(artifactID, fraction)` while it
+    /// does. Results are cached per artifact keyed by the destination's
+    /// size+mtime.
+    public func checkInstalled(
+        _ artifacts: [ModelArtifact],
+        progress: @escaping @Sendable (String, Double) -> Void
+    ) async -> [String: Bool] {
+        var results: [String: Bool] = [:]
+        for artifact in artifacts {
+            let dest = manager.destination(artifact, modelsRoot: modelsRoot)
+            let attributes = try? FileManager.default.attributesOfItem(atPath: dest.path)
+            let size = (attributes?[.size] as? Int64) ?? -1
+            let mtime = (attributes?[.modificationDate] as? Date).map { Int64($0.timeIntervalSince1970) } ?? -1
+            if let cached = installedCache[artifact.id],
+               cached.size == size, cached.mtime == mtime {
+                results[artifact.id] = cached.installed
+                continue
+            }
+            let installed: Bool
+            if artifact.archive != nil {
+                // Archives are installed when their directory holds files;
+                // no hashing needed.
+                let entries = (try? FileManager.default.contentsOfDirectory(atPath: dest.path)) ?? []
+                installed = !entries.isEmpty
+            } else {
+                let artifactCopy = artifact
+                let destCopy = dest
+                installed = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    Task.detached(priority: .userInitiated) {
+                        let sha = DownloadManager.sha256OfFile(destCopy) { fraction in
+                            progress(artifactCopy.id, fraction)
+                        }
+                        continuation.resume(returning: sha == artifactCopy.sha256)
+                    }
+                }
+            }
+            installedCache[artifact.id] = InstalledCacheEntry(size: size, mtime: mtime, installed: installed)
+            results[artifact.id] = installed
+        }
+        return results
+    }
+
     // MARK: Prepare
 
     /// Run the warm-up prepare (load + one decide) off the main actor.
@@ -101,20 +253,22 @@ public final class OnboardingController {
     // MARK: Remove models (Settings)
 
     /// Delete every downloaded artifact; returns the freed space label.
+    /// Each artifact's real paths: the installed destination (the single
+    /// file, or the directory an archive was extracted into — not the
+    /// archive's own name) plus any staged/partial file.
     public func removeDownloadedModels() -> String {
         var freed: Int64 = 0
         let fileManager = FileManager.default
         let root = modelsRoot
         for artifact in lock.artifacts {
-            let targets: [URL]
-            if let archive = artifact.archive {
-                targets = [root.appendingPathComponent(archive)]
-            } else {
-                targets = [root.appendingPathComponent(artifact.dest)]
-            }
+            let targets = [
+                manager.destination(artifact, modelsRoot: root),
+                manager.stagedURL(for: artifact, modelsRoot: root),
+            ]
             for target in targets {
                 guard fileManager.fileExists(atPath: target.path) else { continue }
-                if target.hasDirectoryPath {
+                let isDirectory = (try? target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if isDirectory {
                     freed += directorySize(at: target)
                     try? fileManager.removeItem(at: target)
                 } else {
@@ -124,8 +278,10 @@ public final class OnboardingController {
                 }
             }
         }
-        let gb = Double(freed) / 1_000_000_000
-        return String(format: "%.1f GB freed", gb)
+        if freed >= 1_000_000_000 {
+            return String(format: "%.1f GB freed", Double(freed) / 1_000_000_000)
+        }
+        return String(format: "%.0f MB freed", Double(freed) / 1_000_000)
     }
 
     private func directorySize(at url: URL) -> Int64 {

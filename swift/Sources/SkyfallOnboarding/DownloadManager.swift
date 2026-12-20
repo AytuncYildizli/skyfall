@@ -13,8 +13,11 @@ import Synchronization
 //              the SHA-256 streaming (and re-hashing the partial first, so a
 //              resumed download verifies the whole file), then checks free
 //              disk space before starting.
-//   install()  moves the verified file to its destination, or extracts the
-//              tar-bz2 archive.
+//   install()  moves the verified staged file to its destination — or extracts
+//              the tar-bz2 archive. A destination that already exists is only
+//              ever replaced by replaceItemAt (after the checksum matched),
+//              never written in place: it may be a hard link to a developer
+//              copy, and a failed or cancelled download must leave it alone.
 //
 // Pause cancels the task and keeps the partial; the next fetch resumes it.
 // ---------------------------------------------------------------------------
@@ -236,12 +239,28 @@ public final class DownloadManager: @unchecked Sendable {
         }
     }
 
-    static func sha256OfFile(_ url: URL) -> String? {
+    /// SHA-256 of a file, streamed in 1 MB chunks. `progress` reports the
+    /// hashed fraction (0...1) at ~1% steps, for the installed-model check
+    /// (a 3.2 GB hash takes seconds and must not block the main actor).
+    public static func sha256OfFile(
+        _ url: URL, progress: ((Double) -> Void)? = nil
+    ) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
+        let total = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        var hashed: Int64 = 0
+        var lastProgress: Double = -1
         var digest = SHA256()
         while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
             digest.update(data: chunk)
+            hashed += Int64(chunk.count)
+            if let progress {
+                let fraction = Double(hashed) / Double(max(total, 1))
+                if fraction - lastProgress >= 0.01 || fraction >= 1 {
+                    lastProgress = fraction
+                    progress(min(fraction, 1))
+                }
+            }
         }
         return digest.finalize().map { String(format: "%02x", $0) }.joined()
     }
@@ -291,9 +310,14 @@ public final class DownloadManager: @unchecked Sendable {
                 at: dest.deletingLastPathComponent(), withIntermediateDirectories: true
             )
             if fileManager.fileExists(atPath: dest.path) {
-                try fileManager.removeItem(at: dest)
+                // Replace the directory entry only — the staged file already
+                // passed its checksum, and the existing destination may be a
+                // hard link to a developer copy whose other name must survive.
+                // removeItem would unlink that name with it.
+                try fileManager.replaceItemAt(dest, withItemAt: staging)
+            } else {
+                try fileManager.moveItem(at: staging, to: dest)
             }
-            try fileManager.moveItem(at: staging, to: dest)
         }
         emitPhase(.done)
     }

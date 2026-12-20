@@ -584,6 +584,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (the headless real-session run, under memguard).
     private let requestText: String?
     private var requestSent = false
+    /// `--onboarding-autopilot`: the scripted fresh-user onboarding run
+    /// (debug-only; the gate ran in main.swift).
+    private let autopilot: Bool
 
     private var store = SnapshotStore()
     private var panels: PanelController
@@ -606,7 +609,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     init(
         demo: Bool, focusTest: Bool, logEvents: Bool = false, requestText: String? = nil,
-        allowCapture: Bool = false, darkAppearance: Bool = false, lightAppearance: Bool = false
+        allowCapture: Bool = false, darkAppearance: Bool = false, lightAppearance: Bool = false,
+        autopilot: Bool = false
     ) {
         self.demo = demo
         self.focusTest = focusTest
@@ -615,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.allowCapture = allowCapture
         self.darkAppearance = darkAppearance
         self.lightAppearance = lightAppearance
+        self.autopilot = autopilot
         self.panels = PanelController(allowCapture: allowCapture)
         super.init()
     }
@@ -636,6 +641,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startSession(demo: demo || focusTest)
         installMenuBar()
         installOnboarding()
+
+        // --onboarding-autopilot: walk the onboarding steps without a user
+        // and exit at the Permissions step.
+        if autopilot {
+            guard let onboarding else {
+                FileHandle.standardError.write(Data("[autopilot] no onboarding controller\n".utf8))
+                exit(1)
+            }
+            Task { @MainActor in await OnboardingAutopilot.run(controller: onboarding) }
+        }
 
         // --request: submit the text once the session is up, then exit on
         // responseDone (a 4-minute watchdog keeps a hung model from hanging

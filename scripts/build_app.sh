@@ -30,6 +30,11 @@ for arg in "$@"; do
 	esac
 done
 
+# The assembly mode recorded in Info.plist: a release assembly gates the
+# debug-only --onboarding-autopilot launch flag (SKYFALL_DEBUG=1 re-enables
+# it); a debug assembly accepts it unconditionally.
+if [[ $release -eq 1 ]]; then build_configuration=release; else build_configuration=debug; fi
+
 # shellcheck source=config/app.env
 source "$root/config/app.env"
 
@@ -143,6 +148,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Skyfall contributors</string>
+	<!-- Assembly mode: "release" gates the debug-only --onboarding-autopilot
+	     launch flag (SKYFALL_DEBUG=1 re-enables it in release builds). -->
+	<key>SkyfallBuildConfiguration</key>
+	<string>$build_configuration</string>
 	<!-- Microphone: local sherpa-onnx transcription of spoken requests. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Skyfall listens for your spoken requests through the local voice stack. Audio is processed on this Mac and never leaves it.</string>
