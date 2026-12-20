@@ -19,7 +19,7 @@ on:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: xcode-27
     # `secrets` cannot be read in a step's `if:`; expose "is it set" here.
     env:
       HAS_SIGN_IDENTITY: ${{ secrets.SIGN_IDENTITY != '' }}
