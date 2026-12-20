@@ -1,17 +1,43 @@
-# Skyfall
+<p align="center">
+  <img src="assets/app_icon.png" alt="Skyfall app icon" width="112">
+</p>
 
-A local-first computer-use agent for macOS, in Swift. Skyfall lives in the menu
-bar: you point it at a window or a page, say or type a request, and it walks the
-frontmost app's accessibility tree, understands it with models installed on
-this Mac, and proposes the next action. Planning and screen understanding run
-on the Apple Neural Engine through LiteRT-LM's Core AI path — Gemma 4 E2B for
-routing and element selection, vision grounding for controls the tree does not
-expose — and speech runs through sherpa-onnx (Parakeet TDT, Silero VAD) or
-Apple's own SpeechAnalyzer.
+<h1 align="center">Skyfall</h1>
 
-![Skyfall's overlay bar and answer card](docs/images/composite-1440.png)
+<p align="center">
+  <strong>A local-first computer-use agent for macOS.</strong><br>
+  Tell your Mac what to do. Skyfall reads the screen, plans locally, and shows you the next action.
+</p>
 
-## Goals
+<p align="center">
+  <img src="docs/images/ui-demo.gif" alt="Skyfall reading a request, finding the files, and asking before creating the Finance folder" width="900">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-macOS%2026+-111827?style=flat-square" alt="macOS 26 and later">
+  <img src="https://img.shields.io/badge/language-Swift%206-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6">
+  <img src="https://img.shields.io/badge/inference-on--device-16875b?style=flat-square" alt="On-device inference">
+  <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-52606d?style=flat-square" alt="MIT or Apache 2.0 license">
+</p>
+
+<p align="center">
+  <a href="#building-and-running">Build it</a> ·
+  <a href="#the-app">See the app</a> ·
+  <a href="#local-models">Local models</a> ·
+  <a href="#benchmarks">Benchmarks</a>
+</p>
+
+Skyfall lives in the menu bar. Choose a window or page, speak or type a
+request, then review the proposed action. Planning and screen understanding
+run on the Apple Neural Engine through LiteRT-LM and Gemma 4 E2B; vision
+grounding helps with controls the accessibility tree cannot expose. Speech
+uses Parakeet TDT with Silero VAD, or Apple's SpeechAnalyzer.
+
+| Private by default | Review before action | Voice or text |
+| --- | --- | --- |
+| Screen frames, prompts, transcripts, and logs stay on this Mac. | Starts in preview mode; irreversible actions always ask first. | Use the menu bar, with optional on-device speech input. |
+
+## Design goals
 
 - Run planning and screen understanding through models installed on this Mac;
   reject hosted inference.
@@ -53,9 +79,6 @@ irreversible actions always confirm), the voice-input toggle, a
 last/recent-median response readout, model management ("Manage downloads…",
 "Remove downloaded models…") and the fixed shortcut list.
 
-![Onboarding: welcome](bench/gui/onboarding/welcome-light.png)
-![Onboarding: permissions](bench/gui/onboarding/permissions-dark.png)
-
 The bar and the card never take focus: showing, updating and clicking keeps
 the user's frontmost app frontmost, and Skyfall never appears in its own screen
 captures. A typed request field becomes key only while the user is typing. The
@@ -64,12 +87,6 @@ is captured off the request path and arrives as an update. Skyfall is an
 accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,
 and becomes a regular app while the setup or Settings window is open, so focus
 can return to it from the privacy prompts and System Settings.
-
-![Light](docs/images/demo-light.png)
-![Dark](docs/images/demo-dark.png)
-
-![Listening](docs/images/listening.png)
-![Answer card](docs/images/answer-card.png)
 
 ## Local models
 

@@ -225,6 +225,55 @@ enum Snapshots {
         )
     }
 
+    /// Three deterministic beats from one request, rendered from the live
+    /// SwiftUI panels with mock session data for the README animation.
+    @MainActor
+    static func renderReadmeFrames(to dir: URL) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var understanding = DemoSession.mockSnapshot(elapsed: 2)
+        understanding.steps = [
+            Step(title: "Understand", status: .current),
+            Step(title: "Find files", status: .upcoming),
+            Step(title: "Create folder", status: .upcoming),
+        ]
+        understanding.progress = 0.18
+        understanding.statusText = "Understanding the request"
+        understanding.proposedAction = nil
+
+        let finding = DemoSession.mockSnapshot(elapsed: 8)
+
+        var confirm = DemoSession.mockSnapshot(elapsed: 12)
+        confirm.steps = [
+            Step(title: "Understand", status: .completed),
+            Step(title: "Find files", status: .completed),
+            Step(title: "Create folder", status: .current),
+        ]
+        confirm.progress = 1
+        confirm.statusText = "Ready for your review"
+        confirm.proposedAction = ProposedAction(
+            kind: .click,
+            label: "New Folder",
+            point: CGPoint(x: 960, y: 540),
+            p: 0.98,
+            needsConfirmation: true,
+            stage: .model
+        )
+        confirm.confirming = true
+
+        let beats = [understanding, finding, confirm]
+        for (index, snapshot) in beats.enumerated() {
+            try render(
+                barAndCard(snapshot)
+                    .frame(width: 860, height: 360, alignment: .bottom)
+                    .padding(.bottom, 28),
+                to: dir,
+                name: String(format: "frame-%02d", index + 1),
+                scale: 2
+            )
+        }
+    }
+
     /// Onboarding: every step in Light and Dark, each on its own scratch
     /// defaults suite so the record never touches the real one. The steps
     /// before the rendered one are marked complete (the rail shows them

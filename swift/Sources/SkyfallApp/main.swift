@@ -10,6 +10,7 @@ import SkyfallSession
 //   SkyfallApp                 live (RealSession)
 //   SkyfallApp --demo          scripted timeline (DemoSession)
 //   SkyfallApp --snapshots     render bench/gui/*.png and exit
+//   SkyfallApp --readme-frames render the README demo's mock PNG frames
 //   SkyfallApp --focus-test    --demo + panel/focus assertions, then exit
 //   SkyfallApp --dark          force Dark Mode (design review)
 //   SkyfallApp --light         force Light Mode (design review)
@@ -26,6 +27,7 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 var demoMode = false
 var focusTest = false
 var snapshotsRequested = false
+var readmeFramesRequested = false
 var onboardingSnapshotsRequested = false
 var snapshotsDir: String? = nil
 var realCheckWav: String? = nil
@@ -53,6 +55,12 @@ while index < arguments.count {
         lightAppearance = true
     case "--snapshots":
         snapshotsRequested = true
+        index += 1
+        if index < arguments.count, !arguments[index].hasPrefix("--") {
+            snapshotsDir = arguments[index]
+        }
+    case "--readme-frames":
+        readmeFramesRequested = true
         index += 1
         if index < arguments.count, !arguments[index].hasPrefix("--") {
             snapshotsDir = arguments[index]
@@ -91,7 +99,7 @@ if let realCheckWav {
     }
 }
 
-if snapshotsRequested || onboardingSnapshotsRequested {
+if snapshotsRequested || readmeFramesRequested || onboardingSnapshotsRequested {
     do {
         let dir: URL
         if let snapshotsDir {
@@ -102,6 +110,8 @@ if snapshotsRequested || onboardingSnapshotsRequested {
         _ = NSApplication.shared // AppKit for ImageRenderer's font/icon path.
         if onboardingSnapshotsRequested {
             try await Snapshots.renderOnboarding(to: dir)
+        } else if readmeFramesRequested {
+            try Snapshots.renderReadmeFrames(to: dir)
         } else {
             try Snapshots.renderAll(to: dir)
         }
