@@ -531,6 +531,21 @@ func normalizeLabel(_ label: String) -> String {
 }
 
 /// Indices of enabled elements whose label equals the phrase exactly.
+/// The menu-bar item a display request names: "show me the Apple menu" ->
+/// the one enabled AXMenuBarItem labelled "Apple". `nil` when the request is
+/// not a display request for a menu, or no single item matches.
+public func displayMenuMatch(_ elements: [Element], task: String) -> Int? {
+    guard let target = displayTarget(task) else { return nil }
+    let phrase = normalizeLabel(target)
+    guard phrase.hasSuffix(" menu") else { return nil }
+    let title = String(phrase.dropLast(" menu".count)).trimmingCharacters(in: .whitespaces)
+    guard !title.isEmpty else { return nil }
+    let matches = elements.enumerated().filter { _, element in
+        element.enabled && element.role == "AXMenuBarItem" && normalizeLabel(element.label) == title
+    }
+    return matches.count == 1 ? matches[0].offset : nil
+}
+
 public func ruleMatches(_ elements: [Element], phrase: String) -> [Int] {
     if phrase.isEmpty { return [] }
     return elements.enumerated().filter { _, element in
@@ -1116,6 +1131,21 @@ public func cascadeDecide(
     }
     if matches.count > 1 {
         note = "rule match ambiguous (\(matches.count) elements labelled \(debugQuote(phrase)))"
+    }
+    // Stage 1a: a display request naming a menu ("show me the Apple menu",
+    // "show the File menu") clicks the one menu-bar item with that title.
+    // The model and vision grounding are both unreliable on the menu bar;
+    // the AX tree already carries the exact item.
+    if matches.isEmpty, let index = displayMenuMatch(elements, task: args.task) {
+        let element = elements[index]
+        let (x, y) = element.center
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: element,
+            click: Click(x: x, y: y), p: 1.0, timings: timings,
+            note: "rule: display request for the \(element.label) menu"
+        )
+        decision.actions = [.click(element: element, x: x, y: y)]
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
     }
 
     // Stage 1b: app implication (round 11). The request names or implies an

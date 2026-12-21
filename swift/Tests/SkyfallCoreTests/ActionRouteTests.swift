@@ -297,7 +297,7 @@ final class RouteTestModel: Model, @unchecked Sendable {
         let model = RouteTestModel()
         model.routeDecision = RouteDecision(route: .open, p: 0.95)
         model.decideResult = ModelDecision(index: nil, p: 0)
-        let decision = try run(task: "show me the apple menu", tree: "safari_tree.txt", front: safari, model: model)
+        let decision = try run(task: "show me the tab overview", tree: "safari_tree.txt", front: safari, model: model)
         #expect(decision.route == "click")
         if case .ask(let question)? = decision.actions.first {
             #expect(!question.contains("Which app"))
@@ -306,11 +306,33 @@ final class RouteTestModel: Model, @unchecked Sendable {
         let clicking = RouteTestModel()
         clicking.routeDecision = RouteDecision(route: .open, p: 0.95)
         clicking.decideResult = ModelDecision(index: try searchButtonIndex(), p: 0.95)
-        let clicked = try run(task: "show me the apple menu", tree: "safari_tree.txt", front: safari, model: clicking)
+        let clicked = try run(task: "show me the tab overview", tree: "safari_tree.txt", front: safari, model: clicking)
         #expect(clicked.route == "click")
         if case .click? = clicked.actions.first {} else {
             Issue.record("expected a click, got \(clicked.actions)")
         }
+    }
+
+    @Test("Class 2: 'show me the Apple menu' clicks the menu-bar item, no model turn")
+    func displayMenuRule() throws {
+        // The model would pick wrongly here; the rule stage must answer first.
+        let model = RouteTestModel()
+        model.routeDecision = RouteDecision(route: .open, p: 0.95)
+        model.decideResult = ModelDecision(index: try searchButtonIndex(), p: 0.99)
+        for task in ["show me the Apple menu", "Show the apple menu.", "show me the File menu"] {
+            let decision = try run(task: task, tree: "safari_tree.txt", front: safari, model: model)
+            #expect(decision.stage == .rule, "\(task)")
+            guard case .click(let element, _, _)? = decision.actions.first else {
+                Issue.record("expected a click for \(task), got \(decision.actions)")
+                continue
+            }
+            #expect(element.role == "AXMenuBarItem")
+            #expect(element.label == (task.lowercased().contains("file") ? "File" : "Apple"))
+        }
+        let elements = try parseTreeFile(tree("safari_tree.txt"))
+        #expect(displayMenuMatch(elements, task: "show me the Sparkle menu") == nil)
+        #expect(displayMenuMatch(elements, task: "show me the apple") == nil)
+        #expect(displayMenuMatch(elements, task: "open the apple menu") == nil)
     }
 
     @Test("Class 2: 'quit calculator' quits the named app, no model turn")
