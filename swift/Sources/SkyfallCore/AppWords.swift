@@ -399,7 +399,8 @@ public func followUpPlan(
 func isKeymapVerbCommand(_ command: Command) -> Bool {
     switch command {
     case .zoomIn, .zoomOut, .actualSize, .nextTab, .prevTab, .newTab, .closeTab,
-         .back, .forward, .reload, .find, .undo, .redo:
+         .back, .forward, .reload, .find, .undo, .redo, .copy, .paste, .cut,
+         .selectAll, .save, .print:
         return true
     default:
         return false

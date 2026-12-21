@@ -567,6 +567,7 @@ struct ConfirmStripView: View {
         case .some(.type): return "Confirm type \(action?.text ?? "")?"
         case .some(.scroll): return "Confirm scroll \(action?.direction?.rawValue ?? "")?"
         case .some(.open): return "Confirm open \(action?.app ?? name)?"
+        case .some(.openURL): return "Confirm open \(action?.label ?? name)?"
         default: return "Confirm click on \(name)?"
         }
     }
@@ -903,8 +904,12 @@ public struct PointerPreviewView: View {
                         .offset(x: point.x + 14, y: point.y - 13)
                 case .scroll:
                     scrollOverlay(point: point)
-                case .open:
+                case .open, .openURL:
                     openOverlay(point: point)
+                case .point:
+                    pointOverlay(point: point)
+                case .highlight:
+                    highlightOverlay(point: point)
                 case .answer, .decline, .ask:
                     // The card carries these; the overlay stays clear.
                     EmptyView()
@@ -976,8 +981,38 @@ public struct PointerPreviewView: View {
         }
         .position(x: point.x, y: point.y)
 
-        LabelChipView(text: "Open \(action.app ?? action.label ?? "")")
+        LabelChipView(text: action.kind == .openURL
+            ? "Open \(action.label ?? action.text ?? "")"
+            : "Open \(action.app ?? action.label ?? "")")
             .offset(x: point.x + 30, y: point.y - 11)
+    }
+
+    @ViewBuilder
+    private func pointOverlay(point: CGPoint) -> some View {
+        Circle()
+            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [6, 4]))
+            .frame(width: 52, height: 52)
+            .position(x: point.x, y: point.y)
+
+        LabelChipView(text: action.label ?? action.visionTarget ?? "")
+            .offset(x: point.x + 34, y: point.y - 13)
+    }
+
+    @ViewBuilder
+    private func highlightOverlay(point: CGPoint) -> some View {
+        let width = max(action.width ?? 80, 24)
+        let height = max(action.height ?? 18, 12)
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .strokeBorder(Color.accentColor, lineWidth: 2)
+            .background(
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.18))
+            )
+            .frame(width: width, height: height)
+            .position(x: point.x + width / 2, y: point.y + height / 2)
+
+        LabelChipView(text: action.label ?? action.text ?? "")
+            .offset(x: point.x, y: point.y - 22)
     }
 
     private var pointerValue: String {
@@ -992,6 +1027,12 @@ public struct PointerPreviewView: View {
             return "Proposed scroll \(action.direction?.rawValue ?? ""), nothing scrolls"
         case .open:
             return "Proposed open \(action.app ?? ""), nothing opens"
+        case .openURL:
+            return "Proposed open \(action.label ?? action.text ?? ""), nothing opens"
+        case .point:
+            return "Pointing at \(action.label ?? action.visionTarget ?? "target"), nothing is clicked"
+        case .highlight:
+            return "Highlighting \(action.label ?? action.text ?? "text"), nothing is clicked"
         case .answer:
             return "Answer: \(action.text ?? "")"
         case .decline:

@@ -189,6 +189,11 @@ public enum PlannedAction: Sendable {
     case type(text: String, into: Element?)
     case scroll(direction: Direction, amount: Int, at: Element?)
     case open(app: AppRef)
+    case openURL(url: String, browser: AppRef?)
+    /// Guidance only: ring the target, do not click.
+    case point(element: Element?, x: Double, y: Double, target: String)
+    /// Guidance only: underline a passage, do not click.
+    case highlight(text: String, x: Double, y: Double, width: Double, height: Double)
     case answer(text: String)
     case decline(reason: String)
     case ask(question: String)
@@ -235,6 +240,29 @@ public enum PlannedAction: Sendable {
                 ("type", .string("open")),
                 ("app", app.jsonValue),
             ])
+        case .openURL(let url, let browser):
+            return .object([
+                ("type", .string("open_url")),
+                ("url", .string(url)),
+                ("browser", browser.map { $0.jsonValue } ?? .null),
+            ])
+        case .point(let element, let x, let y, let target):
+            return .object([
+                ("type", .string("point")),
+                ("element", element.map { $0.jsonValue } ?? .null),
+                ("x", .number(x)),
+                ("y", .number(y)),
+                ("target", .string(target)),
+            ])
+        case .highlight(let text, let x, let y, let width, let height):
+            return .object([
+                ("type", .string("highlight")),
+                ("text", .string(text)),
+                ("x", .number(x)),
+                ("y", .number(y)),
+                ("width", .number(width)),
+                ("height", .number(height)),
+            ])
         case .answer(let text):
             return .object([("type", .string("answer")), ("text", .string(text))])
         case .decline(let reason):
@@ -253,6 +281,9 @@ public enum PlannedAction: Sendable {
         case .type: return "type"
         case .scroll: return "scroll"
         case .open: return "open"
+        case .openURL: return "open_url"
+        case .point: return "point"
+        case .highlight: return "highlight"
         case .answer: return "answer"
         case .decline: return "decline"
         case .ask: return "ask"
@@ -274,6 +305,13 @@ public enum PlannedAction: Sendable {
             return "scroll \(direction.rawValue) x\(amount)"
         case .open(let app):
             return "open \(debugQuote(app.name))"
+        case .openURL(let url, let browser):
+            if let browser { return "open \(debugQuote(url)) in \(debugQuote(browser.name))" }
+            return "open \(debugQuote(url))"
+        case .point(_, let x, let y, let target):
+            return "point at \(debugQuote(target)) (\(Int(x)), \(Int(y)))"
+        case .highlight(let text, _, _, _, _):
+            return "highlight \(debugQuote(text))"
         case .answer(let text):
             return "answer \(debugQuote(text))"
         case .decline(let reason):

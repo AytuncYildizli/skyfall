@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -9,7 +10,8 @@ import Foundation
 let sipsPath = "/usr/bin/sips"
 let screencapturePath = "/usr/sbin/screencapture"
 
-/// Convert a model grounding point (0-1000 grid, y first) to screen points.
+/// Convert a model grounding point (0-1000 grid, y first) to screen points
+/// local to the captured display. Add the display origin for global points.
 public func gridToPoints(y: Int64, x: Int64, width: Double, height: Double) -> (x: Double, y: Double) {
     (Double(x) / 1000.0 * width, Double(y) / 1000.0 * height)
 }
@@ -21,6 +23,14 @@ public func mainDisplayPoints() throws -> (Double, Double) {
         throw SkyfallError("CoreGraphics reported a zero-sized main display")
     }
     return (bounds.size.width, bounds.size.height)
+}
+
+/// Size of `display` in points.
+public func displayPoints(_ display: DisplayGeometry) throws -> (Double, Double) {
+    guard display.width > 0.0, display.height > 0.0 else {
+        throw SkyfallError("CoreGraphics reported a zero-sized display")
+    }
+    return (display.width, display.height)
 }
 
 /// Pixel size of an image file, via `sips`.
@@ -69,12 +79,23 @@ private func temporaryDirectory() throws -> URL {
     return directory
 }
 
-/// Capture the main display as JPEG and downscale to `maxWidth` pixels wide.
+/// Capture the target display as JPEG and downscale to `maxWidth` pixels wide.
 /// Returns the image path and the temporary directory keeping it alive.
-public func captureJPEG(maxWidth: UInt32, tempDir: URL? = nil) throws -> (path: URL, dir: URL) {
+/// `display` defaults to the screen that owns the front window.
+public func captureJPEG(
+    maxWidth: UInt32, tempDir: URL? = nil, display: DisplayGeometry? = nil
+) throws -> (path: URL, dir: URL) {
     let directory = try tempDir ?? temporaryDirectory()
     let path = directory.appendingPathComponent("screen.jpg")
-    let status = try runTool(screencapturePath, ["-x", "-t", "jpg", path.path])
+    let target = display ?? targetDisplay(
+        pid: NSWorkspace.shared.frontmostApplication?.processIdentifier
+    )
+    var arguments = ["-x", "-t", "jpg"]
+    if target.captureIndex > 1 {
+        arguments.append(contentsOf: ["-D", String(target.captureIndex)])
+    }
+    arguments.append(path.path)
+    let status = try runTool(screencapturePath, arguments)
     guard status == 0 else {
         throw SkyfallError("macOS screen capture failed; check Screen Recording permission for this terminal")
     }

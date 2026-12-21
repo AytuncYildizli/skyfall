@@ -26,6 +26,12 @@ public enum Command: Sendable, Equatable {
     case find(text: String)
     case undo
     case redo
+    case copy
+    case paste
+    case cut
+    case selectAll
+    case save
+    case print
     case press(KeyCombo)
     case type(text: String)
     /// Quit, exit, or close with an optional app name ("quit calculator").
@@ -34,6 +40,14 @@ public enum Command: Sendable, Equatable {
     case closeWindow
     /// App names to resolve, left to right ("open calculator and mail").
     case open(names: [String])
+    /// A validated http(s) URL, optionally in a named browser.
+    case openURL(url: String, browser: String?)
+    /// Point at a control without clicking it.
+    case point(target: String)
+    /// Underline a passage of page text without clicking.
+    case highlight(text: String)
+    /// Repeat the last scroll ("more", "again").
+    case repeatLast
     /// A session-control word: stop, cancel, wait.
     case sessionControl(verb: String)
 }
@@ -64,6 +78,12 @@ public func keymapCommand(_ command: Command) -> (name: String, verb: String)? {
     case .find: return ("find", "find")
     case .undo: return ("undo", "undo")
     case .redo: return ("redo", "redo")
+    case .copy: return ("copy", "copy")
+    case .paste: return ("paste", "paste")
+    case .cut: return ("cut", "cut")
+    case .selectAll: return ("select_all", "select all")
+    case .save: return ("save", "save")
+    case .print: return ("print", "print")
     default: return nil
     }
 }
@@ -73,6 +93,9 @@ public func parseRequest(_ text: String) -> InstantParse? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
     let lowered = normalizeGrammarText(trimmed)
+    if let url = parseOpenURL(trimmed) {
+        return .single(.openURL(url: url.url, browser: url.browser))
+    }
     if let command = parseSingle(lowered, original: trimmed) {
         // An open request keeps its name list: the cascade resolves the names
         // left to right and the first unresolved name becomes the remainder.
@@ -133,9 +156,23 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
         break
     }
 
+    // Repeat the last scroll.
+    switch lowered {
+    case "more", "again", "keep going", "one more", "even more",
+         "a bit more", "a little more", "a little bit more":
+        return .repeatLast
+    default:
+        break
+    }
+
     // Scroll.
-    if lowered == "scroll" || lowered.hasPrefix("scroll ") {
-        let rest = String(lowered.dropFirst("scroll".count)).trimmingCharacters(in: .whitespaces)
+    if lowered == "scroll" || lowered.hasPrefix("scroll ") || lowered.hasPrefix("keep scrolling") {
+        var rest = lowered
+        if rest.hasPrefix("keep scrolling") {
+            rest = String(rest.dropFirst("keep scrolling".count)).trimmingCharacters(in: .whitespaces)
+        } else if rest.hasPrefix("scroll") {
+            rest = String(rest.dropFirst("scroll".count)).trimmingCharacters(in: .whitespaces)
+        }
         var direction: Direction? = nil
         var amount = 1
         var remainder = rest
@@ -145,6 +182,15 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
         if remainder.hasPrefix("by") {
             let count = String(remainder.dropFirst(2)).trimmingCharacters(in: .whitespaces)
             if let parsed = Int(count) { amount = parsed }
+            remainder = ""
+        } else if ["a bit", "a little", "a little bit", "slightly"].contains(remainder) {
+            amount = 1
+            remainder = ""
+        } else if ["a lot", "way down", "way up", "far"].contains(remainder)
+            || remainder.hasPrefix("a lot") {
+            amount = 5
+            remainder = ""
+        } else if remainder == "more" || remainder == "again" {
             remainder = ""
         }
         if remainder.isEmpty {
@@ -196,11 +242,34 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
     default: break
     }
 
-    // Undo / redo.
+    // Undo / redo / clipboard / save.
     switch lowered {
     case "undo", "undo that", "undo it": return .undo
     case "redo", "redo that", "redo it": return .redo
+    case "copy", "copy that", "copy this", "copy the selection": return .copy
+    case "paste", "paste that", "paste it", "paste here": return .paste
+    case "cut", "cut that", "cut this", "cut the selection": return .cut
+    case "select all", "select everything": return .selectAll
+    case "save", "save this", "save it", "save the file": return .save
+    case "print", "print this", "print it", "print the page": return .print
     default: break
+    }
+
+    // Point / highlight, without clicking.
+    for prefix in ["circle ", "point at ", "point to ", "show me where ", "where is "] {
+        if lowered.hasPrefix(prefix) {
+            let rest = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { return .point(target: rest) }
+        }
+    }
+    for prefix in ["highlight ", "underline "] {
+        if lowered.hasPrefix(prefix) {
+            let rest = String(original.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { return .highlight(text: rest) }
+        }
+    }
+    if lowered.hasPrefix("how do i ") || lowered.hasPrefix("how do you ") {
+        return .point(target: lowered)
     }
 
     // Find.

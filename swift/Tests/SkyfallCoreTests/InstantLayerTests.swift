@@ -84,6 +84,31 @@ struct GrammarTests {
         #expect(parseRequest("what is on this page?") == nil)
         #expect(parseRequest("") == nil)
     }
+
+    @Test func clipboardAndRepeatPhrases() {
+        #expect(parseRequest("copy") == .single(.copy))
+        #expect(parseRequest("paste that") == .single(.paste))
+        #expect(parseRequest("select all") == .single(.selectAll))
+        #expect(parseRequest("more") == .single(.repeatLast))
+        #expect(parseRequest("scroll down a lot") == .single(.scroll(.down, amount: 5)))
+    }
+
+    @Test func pointAndHighlightDoNotClick() {
+        #expect(parseRequest("point at Save") == .single(.point(target: "save")))
+        #expect(parseRequest("highlight the invoice total") == .single(.highlight(text: "the invoice total")))
+    }
+
+    @Test func spokenSitesBecomeURLs() {
+        #expect(parseRequest("open github.com") == .single(.openURL(url: "https://github.com", browser: nil)))
+        #expect(parseRequest("search for cats on youtube")?.singleURL?.contains("youtube.com") == true)
+    }
+}
+
+private extension InstantParse {
+    var singleURL: String? {
+        if case .single(.openURL(let url, _)) = self { return url }
+        return nil
+    }
 }
 
 struct KeyComboTests {

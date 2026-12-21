@@ -52,6 +52,9 @@ public enum ActionKind: String, Sendable {
     case scroll
     case key
     case open
+    case openURL
+    case point
+    case highlight
     case answer
     case decline
     case ask
@@ -81,12 +84,16 @@ public struct ProposedAction: Sendable {
     /// Scroll direction and amount for `scroll`.
     public var direction: Direction?
     public var amount: Int?
+    /// Highlight rectangle size in points.
+    public var width: Double?
+    public var height: Double?
 
     public init(
         kind: ActionKind, label: String? = nil, point: CGPoint? = nil, p: Double?,
         needsConfirmation: Bool, stage: Stage, visionTarget: String? = nil,
         keys: String? = nil, text: String? = nil, app: String? = nil,
-        question: String? = nil, direction: Direction? = nil, amount: Int? = nil
+        question: String? = nil, direction: Direction? = nil, amount: Int? = nil,
+        width: Double? = nil, height: Double? = nil
     ) {
         self.kind = kind
         self.label = label
@@ -101,6 +108,8 @@ public struct ProposedAction: Sendable {
         self.question = question
         self.direction = direction
         self.amount = amount
+        self.width = width
+        self.height = height
     }
 }
 
@@ -143,6 +152,23 @@ extension ProposedAction {
             self.init(
                 kind: .open, label: app.name, p: p,
                 needsConfirmation: needsConfirmation, stage: stage, app: app.name
+            )
+        case .openURL(let url, let browser):
+            self.init(
+                kind: .openURL, label: url, p: p,
+                needsConfirmation: needsConfirmation, stage: stage,
+                text: url, app: browser?.name
+            )
+        case .point(_, let x, let y, let target):
+            self.init(
+                kind: .point, label: target, point: CGPoint(x: x, y: y), p: p,
+                needsConfirmation: needsConfirmation, stage: stage, visionTarget: target
+            )
+        case .highlight(let text, let x, let y, let width, let height):
+            self.init(
+                kind: .highlight, label: text, point: CGPoint(x: x, y: y), p: p,
+                needsConfirmation: needsConfirmation, stage: stage, text: text,
+                width: width, height: height
             )
         case .answer(let text):
             self.init(

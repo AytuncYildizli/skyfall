@@ -17,7 +17,8 @@
       "save": "cmd+s",
       "print": "cmd+p",
       "copy": "cmd+c",
-      "paste": "cmd+v"
+      "paste": "cmd+v",
+      "cut": "cmd+x"
     },
     "com.apple.Safari": {
       "next_tab": "cmd+shift+]",
@@ -129,6 +130,7 @@
     "print": "print",
     "copy": "copy",
     "paste": "paste",
+    "cut": "cut",
     "clear": "clear the calculator"
   }
 }

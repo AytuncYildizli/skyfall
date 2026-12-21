@@ -46,11 +46,11 @@ public protocol InputPosting: AnyObject, Sendable {
     func scroll(direction: Direction, amount: Int, at point: CGPoint?)
 }
 
-/// The US/ANSI keycode table for the action vocabulary's key names.
+/// Key codes for the action vocabulary. Named keys are fixed; character keys
+/// follow the current keyboard layout, with the US/ANSI table as fallback.
 public enum KeyCodes {
-    public static func keyCode(for key: String) -> CGKeyCode? {
-        let lowered = key.lowercased()
-        switch lowered {
+    public static func namedKeyCode(for key: String) -> CGKeyCode? {
+        switch key.lowercased() {
         case "return", "enter": return 36
         case "escape", "esc": return 53
         case "delete", "backspace": return 51
@@ -60,9 +60,23 @@ public enum KeyCodes {
         case "down": return 125
         case "left": return 123
         case "right": return 124
-        default: break
+        default: return nil
         }
-        let table: [String: CGKeyCode] = [
+    }
+
+    public static func usKeyCode(for key: String) -> CGKeyCode? {
+        usTable[key.lowercased()]
+    }
+
+    public static func keyCode(for key: String) -> CGKeyCode? {
+        if let named = namedKeyCode(for: key) { return named }
+        if key.count == 1, let layout = KeyboardLayout.shared.resolve(key) {
+            return layout
+        }
+        return usKeyCode(for: key)
+    }
+
+    private static let usTable: [String: CGKeyCode] = [
             "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
             "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
             "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22,
@@ -75,8 +89,6 @@ public enum KeyCodes {
             "<": 43, "?": 44, ">": 47, "~": 50, "!": 18, "@": 19, "#": 20,
             "$": 21, "%": 23, "^": 22, "&": 26, "*": 28, "(": 25, ")": 29,
         ]
-        return table[lowered]
-    }
 
     public static func needsShiftForSymbol(_ key: String) -> Bool {
         ["+", "_", "}", "{", "\"", ":", "|", "<", "?", ">", "~", "!", "@", "#",

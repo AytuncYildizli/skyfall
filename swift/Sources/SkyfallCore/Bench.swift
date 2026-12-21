@@ -229,6 +229,9 @@ public func benchAction(_ action: PlannedAction) -> BenchAction {
     case .type(let text, _): return .type(text: text)
     case .scroll(let direction, _, _): return .scroll(dir: direction.rawValue)
     case .open(let app): return .open(app: app.name)
+    case .openURL(let url, _): return .open(app: url)
+    case .point(_, _, _, let target): return .click(label: target)
+    case .highlight(let text, _, _, _, _): return .answer(text: text)
     case .answer(let text): return .answer(text: text)
     case .decline: return .decline
     case .ask(let question): return .ask(question: question)

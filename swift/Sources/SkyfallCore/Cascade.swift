@@ -175,6 +175,8 @@ public struct ActArgs {
     public var skipInstant: Bool
     /// Round 11: the previous decision, so a short follow-up can refer back.
     public var followUp: FollowUpContext?
+    /// Last live scroll, so "more" / "again" can repeat it.
+    public var lastScroll: (direction: Direction, amount: Int)?
 
     public init(
         task: String, treeFile: URL?, image: URL?, threshold: Double, noVision: Bool,
@@ -182,7 +184,8 @@ public struct ActArgs {
         litertLib: URL?, dispatchDir: URL?, front: String? = nil, noSafetyCheck: Bool = false,
         routeThreshold: Double = ROUTE_THRESHOLD, visionCache: VisionCache? = nil,
         skipInstant: Bool = false,
-        followUp: FollowUpContext? = nil
+        followUp: FollowUpContext? = nil,
+        lastScroll: (direction: Direction, amount: Int)? = nil
     ) {
         self.visionCache = visionCache
         self.followUp = followUp
@@ -199,6 +202,7 @@ public struct ActArgs {
         self.noSafetyCheck = noSafetyCheck
         self.routeThreshold = routeThreshold
         self.skipInstant = skipInstant
+        self.lastScroll = lastScroll
     }
 }
 
@@ -281,13 +285,22 @@ func instantStep(_ command: Command, elements: [Element], keymap: Keymap?, front
         // the compound branch resolves the names instead.
         return []
     case .zoomIn, .zoomOut, .actualSize, .nextTab, .prevTab, .newTab, .closeTab,
-         .back, .forward, .reload, .find, .undo, .redo:
+         .back, .forward, .reload, .find, .undo, .redo, .copy, .paste, .cut,
+         .selectAll, .save, .print:
         guard let (name, verb) = keymapCommand(command) else { return [] }
         if let keymap, let combo = keymap.combo(bundleId: frontApp?.bundleId, command: name) {
             return [.press(combo)]
         }
         let appName = frontApp?.name ?? "this app"
         return [.decline(reason: "\(appName) has nothing to \(verb).")]
+    case .openURL(let url, let browserName):
+        var browser: AppRef?
+        if let browserName, case .found(let app) = AppIndex.shared.resolve(browserName) {
+            browser = app
+        }
+        return [.openURL(url: url, browser: browser)]
+    case .point, .highlight, .repeatLast:
+        return []
     }
 }
 
@@ -320,6 +333,19 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
     guard let parse = parseRequest(args.task) else { return nil }
     switch parse {
     case .single(let command):
+        if case .repeatLast = command {
+            guard let last = args.lastScroll else { return nil }
+            return InstantPlan(
+                steps: [.scroll(direction: last.direction, amount: last.amount, at: nil)],
+                continues: false, note: "repeat last scroll"
+            )
+        }
+        if case .point(let target) = command {
+            return guidancePlan(target: target, elements: elements, highlight: false)
+        }
+        if case .highlight(let text) = command {
+            return guidancePlan(target: text, elements: elements, highlight: true)
+        }
         // Round 11: the front app's keyword rules only apply when no other
         // app is implied; an implied app opens instead, and a frontmost
         // browser gets its address field focused instead of the keyword.
@@ -384,6 +410,54 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
             confirmation: instantConfirmation(steps, task: args.task)
         )
     }
+}
+
+/// Point or underline a target without clicking. A unique AX match wins;
+/// otherwise the cascade asks.
+func guidancePlan(target: String, elements: [Element], highlight: Bool) -> InstantPlan? {
+    if highlight {
+        let hits = PageWords.hits(of: target, in: elements)
+        guard let hit = hits.first else {
+            return InstantPlan(
+                steps: [.ask(question: "I could not find \(target) on this page.")],
+                continues: false, note: "highlight miss"
+            )
+        }
+        let element = hit.element
+        return InstantPlan(
+            steps: [.highlight(
+                text: target, x: element.x, y: element.y,
+                width: element.width, height: element.height
+            )],
+            continues: false, note: "highlight"
+        )
+    }
+    let phrase = normalizePhrase(target)
+    let matches = ruleMatches(elements, phrase: phrase.isEmpty ? target : phrase)
+    let fuzzy = matches.isEmpty
+        ? elements.enumerated().filter { _, element in
+            element.enabled && element.label.lowercased().contains(target.lowercased())
+        }.map(\.offset)
+        : matches
+    guard fuzzy.count == 1 else {
+        if fuzzy.isEmpty {
+            return InstantPlan(
+                steps: [.ask(question: "I could not find \(target) on this screen.")],
+                continues: false, note: "point miss"
+            )
+        }
+        return InstantPlan(
+            steps: [.ask(question: "Which \(target) did you mean?")],
+            continues: false, note: "point ambiguous"
+        )
+    }
+    let element = elements[fuzzy[0]]
+    return InstantPlan(
+        steps: [.point(
+            element: element, x: element.center.x, y: element.center.y, target: element.label
+        )],
+        continues: false, note: "point"
+    )
 }
 
 /// The instant plan's confirmation override: a plan carrying ⌘Q confirms by
@@ -487,7 +561,12 @@ public func containsPhrase(haystack: String, needle: String) -> Bool {
 
 /// True when the task or the picked label names an irreversible action.
 public func needsConfirmation(task: String, label: String) -> Bool {
-    IRREVERSIBLE.contains { word in
+    if isHarmlessLabel(label),
+        !IRREVERSIBLE.contains(where: { containsPhrase(haystack: task, needle: $0) })
+    {
+        return false
+    }
+    return IRREVERSIBLE.contains { word in
         containsPhrase(haystack: task, needle: word) || containsPhrase(haystack: label, needle: word)
     }
 }
@@ -501,6 +580,7 @@ public func needsConfirmation(task: String, label: String) -> Bool {
 struct VisionSource {
     var path: URL
     var display: (Double, Double)
+    var origin: (Double, Double)
     var captureDir: URL?
 }
 
@@ -509,11 +589,17 @@ func visionSource(args: ActArgs, timings: inout Timings) throws -> VisionSource 
     if let image = args.image {
         let display = try imagePixelSize(image)
         timings.captureMs = elapsedMsPublic(captureStarted)
-        return VisionSource(path: image, display: display, captureDir: nil)
+        return VisionSource(path: image, display: display, origin: (0, 0), captureDir: nil)
     }
-    let (path, dir) = try captureJPEG(maxWidth: VISION_MAX_WIDTH)
+    let screen = targetDisplay(
+        pid: NSWorkspace.shared.frontmostApplication?.processIdentifier
+    )
+    let (path, dir) = try captureJPEG(maxWidth: VISION_MAX_WIDTH, display: screen)
     timings.captureMs = elapsedMsPublic(captureStarted)
-    return VisionSource(path: path, display: try mainDisplayPoints(), captureDir: dir)
+    return VisionSource(
+        path: path, display: try displayPoints(screen),
+        origin: (screen.x, screen.y), captureDir: dir
+    )
 }
 
 /// Parse one line of model output back into a key combo: "press cmd+t",
@@ -924,6 +1010,8 @@ func treeTextAnswer(_ elements: [Element], question: String, model: any Model) t
 /// prepared as soon as the tree is known; `nil` spawns one from `args` on the
 /// first task that reaches the model stage.
 public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Decision {
+    var args = args
+    args.task = CustomWords.apply(args.task)
     let totalStarted = DispatchTime.now()
     var timings = Timings()
 
@@ -958,6 +1046,8 @@ public func cascadeDecide(
     _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?,
     model: inout (any Model)?, timings: inout Timings, totalStarted: DispatchTime
 ) throws -> Decision {
+    var args = args
+    args.task = CustomWords.apply(args.task)
     var note: String?
     let modelElements = elements.map { ModelElement(role: $0.role, label: $0.label) }
 
@@ -1204,7 +1294,9 @@ func routeTurn(
                 timings.groundMs = elapsedMsPublic(groundStarted)
                 args.visionCache?.storeGround(groundKey, point)
             }
-            let (clickX, clickY) = gridToPoints(y: point.y, x: point.x, width: source.display.0, height: source.display.1)
+            let local = gridToPoints(y: point.y, x: point.x, width: source.display.0, height: source.display.1)
+            let clickX = source.origin.0 + local.x
+            let clickY = source.origin.1 + local.y
             var result = baseDecision(
                 task: args.task, stage: .vision, element: nil,
                 click: Click(x: clickX, y: clickY), p: nil, timings: timings, note: note
@@ -1518,9 +1610,15 @@ func finish(
         decision.actions[0] = .ask(question: askQuestion(task: decision.task))
     }
     if let action = decision.actions.first {
-        decision.needsConfirmation = needsConfirmationAction(
-            task: decision.task, action: action, frontAppName: frontAppName
-        )
+        if case .type(let text, _) = action, isDeniedTypedText(text) {
+            decision.actions = [.decline(reason: "I won't type that command.")]
+            decision.needsConfirmation = false
+        } else {
+            decision.needsConfirmation = needsConfirmationAction(
+                task: decision.task, action: action, frontAppName: frontAppName,
+                focused: focusedField()
+            )
+        }
     } else {
         let label = decision.element?.label ?? ""
         decision.needsConfirmation = needsConfirmation(task: decision.task, label: label)

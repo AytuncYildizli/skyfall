@@ -38,6 +38,17 @@ public struct AppIndex: Sendable {
         "e-mail": "mail",
         "email app": "mail",
         "mail app": "mail",
+        "chrome": "google chrome",
+        "google chrome": "google chrome",
+        "vscode": "visual studio code",
+        "vs code": "visual studio code",
+        "imessage": "messages",
+        "i message": "messages",
+        "imessages": "messages",
+        "messages": "messages",
+        "my texts": "messages",
+        "my text": "messages",
+        "browser": "safari",
     ]
 
     /// Build the index. `scanDirs`/`running` exist for tests; `nil` uses the
@@ -170,7 +181,7 @@ public struct AppIndex: Sendable {
         query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return .none }
         let queryWords = query.split(separator: " ").map(String.init)
-        if let alias = AppIndex.aliases[query], !alias.isEmpty {
+        if let alias = AppIndex.aliases[query], !alias.isEmpty, alias != query {
             // Aliases resolve through the normal exact-match path.
             return resolve(alias)
         }

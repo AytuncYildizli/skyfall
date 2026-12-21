@@ -4,6 +4,10 @@ import SkyfallLiteRT
 
 // ---------------------------------------------------------------------------
 // AX walk (mirror of `ax.rs`: live walk via the AX C API)
+//
+// Attributes are read in one round trip per element. A hung app cannot stall
+// the walk: the system-wide messaging timeout is 0.25 s. Password fields
+// never contribute their value.
 // ---------------------------------------------------------------------------
 
 public struct LiveTree {
@@ -24,12 +28,43 @@ private struct RawElement {
     var size: (width: Double, height: Double)?
 }
 
+private let axMessagingTimeout: Float = 0.25
+
+private let axTimeoutOnce: Void = {
+    _ = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), axMessagingTimeout)
+}()
+
 /// Copy one AX attribute; nil value when unreadable. Swift's importer takes
 /// ownership of the +1 copy through the out parameter (no manual releases).
 private func axCopyAttribute(_ element: AXUIElement, _ attribute: String) -> (CFTypeRef?, Int32) {
     var value: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
     return (value, error.rawValue)
+}
+
+/// Several attributes in one round trip. Missing attributes are omitted.
+private func axCopyAttributes(_ element: AXUIElement, _ names: [String]) -> [String: CFTypeRef] {
+    var out: CFArray?
+    let error = AXUIElementCopyMultipleAttributeValues(
+        element, names as CFArray, AXCopyMultipleAttributeOptions(), &out
+    )
+    guard error == .success, let values = out as? [CFTypeRef], values.count == names.count else {
+        var fallback: [String: CFTypeRef] = [:]
+        for name in names {
+            let (value, code) = axCopyAttribute(element, name)
+            if code == 0, let value { fallback[name] = value }
+        }
+        return fallback
+    }
+    var result: [String: CFTypeRef] = [:]
+    for (name, value) in zip(names, values) {
+        if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError {
+            continue
+        }
+        if CFGetTypeID(value) == CFNullGetTypeID() { continue }
+        result[name] = value
+    }
+    return result
 }
 
 private func cfToString(_ value: CFTypeRef?) -> String? {
@@ -42,9 +77,8 @@ private func cfToBool(_ value: CFTypeRef?) -> Bool? {
     return (value as! NSNumber).boolValue
 }
 
-private func axValuePoint(_ element: AXUIElement, _ attribute: String) -> (Double, Double)? {
-    let (value, code) = axCopyAttribute(element, attribute)
-    guard code == 0, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+private func axPoint(_ value: CFTypeRef?) -> (Double, Double)? {
+    guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     let axValue = value as! AXValue
     guard AXValueGetType(axValue) == .cgPoint else { return nil }
     var point = CGPoint.zero
@@ -52,9 +86,8 @@ private func axValuePoint(_ element: AXUIElement, _ attribute: String) -> (Doubl
     return (Double(point.x), Double(point.y))
 }
 
-private func axValueSize(_ element: AXUIElement, _ attribute: String) -> (Double, Double)? {
-    let (value, code) = axCopyAttribute(element, attribute)
-    guard code == 0, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+private func axSize(_ value: CFTypeRef?) -> (Double, Double)? {
+    guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     let axValue = value as! AXValue
     guard AXValueGetType(axValue) == .cgSize else { return nil }
     var size = CGSize.zero
@@ -65,11 +98,15 @@ private func axValueSize(_ element: AXUIElement, _ attribute: String) -> (Double
 /// The elements whose AXValue is their label when nothing else names them.
 private let textRoles: Set<String> = ["AXTextField", "AXTextArea"]
 
+private let walkAttributes = [
+    "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue",
+    "AXValue", "AXHelp", "AXEnabled", "AXPosition", "AXSize",
+]
+
 /// The first of `attributes` whose string value is non-empty after trimming.
-private func firstLabel(_ element: AXUIElement, _ attributes: [String]) -> String? {
+private func firstLabel(_ attrs: [String: CFTypeRef], _ attributes: [String]) -> String? {
     for attribute in attributes {
-        let (value, code) = axCopyAttribute(element, attribute)
-        if code == 0, let text = cfToString(value),
+        if let text = cfToString(attrs[attribute]),
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return text
         }
@@ -80,28 +117,29 @@ private func firstLabel(_ element: AXUIElement, _ attributes: [String]) -> Strin
 /// Read one element's attributes; nil when it has no role, no label, or no
 /// frame (matching `ax::read_element`).
 private func readElement(_ element: AXUIElement) -> RawElement? {
-    let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
-    guard roleCode == 0, let role = cfToString(roleValue) else { return nil }
-
-    var subrole: String?
-    let (subroleValue, subroleCode) = axCopyAttribute(element, "AXSubrole")
-    if subroleCode == 0 { subrole = cfToString(subroleValue) }
+    let attrs = axCopyAttributes(element, walkAttributes)
+    guard let role = cfToString(attrs["AXRole"]) else { return nil }
+    let subrole = cfToString(attrs["AXSubrole"])
+    let secure = isSecureField(role: role, subrole: subrole)
 
     let isText = textRoles.contains(role) || subrole == "AXSearchField"
-    var label = firstLabel(element, ["AXTitle", "AXDescription", "AXPlaceholderValue"])
-    if label == nil, isText { label = firstLabel(element, ["AXValue"]) }
-    if label == nil { label = firstLabel(element, ["AXHelp"]) }
+    var label = firstLabel(attrs, ["AXTitle", "AXDescription", "AXPlaceholderValue"])
+    // Password fields never contribute their value, even when the role is
+    // AXTextField with a secure subrole.
+    if label == nil, isText, !secure { label = firstLabel(attrs, ["AXValue"]) }
+    if label == nil { label = firstLabel(attrs, ["AXHelp"]) }
+    if label == nil, secure { label = "Password" }
     guard let label else { return nil }
 
-    var enabled: Bool?
-    let (enabledValue, enabledCode) = axCopyAttribute(element, "AXEnabled")
-    if enabledCode == 0 { enabled = cfToBool(enabledValue) }
-
-    let position = axValuePoint(element, "AXPosition")
-    let size = axValueSize(element, "AXSize")
+    let enabled = cfToBool(attrs["AXEnabled"])
+    let position = axPoint(attrs["AXPosition"])
+    let size = axSize(attrs["AXSize"])
     guard position != nil, size != nil else { return nil }
 
-    return RawElement(role: role, subrole: subrole, label: cleanLabel(label), enabled: enabled, position: position, size: size)
+    return RawElement(
+        role: role, subrole: subrole, label: cleanLabel(label),
+        enabled: enabled, position: position, size: size
+    )
 }
 
 /// The elements of a CFArray as CFTypeRefs (empty when not an array).
@@ -184,6 +222,7 @@ private func frontmostApp() -> (name: String, pid: Int32)? {
 /// when the resolved frontmost application is that pid (the GUI overlay's own
 /// pid, so Skyfall never walks its own panels).
 public func liveTree(excludePid: Int32? = nil) throws -> LiveTree {
+    _ = axTimeoutOnce
     let started = DispatchTime.now().uptimeNanoseconds
     guard AXIsProcessTrusted() else {
         throw SkyfallError("Accessibility permission required: system settings > Privacy & Security > Accessibility")
@@ -214,6 +253,7 @@ public func liveTree(excludePid: Int32? = nil) throws -> LiveTree {
         }
         appRef = focusedApp
     }
+    AXUIElementSetMessagingTimeout(appRef, axMessagingTimeout)
 
     var window: AXUIElement?
     let (windowValue, windowCode) = axCopyAttribute(appRef, "AXFocusedWindow")

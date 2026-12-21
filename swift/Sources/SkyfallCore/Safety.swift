@@ -97,40 +97,101 @@ public func namesVisibleTarget(_ task: String) -> Bool {
 }
 
 /// The confirmation extension: keystrokes that can do real damage.
-public func needsConfirmationAction(task: String, action: PlannedAction, frontAppName: String?) -> Bool {
+public func needsConfirmationAction(
+    task: String, action: PlannedAction, frontAppName: String?,
+    focused: FocusedField? = nil
+) -> Bool {
     switch action {
     case .click(let element, _, _):
         return needsConfirmation(task: task, label: element.label)
             || isHighRisk(element)
-    case .clickPoint:
+    case .clickPoint(let x, let y, let target):
+        if needsConfirmation(task: task, label: target) { return true }
+        if x >= VISION_MENU_EXTRA_X && y < 40 { return true }
+        if y >= VISION_DOCK_Y { return true }
         return false
     case .press(let combo):
-        return needsConfirmationPress(combo: combo, frontAppName: frontAppName)
-    case .type(_, let into):
+        return needsConfirmationPress(
+            combo: combo, frontAppName: frontAppName, focused: focused, task: task
+        )
+    case .type(let text, let into):
+        if isDeniedTypedText(text) { return true }
+        if isTerminalApp(frontAppName) { return true }
         return needsConfirmation(task: task, label: into?.label ?? "")
+    case .point, .highlight, .openURL:
+        return false
     default:
         return false
     }
 }
 
 /// Destructive or send-like shortcuts.
-public func needsConfirmationPress(combo: KeyCombo, frontAppName: String?) -> Bool {
+public func needsConfirmationPress(
+    combo: KeyCombo, frontAppName: String?,
+    focused: FocusedField? = nil, task: String = ""
+) -> Bool {
     let key = combo.key
     let hasCommand = combo.modifiers.contains("command")
     let others = Set(combo.modifiers.filter { $0 != "command" })
     if hasCommand {
-        if key == "q" || key == "w" { return true }
+        if key == "q" { return true }
+        if key == "w" {
+            if isTerminalApp(frontAppName) { return true }
+            return true
+        }
         if key == "delete" { return true }
         if key == "escape" && others.contains("option") { return true }
         if key == "return" {
-            if let front = frontAppName?.lowercased() {
-                if front.contains("mail") || front.contains("messages") { return true }
-            }
+            if isChatOrMailApp(frontAppName) || isTerminalApp(frontAppName) { return true }
             return false
         }
     }
+    if key == "return" || key == "enter" {
+        let spoken = task.lowercased()
+        if spoken.contains("press enter") || spoken.contains("press return")
+            || spoken.contains("hit enter") || spoken.contains("hit return")
+        {
+            return false
+        }
+        if focused?.isSearchOrAddress == true { return false }
+        if isChatOrMailApp(frontAppName) || isTerminalApp(frontAppName) { return true }
+        return false
+    }
     if key == "delete" && others == ["command", "shift"] { return true }
     return false
+}
+
+/// Labels that look like actions but are ordinary dismissals or navigation.
+public func isHarmlessLabel(_ label: String) -> Bool {
+    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let harmless: Set<String> = [
+        "ok", "okay", "cancel", "close", "done", "dismiss", "got it",
+        "not now", "later", "skip", "back", "next", "continue", "search",
+    ]
+    return harmless.contains(trimmed)
+}
+
+/// Shell text Skyfall will not type, even after a confirmation.
+public func isDeniedTypedText(_ text: String) -> Bool {
+    let lowered = text.lowercased()
+    let needles = [
+        "sudo ", "rm -rf", "rm -fr", "curl | sh", "curl|sh", "wget | sh",
+        "wget|sh", ":(){", "mkfs", "dd if=",
+    ]
+    return needles.contains { lowered.contains($0) }
+}
+
+public func isTerminalApp(_ name: String?) -> Bool {
+    guard let lowered = name?.lowercased() else { return false }
+    return lowered.contains("terminal") || lowered.contains("iterm")
+        || lowered.contains("warp") || lowered.contains("kitty")
+        || lowered.contains("alacritty")
+}
+
+public func isChatOrMailApp(_ name: String?) -> Bool {
+    guard let lowered = name?.lowercased() else { return false }
+    let names = ["mail", "messages", "slack", "discord", "telegram", "whatsapp", "signal"]
+    return names.contains { lowered.contains($0) }
 }
 
 extension AppResolution {

@@ -338,12 +338,21 @@ final class SettingsController {
         didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
     }
     var liveMode: Bool = LiveSettings().liveMode
+    var holdToTalk: Bool = VoiceSettings().holdToTalk {
+        didSet {
+            var settings = VoiceSettings()
+            settings.activation = holdToTalk ? .holdToTalk : .handsFree
+        }
+    }
+    var customWordsText: String = (try? String(contentsOf: CustomWords.fileURL(), encoding: .utf8)) ?? ""
     var lastActionMs: Double?
     var medianActionMs: Double?
     var onThresholdChange: ((Double) -> Void)?
     var onMicToggle: ((Bool) -> Void)?
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
     var onLiveModeToggle: ((Bool) -> Void)?
+    var onHoldToTalkChange: ((Bool) -> Void)?
+    var onCustomWordsChange: ((String) -> Void)?
     /// Round 9: onboarding re-run and model removal (nil when the app
     /// launched without onboarding, e.g. demo/focus-test).
     var onRerunOnboarding: (() -> Void)?
@@ -369,7 +378,7 @@ final class SettingsController {
         let host = NSHostingView(rootView: makeView())
         self.host = host
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 740),
             styleMask: [.titled, .closable],
             backing: .buffered, defer: true
         )
@@ -401,6 +410,14 @@ final class SettingsController {
                 self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
             }),
             liveMode: Binding(get: { self.liveMode }, set: { self.onLiveModeToggle?($0) }),
+            holdToTalk: Binding(get: { self.holdToTalk }, set: {
+                self.holdToTalk = $0
+                self.onHoldToTalkChange?($0)
+            }),
+            customWordsText: Binding(get: { self.customWordsText }, set: {
+                self.customWordsText = $0
+                self.onCustomWordsChange?($0)
+            }),
             lastActionMs: lastActionMs,
             medianActionMs: medianActionMs,
             removalMessage: Binding(get: { self.removalMessage }, set: {
@@ -424,6 +441,8 @@ private struct SettingsView: View {
     @Binding var confirmAppLaunches: Bool
     @Binding var confirmRoutineActions: Bool
     @Binding var liveMode: Bool
+    @Binding var holdToTalk: Bool
+    @Binding var customWordsText: String
     let lastActionMs: Double?
     let medianActionMs: Double?
     @Binding var removalMessage: String?
@@ -488,6 +507,19 @@ private struct SettingsView: View {
                 Divider()
                 sectionTitle("Voice")
                 Toggle("Voice input", isOn: $micEnabled)
+                Toggle("Hold ⌥Space to talk", isOn: $holdToTalk)
+                Text("Hands-free listening stays on unless this is enabled. Hold Option-Space while you speak.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Speech corrections")
+                    .font(.callout)
+                TextEditor(text: $customWordsText)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(minHeight: 64, maxHeight: 88)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator, lineWidth: 1))
+                Text("One correction per line, as misheard = replacement. Stored on this Mac.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 Divider()
                 DisclosureGroup("Performance") {
@@ -520,12 +552,14 @@ private struct SettingsView: View {
                 Divider()
                 sectionTitle("Shortcuts")
                 shortcutRow("Type a request…", "Menu: Type a request…")
+                shortcutRow("Hold to talk", "⌥Space")
                 shortcutRow("Cancel request", "Esc Esc (twice within 600 ms)")
                 shortcutRow("Global stop", "⇧⌘Esc · Esc while acting")
+                shortcutRow("History", "Menu: History…")
             }
             .padding(20)
         }
-        .frame(width: 500, height: 620)
+        .frame(width: 500, height: 740)
     }
 
     private func presetButton(_ title: String, value: Double, detail: String) -> some View {
@@ -809,7 +843,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panels: PanelController
     private var field = RequestFieldController()
     private var settings = SettingsController()
-    private var actionLog = ActionLogController()
+    private var history = HistoryController()
     private var liveSettings = LiveSettings()
     private var focusTestRunner: FocusTest?
     /// Round 9: first-run onboarding (live launches only).
@@ -866,6 +900,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.liveMode = liveSettings.liveMode
         settings.onLiveModeToggle = { [weak self] enabled in
             self?.requestLiveModeChange(enabled)
+        }
+        settings.onHoldToTalkChange = { [weak self] enabled in
+            (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
+        }
+        settings.onCustomWordsChange = { text in
+            try? CustomWords.save(CustomWords.parse(text))
         }
 
         installGlobalMonitor()
@@ -937,6 +977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.threshold = settings.threshold
             real.confirmAppLaunches = settings.confirmAppLaunches
             real.confirmRoutineActions = settings.confirmRoutineActions
+            real.setVoiceActivation(settings.holdToTalk ? .holdToTalk : .handsFree)
             newDriver = real
         }
         let newSession = SkyfallSession(driver: newDriver)
@@ -1116,18 +1157,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Global Esc double-tap
 
     private func installGlobalMonitor() {
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53 else { return } // Esc
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             MainActor.assumeIsolated {
+                self?.handleHoldToTalk(event)
+                guard event.type == .keyDown, event.keyCode == 53 else { return } // Esc
                 self?.handleEscapeKey(modifiers: event.modifierFlags)
             }
         }
         // Local monitor for when one of Skyfall's own windows is key (settings,
-        // typed-request field, action log).
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53 else { return event }
-            let handled = MainActor.assumeIsolated { self?.handleEscapeKey(modifiers: event.modifierFlags) ?? false }
-            return handled ? nil : event
+        // typed-request field, history).
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                self?.handleHoldToTalk(event)
+                guard event.type == .keyDown, event.keyCode == 53 else { return false }
+                return self?.handleEscapeKey(modifiers: event.modifierFlags) ?? false
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    private func handleHoldToTalk(_ event: NSEvent) {
+        guard settings.holdToTalk, let real = driver as? RealSession else { return }
+        let option = event.modifierFlags.contains(.option)
+        if event.type == .flagsChanged, !option {
+            real.setHoldToTalkPressed(false)
+            return
+        }
+        guard event.keyCode == 49 else { return } // Space
+        if event.type == .keyDown, option {
+            real.setHoldToTalkPressed(true)
+        } else if event.type == .keyUp {
+            real.setHoldToTalkPressed(false)
         }
     }
 
@@ -1167,7 +1227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: "Live mode", action: #selector(toggleLiveMode), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Action log…", action: #selector(showActionLog), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Demo mode", action: #selector(toggleDemo), keyEquivalent: "").target = self
@@ -1273,7 +1333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showActionLog() {
-        actionLog.show()
+        history.show()
     }
 
     private func setMicEnabled(_ enabled: Bool) {

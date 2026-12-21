@@ -136,6 +136,9 @@ private func stepTitle(_ action: PlannedAction) -> String {
     case .type(let text, _): return "Type \"\(text)\""
     case .scroll(let direction, _, _): return "Scroll \(direction.rawValue)"
     case .open(let app): return "Open \(app.name)"
+    case .openURL(let url, _): return "Open \(url)"
+    case .point(_, _, _, let target): return "Point at \(target)"
+    case .highlight(let text, _, _, _, _): return "Highlight \(text)"
     case .answer: return "Answer"
     case .decline: return "Decline"
     case .ask: return "Ask"
@@ -154,6 +157,9 @@ private func liveActionSignature(_ action: PlannedAction) -> String {
     case .scroll(let direction, let amount, _):
         return "scroll:\(direction.rawValue):\(amount)"
     case .open(let app): return "open:\(app.bundleId)"
+    case .openURL(let url, let browser): return "openURL:\(url):\(browser?.bundleId ?? "")"
+    case .point(_, let x, let y, let target): return "point:\(Int(x)),\(Int(y)):\(target)"
+    case .highlight(let text, let x, let y, _, _): return "highlight:\(text):\(Int(x)),\(Int(y))"
     case .answer(let text): return "answer:\(text)"
     case .decline(let reason): return "decline:\(reason)"
     case .ask(let question): return "ask:\(question)"
@@ -172,6 +178,11 @@ private func livePerformedSummary(_ action: PlannedAction) -> String {
     case .scroll(let direction, let amount, _):
         return "scroll \(direction.rawValue) \(amount)"
     case .open(let app): return "open \(app.name)"
+    case .openURL(let url, let browser):
+        if let browser { return "open \(url) in \(browser.name)" }
+        return "open \(url)"
+    case .point(_, _, _, let target): return "point at \(target)"
+    case .highlight(let text, _, _, _, _): return "highlight \(text)"
     case .answer(let text): return "answer \(text)"
     case .decline(let reason): return "decline \(reason)"
     case .ask(let question): return "ask \(question)"
@@ -203,6 +214,9 @@ private func actionSummary(_ action: PlannedAction) -> String {
     case .type(let text, _): return "Proposed: type \"\(text)\""
     case .scroll(let direction, _, _): return "Proposed: scroll \(direction.rawValue)"
     case .open(let app): return "Proposed: open \(app.name)"
+    case .openURL(let url, _): return "Proposed: open \(url)"
+    case .point(_, _, _, let target): return "Proposed: point at \(target)"
+    case .highlight(let text, _, _, _, _): return "Proposed: highlight \(text)"
     case .answer(let text):
         return "Answer: \(text.split(separator: "\n").first.map(String.init) ?? text)"
     case .decline(let reason): return "Declined: \(reason)"
@@ -232,6 +246,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// still confirmed by the cascade regardless of these preferences.
     public var confirmAppLaunches = false
     public var confirmRoutineActions = false
+    /// Hands-free is the default; hold-to-talk listens only while ⌥Space is held.
+    public var voiceSettings = VoiceSettings()
+    private var holdToTalkPressed = false
+    private var lastScrollMemory: (direction: Direction, amount: Int)?
+    private var prefetchingTree = false
     /// The thumbnail provider: `TargetReader.thumbnail` in production, a test's
     /// image in tests. A provider set alongside the fixture-tree or front-app
     /// override still captures — the override is the test seam.
@@ -408,6 +427,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     // MARK: SessionDriver
 
     public func start() async {
+        KeyboardLayout.shared.startObserving()
         if liveMode {
             if configureLiveTap() {
                 send(.liveMode(true))
@@ -508,6 +528,30 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             result: released > 0 ? "stopped (released \(released) held input)" : "stopped"
         ))
         finish(active, .cancelled)
+    }
+
+    public func setVoiceActivation(_ activation: VoiceActivation) {
+        voiceSettings.activation = activation
+        withLock { holdToTalkPressed = false }
+        if activation == .holdToTalk {
+            send(.statusText("Hold ⌥Space to talk"))
+        }
+    }
+
+    public func setHoldToTalkPressed(_ pressed: Bool) {
+        guard voiceSettings.holdToTalk else { return }
+        let changed = withLock { () -> Bool in
+            let was = holdToTalkPressed
+            holdToTalkPressed = pressed
+            return was != pressed
+        }
+        guard changed else { return }
+        if pressed {
+            send(.statusText("Listening…"))
+            prefetchTree()
+        } else {
+            flushHoldToTalk()
+        }
     }
 
     public func setMicEnabled(_ enabled: Bool) {
@@ -747,13 +791,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var segments = [(start: Int, samples: [Float])]()
         var partial: [Float]?
         var generation = 0
+        let holdBlocked = voiceSettings.holdToTalk && !withLock({ holdToTalkPressed })
+        var shouldPrefetch = false
 
         withLock {
             if now - lastLevelMs >= 33 {
                 lastLevelMs = now
-                send(.inputLevel(rms))
+                send(.inputLevel(holdBlocked ? 0 : rms))
             }
             guard let voice else { return }
+            if holdBlocked { return }
             if timeline == nil {
                 timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
             }
@@ -788,6 +835,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 if speaking {
                     speechBuffered = true
                     lastSpeakingMs = now
+                    shouldPrefetch = true
                 }
                 // Inside a speech segment, or within the endpoint's silence
                 // threshold plus one cadence tick of it: keep the partial
@@ -832,6 +880,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
         }
 
+        if shouldPrefetch { prefetchTree() }
+
         if let partial {
             let generationValue = generation
             segmentQueue.async { [weak self] in
@@ -870,7 +920,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             guard let timeline else { return }
             let at = timeline.mark(started)
-            timeline.notePartial(at: at, decodeMs: decodeMs, text: text, textEnabled: StageLog.shared.textEnabled)
+            let logged = SkyfallCore.redactIfSecureSpeech(text, spoken: true)
+            timeline.notePartial(at: at, decodeMs: decodeMs, text: logged, textEnabled: StageLog.shared.textEnabled)
             let normalized = SkyfallVoice.normalizeText(text)
             if !normalized.isEmpty, normalized == lastPartialText {
                 samePartialCount += 1
@@ -893,7 +944,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // A held fragment keeps showing as the live transcript until it is
         // joined or released (round 10b item 1).
         let heldText = withLock { heldFragment?.text }
-        send(.transcriptPartial(heldText ?? text))
+        let shown = SkyfallCore.redactIfSecureSpeech(heldText ?? text, spoken: true)
+        send(.transcriptPartial(shown))
+        if shown == SkyfallCore.PASSWORD_REDACTION { return }
         guard stable else { return }
         // Speculate and close early only on a complete request: a stable
         // fragment ("open calculator") of a longer one must not decide, and
@@ -985,7 +1038,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     threshold: threshold, noVision: true, shortlist: nil,
                     model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
                     litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
-                    followUp: currentFollowUpContext()
+                    followUp: currentFollowUpContext(),
+                    lastScroll: withLock { lastScrollMemory }
                 ),
                 elements: elements, frontApp: frontApp, model: &model,
                 timings: &timings, totalStarted: DispatchTime.now()
@@ -1011,13 +1065,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         withLock {
             timeline?.noteFinal(
                 at: started, decodeMs: decodeMs,
-                text: trimmed, textEnabled: StageLog.shared.textEnabled
+                text: SkyfallCore.redactIfSecureSpeech(trimmed, spoken: true),
+                textEnabled: StageLog.shared.textEnabled
             )
             lastPartialText = nil
             samePartialCount = 0
             earlyEndpointTriggered = false
         }
-        send(.transcriptFinal(trimmed))
+        let display = SkyfallCore.redactIfSecureSpeech(trimmed, spoken: true)
+        send(.transcriptFinal(display))
         let spoken = trimmed.lowercased().trimmingCharacters(in: .punctuationCharacters)
         if let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) {
             if ["yes", "confirm", "do it", "go ahead"].contains(spoken) {
@@ -1042,11 +1098,51 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // not a request (round 10b item 1). Checked before the active-request
         // drop: a pending confirmation keeps its request active.
         if consumeAnswer(trimmed) { return }
+        if display == SkyfallCore.PASSWORD_REDACTION {
+            send(.statusText("Type passwords yourself; voice is not used for password fields."))
+            withLock { sealTimelineLocked(reason: "password") }
+            return
+        }
         if let active = withLock({ request }) {
             vadDebugLog("segment: request already active, dropped (active \(active.info.id.prefix(8)): \(active.info.text.prefix(30)))")
             return
         }
         routeFinal(trimmed)
+    }
+
+    private func prefetchTree() {
+        let already = withLock { () -> Bool in
+            if prefetchingTree { return true }
+            prefetchingTree = true
+            return false
+        }
+        guard !already, treeFileOverride == nil else {
+            if treeFileOverride != nil { withLock { prefetchingTree = false } }
+            return
+        }
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            let target = await TargetReader.read(excludePid: self.ownPid)
+            _ = try? self.treeFreshness.liveTree(frontPid: target.pid, excludePid: self.ownPid)
+            self.withLock { self.prefetchingTree = false }
+        }
+    }
+
+    private func flushHoldToTalk() {
+        let segment: [Float]? = withLock {
+            guard let voice else { return nil }
+            guard let flushed = voice.vad.flush(), !flushed.samples.isEmpty else { return nil }
+            timeline?.noteSegment(
+                startSample: flushed.start,
+                endSample: flushed.start + flushed.samples.count
+            )
+            if let timeline { timeline.noteEndpoint(at: timeline.mark(uptimeMs())) }
+            return flushed.samples
+        }
+        if let segment {
+            segmentQueue.async { [weak self] in self?.processSegment(segment) }
+        }
+        send(.statusText("Hold ⌥Space to talk"))
     }
 
     // MARK: Filler gate and fragment joining (round 10b item 1)
@@ -1186,7 +1282,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// Start a request from typed text or a final transcript.
     public func submitRequest(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = SkyfallCore.CustomWords.apply(
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
         guard !trimmed.isEmpty else { return }
         guard let (active, speculative) = withLock({ () -> (ActiveRequest, SpeculativeJob?)? in
             if request != nil { return nil }
@@ -1413,7 +1511,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                         shortlist: nil,
                         model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
                         litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
-                        followUp: currentFollowUpContext()
+                        followUp: currentFollowUpContext(),
+                        lastScroll: withLock { lastScrollMemory }
                     ),
                     elements: elements, frontApp: frontApp, model: &model,
                     timings: &timings, totalStarted: DispatchTime.now()
@@ -1461,11 +1560,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             } ?? false)
         if !decision.needsConfirmation, let firstAction = decision.actions.first {
             switch firstAction {
-            case .open:
+            case .open, .openURL:
                 decision.needsConfirmation = confirmAppLaunches
             case .click, .clickPoint, .press, .type, .scroll:
                 decision.needsConfirmation = confirmRoutineActions
-            case .answer, .decline, .ask:
+            case .point, .highlight, .answer, .decline, .ask:
                 break
             }
         }
@@ -1787,9 +1886,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // still need a hardware confirmation.
             let first = task.lowercased().split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
             return first != "close"
-        case .click, .press, .type:
+        case .click, .clickPoint, .press, .type:
             return SkyfallCore.needsConfirmationAction(
-                task: task, action: action, frontAppName: frontAppName
+                task: task, action: action, frontAppName: frontAppName,
+                focused: SkyfallCore.focusedField()
             )
         default:
             return false
@@ -1798,11 +1898,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private func livePrefRequiresConfirmation(_ action: PlannedAction) -> Bool {
         switch action {
-        case .open:
+        case .open, .openURL:
             return confirmAppLaunches
         case .click, .clickPoint, .press, .type, .scroll:
             return confirmRoutineActions
-        case .answer, .decline, .ask:
+        case .point, .highlight, .answer, .decline, .ask:
             return false
         }
     }
@@ -1825,6 +1925,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return "scroll \(direction.rawValue) \(amount) in \(app)"
         case .open(let appRef):
             return "open \(appRef.name)"
+        case .openURL(let url, _):
+            return "open \(url)"
+        case .point(_, _, _, let target):
+            return "point at \(target)"
+        case .highlight(let text, _, _, _, _):
+            return "highlight \(text)"
         case .answer, .decline, .ask:
             return "complete the request"
         }
@@ -1848,6 +1954,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return ConfirmationDetails(action: "Scroll \(direction.rawValue) \(amount)", target: "the page", app: app)
         case .open(let appRef):
             return ConfirmationDetails(action: "Open", target: appRef.name, app: app)
+        case .openURL(let url, _):
+            return ConfirmationDetails(action: "Open", target: url, app: app)
+        case .point(_, _, _, let target):
+            return ConfirmationDetails(action: "Point", target: "\"\(target)\"", app: app)
+        case .highlight(let text, _, _, _, _):
+            return ConfirmationDetails(action: "Highlight", target: "\"\(text)\"", app: app)
         case .answer, .decline, .ask:
             return ConfirmationDetails(action: "Complete", target: "the request", app: app)
         }
@@ -1861,6 +1973,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .type(let text, _): return "Typing \"\(text)\"…"
         case .scroll(let direction, _, _): return "Scrolling \(direction.rawValue)…"
         case .open(let app): return "Opening \(app.name)…"
+        case .openURL(let url, _): return "Opening \(url)…"
+        case .point(_, _, _, let target): return "Pointing at \(target)…"
+        case .highlight(let text, _, _, _, _): return "Highlighting \(text)…"
         case .answer, .decline, .ask: return "Finishing…"
         }
     }
@@ -2129,9 +2244,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if afterTree.generation != generation || afterTree.paused || afterTree.cancelled {
             throw LiveVerifyError.interrupted
         }
-        if case .open = action {
-            return
-        }
+        if case .open = action { return }
+        if case .openURL = action { return }
+        if case .point = action { return }
+        if case .highlight = action { return }
         if isConversational(action) { return }
         guard liveFrontAppMatches(expectedName: expectedName, expectedPid: expectedPid) else {
             throw LiveVerifyError.failed("the front app changed")
@@ -2141,6 +2257,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .click(let element, _, _): targetElement = element
         case .type(_, let into): targetElement = into
         case .scroll(_, _, let at): targetElement = at
+        case .point(let element, _, _, _): targetElement = element
         default: targetElement = nil
         }
         guard let targetElement else { return }
@@ -2169,14 +2286,31 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         _ action: PlannedAction, active: ActiveRequest
     ) async -> LivePostResult {
         let input = liveInput()
+        let pid = active.withLock { $0.expectedPid }
+        let liveAX = screenProbeOverride == nil && pid > 0
         switch action {
-        case .click(_, let x, let y), .clickPoint(let x, let y, _):
+        case .click(let element, let x, let y):
+            if liveAX, AXActions.press(at: CGPoint(x: x, y: y), pid: pid_t(pid), label: element.label) {
+                return LivePostResult(ok: true, message: "pressed")
+            }
+            input.click(at: CGPoint(x: x, y: y))
+            return LivePostResult(ok: true, message: "clicked")
+        case .clickPoint(let x, let y, let target):
+            if liveAX, AXActions.press(at: CGPoint(x: x, y: y), pid: pid_t(pid), label: target) {
+                return LivePostResult(ok: true, message: "pressed")
+            }
             input.click(at: CGPoint(x: x, y: y))
             return LivePostResult(ok: true, message: "clicked")
         case .press(let combo):
             input.press(combo)
             return LivePostResult(ok: true, message: "pressed")
         case .type(let text, let into):
+            if SkyfallCore.isDeniedTypedText(text) {
+                return LivePostResult(ok: false, message: "refused to type that command")
+            }
+            if liveAX, let into, AXActions.insert(text, into: into, pid: pid_t(pid)) {
+                return LivePostResult(ok: true, message: "typed")
+            }
             if let into {
                 let c = Self.center(into)
                 input.click(at: CGPoint(x: c.x, y: c.y))
@@ -2189,6 +2323,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 return CGPoint(x: c.x, y: c.y)
             }
             input.scroll(direction: direction, amount: max(1, amount), at: point)
+            withLock { lastScrollMemory = (direction, amount) }
             return LivePostResult(ok: true, message: "scrolled")
         case .open(let app):
             let opened: LiveOpenedApp
@@ -2202,14 +2337,36 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     $0.expectedAppName = app.name
                     if let pid = opened.pid, pid > 0 { $0.expectedPid = pid }
                 }
-                if screenProbeOverride == nil, let pid = opened.pid, pid > 0 {
-                    treeFreshness.observeApp(pid_t(pid))
+                if screenProbeOverride == nil, let openedPid = opened.pid, openedPid > 0 {
+                    treeFreshness.observeApp(pid_t(openedPid))
+                    _ = AXActions.waitForWindow(
+                        pid: pid_t(openedPid),
+                        cancelled: { active.cancelled.isSet }
+                    )
                 }
             }
             return LivePostResult(
                 ok: opened.ok,
                 message: opened.message.isEmpty ? "open \(app.name)" : opened.message
             )
+        case .openURL(let url, let browser):
+            if let browser {
+                let opened = liveAppOpener != nil ? await liveAppOpener!(browser) : await openApplication(browser)
+                if opened.ok, screenProbeOverride == nil, let openedPid = opened.pid, openedPid > 0 {
+                    _ = AXActions.waitForWindow(pid: pid_t(openedPid), cancelled: { active.cancelled.isSet })
+                    active.withLock {
+                        $0.expectedAppName = browser.name
+                        $0.expectedPid = openedPid
+                    }
+                }
+            }
+            guard let parsed = URL(string: url) else {
+                return LivePostResult(ok: false, message: "could not open \(url)")
+            }
+            let ok = NSWorkspace.shared.open(parsed)
+            return LivePostResult(ok: ok, message: ok ? "opened \(url)" : "could not open \(url)")
+        case .point, .highlight:
+            return LivePostResult(ok: true, message: "shown")
         case .answer, .decline, .ask:
             return LivePostResult(ok: true, message: "finished")
         }
@@ -2248,14 +2405,31 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         switch action {
         case .click(let element, _, _): target = element.label
         case .clickPoint(_, _, let name): target = name
-        case .type(let text, let into): target = into?.label ?? text
+        case .type(let text, let into):
+            if into?.role == "AXSecureTextField" || SkyfallCore.focusedFieldIsSecure() {
+                target = SkyfallCore.PASSWORD_REDACTION
+            } else {
+                target = into?.label ?? text
+            }
         case .scroll(_, _, let at): target = at?.label
         case .open(let app): target = app.name
+        case .openURL(let url, _): target = url
+        case .point(_, _, _, let name): target = name
+        case .highlight(let text, _, _, _, _): target = text
         case .press(let combo): target = combo.display
         case .answer, .decline, .ask: target = nil
         }
+        let loggedAction: String
+        if case .type = action,
+            SkyfallCore.focusedFieldIsSecure()
+                || (target == SkyfallCore.PASSWORD_REDACTION)
+        {
+            loggedAction = "type \(SkyfallCore.PASSWORD_REDACTION)"
+        } else {
+            loggedAction = action.description
+        }
         actionLog.record(ActionLogEntry(
-            request: active.info.text, action: action.description,
+            request: active.info.text, action: loggedAction,
             target: target, app: appName, result: result
         ))
     }
@@ -2345,7 +2519,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     threshold: threshold, noVision: false, shortlist: nil,
                     model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
                     litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
-                    skipInstant: skipInstant
+                    skipInstant: skipInstant,
+                    lastScroll: withLock { lastScrollMemory }
                 ),
                 elements: elements, frontApp: frontApp, model: &model,
                 timings: &timings, totalStarted: DispatchTime.now()
@@ -2591,6 +2766,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         switch action {
         case .click(let element, _, _): return element.label
         case .open(let app): return app.name
+        case .openURL(let url, _): return url
+        case .point(_, _, _, let target): return target
         default: return nil
         }
     }
