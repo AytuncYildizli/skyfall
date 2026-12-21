@@ -1543,10 +1543,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setMicEnabled(_ enabled: Bool) {
         settings.micEnabled = enabled
-        if let real = driver as? RealSession {
+        // Update the store snapshot directly so the UI and menu reflect
+        // the change immediately. The session's setMicEnabled updates its
+        // own snapshot but events don't carry micEnabled, so the store
+        // would otherwise stay stale.
+        store.snapshot.micEnabled = enabled
+        if let session {
+            session.setMicEnabled(enabled)
+        } else if let real = driver as? RealSession {
             real.setMicEnabled(enabled)
-        } else {
-            store.snapshot.micEnabled = enabled
         }
     }
 
