@@ -45,11 +45,14 @@ Every later build re-verifies those hashes before embedding.
 ## 2. Icon (first time or after an icon change)
 
 ```sh
-scripts/make_icon.sh                # assets/app_icon.png -> assets/AppIcon.icns
+scripts/make_icon.sh                # assets/app_icon.svg -> assets/AppIcon.icns
 ```
 
-Writes the inspectable intermediate `build/icon/AppIcon-1024.png` next to the
-iconset. Commit `assets/` when the icon changes; `build/` is gitignored.
+Rasterises the SVG tile, fits the body to the 824x824 macOS grid on a
+1024x1024 canvas, and writes the inspectable intermediate
+`build/icon/AppIcon-1024.png` next to the iconset. Also refreshes
+`assets/app_icon.png` and `docs/images/app-icon.png`. Commit `assets/` and
+`docs/images/app-icon.png` when the icon changes; `build/` is gitignored.
 
 ## 3. Build the app
 
