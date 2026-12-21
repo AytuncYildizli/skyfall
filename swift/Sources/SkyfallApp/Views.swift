@@ -152,7 +152,7 @@ public struct SkyfallBarView: View {
                 .accessibilityLabel(offer.label)
             }
 
-            if snapshot.request != nil || snapshot.paused {
+            if snapshot.state == .acting || snapshot.state == .stopping || snapshot.paused {
                 StopButtonView(onStop: onStop)
             }
         }
