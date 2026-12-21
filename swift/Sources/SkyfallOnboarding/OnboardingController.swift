@@ -174,11 +174,17 @@ public final class OnboardingController {
             state.setDownloadStatus(.running(progress: nil), for: artifact.id)
             do {
                 try await manager.fetch(artifact, modelsRoot: modelsRoot, token: token)
-                try manager.install(artifact, modelsRoot: modelsRoot)
+                // Extracting the voice archive takes seconds: off the main actor.
+                let (manager, root) = (manager, modelsRoot)
+                try await Task.detached(priority: .userInitiated) {
+                    try manager.install(artifact, modelsRoot: root)
+                }.value
                 state.setDownloadStatus(.verified, for: artifact.id)
             } catch is CancellationError {
-                // Paused mid-stream: the partial stays on disk for resume.
+                // Paused mid-stream: the partial stays on disk for resume, and
+                // the artifacts after it wait too.
                 state.setDownloadStatus(.running(progress: nil), for: artifact.id)
+                return DownloadRunResult(verified: false, error: nil)
             } catch {
                 state.setDownloadStatus(.failed(describe(error)), for: artifact.id)
                 lastError = error

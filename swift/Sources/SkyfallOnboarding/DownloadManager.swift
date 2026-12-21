@@ -96,10 +96,13 @@ public final class DownloadManager: @unchecked Sendable {
             .appendingPathComponent(artifact.id)
     }
 
-    /// Free space needed: staging plus the installed copy, both on the model
-    /// volume, plus a 10% margin.
-    private func requiredBytes(for artifact: ModelArtifact) -> Int64 {
-        artifact.bytes * 2 + artifact.bytes / 10
+    /// Free space still needed, with a 10% margin: the rest of the download,
+    /// plus the extracted copy for an archive. A single file is moved into
+    /// place on the same volume, so it never exists twice.
+    private func requiredBytes(for artifact: ModelArtifact, staged: Int64) -> Int64 {
+        let remaining = artifact.bytes - staged
+        let extracted = artifact.archive == nil ? 0 : artifact.bytes
+        return remaining + extracted + artifact.bytes / 10
     }
 
     // MARK: Installed check
@@ -190,16 +193,26 @@ public final class DownloadManager: @unchecked Sendable {
         let stagingDir = staging.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
-        let partialSize = (try? FileManager.default.attributesOfItem(atPath: staging.path)[.size] as? Int64) ?? 0
-        var startOffset = partialSize ?? 0
+        var startOffset = (try? FileManager.default.attributesOfItem(atPath: staging.path)[.size] as? Int64) ?? 0
+        if startOffset > artifact.bytes {
+            try? FileManager.default.removeItem(at: staging)
+            startOffset = 0
+        }
 
         emitPhase(.checkingSpace)
         // The staging folder, not the model root: on a first run the root does
         // not exist until something is installed. Both are on one volume.
         let free = try space.freeBytes(at: stagingDir)
-        let required = requiredBytes(for: artifact)
+        let required = requiredBytes(for: artifact, staged: startOffset)
         guard free >= required else {
             throw ManagerError.insufficientSpace(free: free, required: required)
+        }
+
+        // Everything arrived in an earlier run that stopped before the install.
+        // Asking for the bytes after the last one is an error (416).
+        if startOffset == artifact.bytes {
+            try verifyStaged(artifact, at: staging)
+            return
         }
 
         guard let sourceURL = URL(string: artifact.url) else {
@@ -215,7 +228,7 @@ public final class DownloadManager: @unchecked Sendable {
 
         if startOffset == 0 {
             try? FileManager.default.removeItem(at: staging)
-            try FileManager.default.createFile(atPath: staging.path, contents: nil)
+            FileManager.default.createFile(atPath: staging.path, contents: nil)
         }
         let handle = try FileHandle(forWritingTo: staging)
         defer { try? handle.close() }
@@ -257,6 +270,10 @@ public final class DownloadManager: @unchecked Sendable {
             throw CancellationError()
         }
 
+        try verifyStaged(artifact, at: staging)
+    }
+
+    private func verifyStaged(_ artifact: ModelArtifact, at staging: URL) throws {
         // Verify the whole file (the streamed digest plus the partial hash
         // would do the same; re-hashing from disk keeps one code path).
         emitPhase(.verifying)
@@ -271,6 +288,8 @@ public final class DownloadManager: @unchecked Sendable {
             )
             throw ManagerError.checksumMismatch(expected: artifact.sha256, actual: actual)
         }
+        // Paused while hashing: the complete file stays staged.
+        if cancelRequested.withLock({ $0 }) { throw CancellationError() }
     }
 
     /// SHA-256 of a file, streamed in 1 MB chunks. `progress` reports the
@@ -322,14 +341,20 @@ public final class DownloadManager: @unchecked Sendable {
         }
         let fileManager = FileManager.default
 
-        if let archive = artifact.archive {
+        if artifact.archive != nil {
             // Archives carry a single top-level directory; `dest` is the
-            // directory it is extracted into, relative to the model root.
-            let destDirectory = modelsRoot.appendingPathComponent(artifact.dest)
-            try fileManager.createDirectory(at: destDirectory, withIntermediateDirectories: true)
+            // directory it lands in, relative to the model root. Extract next
+            // to the staged file and move the result: a folder that holds
+            // files counts as installed, so a half-extracted one must never
+            // be at the destination.
+            let installed = installedURL(artifact, modelsRoot: modelsRoot)
+            let unpacked = staging.appendingPathExtension("unpacked")
+            try? fileManager.removeItem(at: unpacked)
+            try fileManager.createDirectory(at: unpacked, withIntermediateDirectories: true)
+            defer { try? fileManager.removeItem(at: unpacked) }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            process.arguments = ["-xjf", staging.path, "-C", destDirectory.path]
+            process.arguments = ["-xjf", staging.path, "-C", unpacked.path]
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             try process.run()
@@ -337,6 +362,17 @@ public final class DownloadManager: @unchecked Sendable {
             guard process.terminationStatus == 0 else {
                 throw ManagerError.extractionFailed(process.terminationStatus)
             }
+            let content = unpacked.appendingPathComponent(installed.lastPathComponent)
+            guard fileManager.fileExists(atPath: content.path) else {
+                throw ManagerError.extractionFailed(-1)
+            }
+            try fileManager.createDirectory(
+                at: installed.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            if fileManager.fileExists(atPath: installed.path) {
+                try fileManager.removeItem(at: installed)
+            }
+            try fileManager.moveItem(at: content, to: installed)
             try? fileManager.removeItem(at: staging)
         } else {
             let dest = modelsRoot.appendingPathComponent(artifact.dest)
@@ -348,7 +384,7 @@ public final class DownloadManager: @unchecked Sendable {
                 // passed its checksum, and the existing destination may be a
                 // hard link to a developer copy whose other name must survive.
                 // removeItem would unlink that name with it.
-                try fileManager.replaceItemAt(dest, withItemAt: staging)
+                _ = try fileManager.replaceItemAt(dest, withItemAt: staging)
             } else {
                 try fileManager.moveItem(at: staging, to: dest)
             }
@@ -373,6 +409,9 @@ private final class DownloadTaskDelegate: NSObject, URLSessionDataDelegate {
 
     private var startedAt = Date()
     private var lastEmit = Date.distantPast
+    /// Why this delegate refused the response; a refusal cancels the task,
+    /// which must not read as a pause.
+    private var refusal: Error?
     var completion: CheckedContinuation<Void, Error>?
 
     init(
@@ -399,20 +438,23 @@ private final class DownloadTaskDelegate: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        guard let http = response as? HTTPURLResponse else {
+        let resumed = startOffset > 0
+        // Anything but the file itself (an error page, a rate limit) leaves
+        // the partial alone, so a retry still resumes it.
+        guard let http = response as? HTTPURLResponse,
+              http.statusCode == 200 || (resumed && http.statusCode == 206)
+        else {
+            refusal = DownloadManager.ManagerError.unexpectedStatus(
+                (response as? HTTPURLResponse)?.statusCode ?? -1
+            )
             completionHandler(.cancel)
             return
         }
-        let resumed = startOffset > 0
         if resumed && http.statusCode != 206 {
             // The server ignored the Range: restart from zero.
             startOffset = 0
             received = 0
             try? handle.truncate(atOffset: 0)
-        }
-        if !resumed && http.statusCode == 206 {
-            completionHandler(.cancel)
-            return
         }
         completionHandler(.allow)
     }
@@ -441,6 +483,10 @@ private final class DownloadTaskDelegate: NSObject, URLSessionDataDelegate {
         try? handle.synchronize()
         guard let completion else { return }
         self.completion = nil
+        if let refusal {
+            completion.resume(throwing: refusal)
+            return
+        }
         if let error {
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {

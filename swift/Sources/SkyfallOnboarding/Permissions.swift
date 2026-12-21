@@ -94,15 +94,18 @@ public final class Permissions: @unchecked Sendable {
 
     // MARK: Relaunch
 
-    /// Relaunch Skyfall (screen recording grants apply on the next launch):
-    /// open the bundle, then terminate.
+    /// Relaunch Skyfall (screen recording grants apply on the next launch).
+    /// Without a new instance macOS only activates this one, which then
+    /// quits and never comes back; quit once the new one has started.
+    @MainActor
     public func relaunch() {
-        NSWorkspace.shared.open(
-            [Bundle.main.bundleURL],
-            withApplicationAt: Bundle.main.bundleURL,
-            configuration: NSWorkspace.OpenConfiguration(),
-            completionHandler: nil
-        )
-        NSApp.terminate(nil)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(
+            at: Bundle.main.bundleURL, configuration: configuration
+        ) { _, error in
+            guard error == nil else { return }
+            Task { @MainActor in NSApp.terminate(nil) }
+        }
     }
 }

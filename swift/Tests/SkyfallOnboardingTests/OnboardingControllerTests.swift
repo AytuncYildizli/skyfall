@@ -40,11 +40,13 @@ final class OnboardingControllerTests: XCTestCase {
         try? FileManager.default.removeItem(at: tmp)
     }
 
-    private func controller(_ artifacts: [ModelArtifact]) throws -> OnboardingController {
+    private func controller(
+        _ artifacts: [ModelArtifact], manager: DownloadManager = DownloadManager()
+    ) throws -> OnboardingController {
         try OnboardingController(
             state: OnboardingState(defaults: defaults),
             lock: try ModelsLock.parse(Self.lockText(artifacts)),
-            manager: DownloadManager()
+            manager: manager
         )
     }
 
@@ -116,6 +118,37 @@ final class OnboardingControllerTests: XCTestCase {
             XCTFail("expected .failed, got \(String(describing: status))")
             return
         }
+    }
+
+    func testPauseStopsTheArtifactsAfterIt() async throws {
+        let first = "http://127.0.0.1:1/first.bin", second = "http://127.0.0.1:1/second.bin"
+        let body = Data(repeating: 7, count: 1000)
+        StubDownloadProtocol.reset()
+        StubDownloadProtocol.install(.init(url: first, body: body))
+        StubDownloadProtocol.install(.init(url: second, body: body))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDownloadProtocol.self]
+        let manager = DownloadManager(session: URLSession(configuration: configuration))
+        manager.onPhase = { [weak manager] phase in
+            if phase == .verifying { manager?.pause() }
+        }
+        let sha = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        func item(_ id: String, _ url: String) -> ModelArtifact {
+            ModelArtifact(
+                id: id, group: "voice", name: id, dest: "\(id).bin", archive: nil, url: url,
+                sha256: sha, bytes: 1000, license: "MIT", licenseURL: "https://example.com", gated: false
+            )
+        }
+        let subject = try controller([item("first", first), item("second", second)], manager: manager)
+        let result = await subject.runDownloads(artifacts: subject.lock.voice)
+        XCTAssertFalse(result.verified)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(StubDownloadProtocol.requestCount(for: second), 0)
+
+        manager.onPhase = nil
+        let resumed = await subject.runDownloads(artifacts: subject.lock.voice)
+        XCTAssertTrue(resumed.verified)
+        XCTAssertEqual(StubDownloadProtocol.requestCount(for: first), 1, "resumed without downloading again")
     }
 
     func testVoiceOnlySelectionNeedsNoTerms() async throws {

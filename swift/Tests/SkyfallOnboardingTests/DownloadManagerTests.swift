@@ -17,6 +17,7 @@ final class StubDownloadProtocol: URLProtocol {
         var url: String
         var body: Data
         var ignoresRange = false
+        var status: Int?
         /// Recorded Range header values, in order, for the assertions.
         var rangeHeaders: [String] = []
         /// How many times the server was asked for this artifact.
@@ -70,7 +71,7 @@ final class StubDownloadProtocol: URLProtocol {
 
         guard let response = HTTPURLResponse(
             url: request.url!,
-            statusCode: offset > 0 ? 206 : 200,
+            statusCode: payload.status ?? (offset > 0 ? 206 : 200),
             httpVersion: "HTTP/1.1",
             headerFields: headers
         ) else {
@@ -212,6 +213,52 @@ final class DownloadManagerTests: XCTestCase {
                        "the resumed file is the whole payload, partial included")
     }
 
+    private func artifact(_ body: Data, url: String) -> ModelArtifact {
+        ModelArtifact(
+            id: "thing", group: "model", name: "Thing", dest: "thing.bin",
+            archive: nil, url: url, sha256: Self.sha(body),
+            bytes: Int64(body.count), license: "MIT",
+            licenseURL: "https://example.com", gated: false
+        )
+    }
+
+    private func stage(_ data: Data, for subject: ModelArtifact, _ manager: DownloadManager) throws -> URL {
+        let staged = manager.stagedURL(for: subject, modelsRoot: modelsRoot)
+        try FileManager.default.createDirectory(
+            at: staged.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try data.write(to: staged)
+        return staged
+    }
+
+    func testCompleteStagedFileIsNotDownloadedAgain() async throws {
+        let body = Data("everything arrived".utf8)
+        let url = "http://127.0.0.1:1/complete.bin"
+        StubDownloadProtocol.install(.init(url: url, body: Data(), status: 416))
+        let subject = artifact(body, url: url)
+        let manager = DownloadManager(session: stubbedSession())
+        let staged = try stage(body, for: subject, manager)
+        try await manager.fetch(subject, modelsRoot: modelsRoot, space: StubVolumeSpace(free: 1 << 40))
+        XCTAssertEqual(StubDownloadProtocol.requestCount(for: url), 0)
+        XCTAssertEqual(try Data(contentsOf: staged), body)
+    }
+
+    func testServerErrorKeepsThePartial() async throws {
+        let body = Data((0..<100_000).map { _ in UInt8.random(in: 0...255) })
+        let url = "http://127.0.0.1:1/busy.bin"
+        StubDownloadProtocol.install(.init(url: url, body: body, status: 503))
+        let subject = artifact(body, url: url)
+        let manager = DownloadManager(session: stubbedSession())
+        let staged = try stage(body.prefix(40_000), for: subject, manager)
+        do {
+            try await manager.fetch(subject, modelsRoot: modelsRoot, space: StubVolumeSpace(free: 1 << 40))
+            XCTFail("expected the status to be reported")
+        } catch let error as DownloadManager.ManagerError {
+            XCTAssertEqual(error, .unexpectedStatus(503))
+        }
+        XCTAssertEqual(try Data(contentsOf: staged), body.prefix(40_000))
+    }
+
     func testServerIgnoringRangeRestartsFromZero() async throws {
         let body = Data((0..<150_000).map { _ in UInt8.random(in: 0...255) })
         let url = "http://127.0.0.1:1/ignore-range.bin"
@@ -269,13 +316,13 @@ final class DownloadManagerTests: XCTestCase {
             bytes: Int64(body.count), license: "MIT",
             licenseURL: "https://example.com", gated: false
         )
-        // required = bytes * 2 + bytes / 10 = 2100
+        // required = bytes + bytes / 10 = 1100
         do {
             try await DownloadManager(session: stubbedSession())
-                .fetch(subject, modelsRoot: modelsRoot, space: StubVolumeSpace(free: 2_099))
+                .fetch(subject, modelsRoot: modelsRoot, space: StubVolumeSpace(free: 1_099))
             XCTFail("expected insufficient space")
         } catch let error as DownloadManager.ManagerError {
-            XCTAssertEqual(error, .insufficientSpace(free: 2_099, required: 2_100))
+            XCTAssertEqual(error, .insufficientSpace(free: 1_099, required: 1_100))
         }
         XCTAssertEqual(StubDownloadProtocol.recordedRangeHeaders(for: url), [],
                        "the space gate runs before any request")

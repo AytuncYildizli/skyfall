@@ -91,8 +91,14 @@ public struct OnboardingRootView: View {
         !selectedArtifacts.contains(where: { $0.group == "model" }) || state.acceptedTerms
     }
 
-    private var prepareReady: Bool {
-        state.prepareDone || state.completed.contains(OnboardingStep.prepare.rawValue)
+    private var prepareReady: Bool { state.prepareDone }
+
+    /// A download was paused, or the app quit during one.
+    private var downloadPaused: Bool {
+        !busy && selectedArtifacts.contains {
+            if case .running = state.downloadStatuses[$0.id] { return true }
+            return false
+        }
     }
 
     private var permissionsReady: Bool { permissions.isSatisfied }
@@ -106,7 +112,8 @@ public struct OnboardingRootView: View {
         // recorded once, before Continue, even when the model was already
         // installed and the scan verified it without downloading.
         case .download: return downloadsVerified && termsSatisfied
-        case .prepare: return prepareReady
+        // Optional: the model also prepares on first use.
+        case .prepare: return !preparing
         case .permissions: return permissionsReady
         case .tryIt: return tryItReady
         case .done: return true
@@ -361,14 +368,13 @@ public struct OnboardingRootView: View {
                 }
 
                 HStack(spacing: 10) {
-                    Button(busy ? "Pause" : (downloadsVerified ? "Re-download" : "Download")) {
+                    Button(
+                        busy ? "Pause"
+                            : (downloadsVerified ? "Downloaded" : (downloadPaused ? "Resume" : "Download"))
+                    ) {
                         if busy { controller.manager.pause() } else { runDownloads() }
                     }
                     .disabled(busy == false && (downloadsVerified || !termsSatisfied))
-                    if busy {
-                        Button("Resume") { runDownloads() }
-                            .disabled(runningArtifact == nil)
-                    }
                 }
             }
         }
@@ -458,9 +464,10 @@ public struct OnboardingRootView: View {
             switch status {
             case .pending:
                 EmptyView()
-            case .running(let fraction):
-                ProgressView(value: fraction ?? 0)
-                    .accessibilityLabel("\(artifact.name) download \(Int((fraction ?? 0) * 100)) percent")
+            case .running(let recorded):
+                let fraction = Self.barFraction(live: progressValue, recorded: recorded)
+                ProgressView(value: fraction)
+                    .accessibilityLabel("\(artifact.name) download \(Int(fraction * 100)) percent")
                 if let progressValue {
                     Text(progressLine(progressValue))
                         .font(.system(size: 11))
@@ -482,6 +489,12 @@ public struct OnboardingRootView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.primary.opacity(0.04))
         )
+    }
+
+    /// What a card's bar shows: the live download, the same source as the text
+    /// under it. The recorded status carries no fraction while downloading.
+    static func barFraction(live: DownloadProgress?, recorded: Double?) -> Double {
+        min(max(live?.fraction ?? recorded ?? 0, 0), 1)
     }
 
     private func progressLine(_ value: DownloadProgress) -> String {
