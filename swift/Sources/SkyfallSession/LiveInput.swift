@@ -190,10 +190,12 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
 
     public func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
         if let point { mouseMove(to: point) }
-        let delta = Int32(max(1, abs(amount)))
+        // Use .pixel units — modern apps (Calendar, Safari, etc.) often
+        // ignore .line scroll events. ~50px per unit is a comfortable scroll.
+        let delta = Int32(max(1, abs(amount)) * 50)
         let wheel = direction == .up ? delta : -delta
         let event = CGEvent(
-            scrollWheelEvent2Source: source, units: .line, wheelCount: 1,
+            scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
             wheel1: wheel, wheel2: 0, wheel3: 0
         )
         tag(event)

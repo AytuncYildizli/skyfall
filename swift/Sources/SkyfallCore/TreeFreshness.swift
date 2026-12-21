@@ -148,6 +148,7 @@ public final class TreeFreshness: @unchecked Sendable {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         let context = Unmanaged.passUnretained(self).toOpaque()
         let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, axMessagingTimeout)
         // App-level: focus and window changes.
         for name in ["AXFocusedUIElementChanged", "AXFocusedWindowChanged", "AXMainWindowChanged"] {
             AXObserverAddNotification(observer, app, name as CFString, context)
@@ -157,6 +158,7 @@ public final class TreeFreshness: @unchecked Sendable {
         if AXUIElementCopyAttributeValue(
             app, kAXFocusedUIElementAttribute as CFString, &focusedRef
         ) == .success, let focused = (focusedRef as! AXUIElement?) {
+            AXUIElementSetMessagingTimeout(focused, axMessagingTimeout)
             for name in ["AXValueChanged", "AXLayoutChanged", "AXTitleChanged"] {
                 AXObserverAddNotification(observer, focused, name as CFString, context)
             }

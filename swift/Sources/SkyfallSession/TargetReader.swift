@@ -37,9 +37,10 @@ public enum TargetReader {
             appName: app.localizedName ?? "unknown",
             pid: pid,
             icon: app.icon,
-            // Raced against a deadline: an unresponsive app's AX server must
-            // not stall the request pipeline — the chip simply loses the title.
-            location: await race(seconds: 2.5) { windowTitle(pid: pid) }
+            // Raced against a short deadline: an unresponsive app's AX server
+            // must not stall the request pipeline — the chip simply loses the
+            // optional title.
+            location: await race(seconds: 0.5) { windowTitle(pid: pid) }
         )
     }
 
@@ -74,7 +75,9 @@ public enum TargetReader {
     /// The focused (or first) window's title, e.g. "Desktop".
     static func windowTitle(pid: Int32) -> String? {
         let appRef = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appRef, AXActions.messagingTimeout)
         func title(of window: AXUIElement) -> String? {
+            AXUIElementSetMessagingTimeout(window, AXActions.messagingTimeout)
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(window, "AXTitle" as CFString, &value) == .success,
                 CFGetTypeID(value as CFTypeRef?) == CFStringGetTypeID()

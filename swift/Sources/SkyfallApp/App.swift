@@ -135,7 +135,6 @@ final class PanelController {
     init(allowCapture: Bool = false) {
         let barView = SkyfallBarView(
             snapshot: SessionSnapshot(),
-            onStop: { PanelController.stopRequested?() },
             onReveal: { PanelController.revealRequested?() },
             onResume: { PanelController.resumeRequested?() },
             onUndo: { PanelController.undoRequested?() },
@@ -146,7 +145,8 @@ final class PanelController {
             snapshot: SessionSnapshot(),
             confirm: { PanelController.confirmRequested?() },
             cancel: { PanelController.cancelRequested?() },
-            undo: { PanelController.undoRequested?() }
+            undo: { PanelController.undoRequested?() },
+            onStop: { PanelController.stopRequested?() }
         )
         barHost = EventForwardingHostingView(rootView: barView)
         cardHost = EventForwardingHostingView(rootView: cardView)
@@ -1245,7 +1245,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func renderPanels(snapshot: SessionSnapshot) {
         let bar = SkyfallBarView(
             snapshot: snapshot,
-            onStop: { [weak self] in self?.stopRequest() },
             onReveal: { [weak self] in self?.revealTarget() },
             onResume: { [weak self] in self?.resumeAction() },
             onUndo: { [weak self] in self?.undoAction() },
@@ -1256,7 +1255,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             snapshot: snapshot,
             confirm: { [weak self] in self?.confirmAction() },
             cancel: { [weak self] in self?.session?.cancelCurrentRequest() },
-            undo: { [weak self] in self?.undoAction() }
+            undo: { [weak self] in self?.undoAction() },
+            onStop: { [weak self] in self?.stopRequest() }
         )
         let pointer: PointerPreviewView?
         if snapshot.isActive(), let action = snapshot.proposedAction {

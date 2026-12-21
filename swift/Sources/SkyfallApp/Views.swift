@@ -13,13 +13,92 @@ import SkyfallSession
 // step, progress and the pointer preview.
 // ---------------------------------------------------------------------------
 
+// MARK: - App Icon
+
+/// The app icon: an orb with waveform bars that follow the mic input level.
+/// Replaces both the wordmark and the separate waveform next to the mic.
+struct AppIconView: View {
+    let liveMode: Bool
+    let level: Double
+    let muted: Bool
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            OrbWaveView(level: level, muted: muted)
+                .frame(width: 28, height: 28)
+
+            if liveMode {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+                    .offset(x: 3, y: -3)
+                    .accessibilityLabel("Live mode on")
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var accessibilityLabel: String {
+        var label = "Skyfall"
+        if liveMode { label += ", Live mode on" }
+        if muted { label += ", microphone muted" }
+        return label
+    }
+}
+
+/// The orb with waveform bars inside, driven by the mic input level.
+private struct OrbWaveView: View {
+    let level: Double
+    let muted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Deterministic per-bar weights (same idea as WaveformView).
+    private static let weights: [Double] = [
+        0.30, 0.55, 0.42, 0.80, 0.62,
+    ]
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 2) {
+                ForEach(0..<Self.weights.count, id: \.self) { index in
+                    Capsule()
+                        .fill(barColor)
+                        .frame(width: 2.5, height: barHeight(index))
+                }
+            }
+        }
+        .frame(width: 28, height: 28)
+        .clipShape(Circle())
+        .background {
+            Circle().fill(Color.primary.opacity(0.07))
+        }
+        .overlay {
+            Circle().strokeBorder(.separator, lineWidth: 0.5)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: level)
+    }
+
+    private var barColor: Color {
+        muted
+            ? Color.secondary.opacity(0.55)
+            : Color.accentColor
+    }
+
+    private func barHeight(_ index: Int) -> CGFloat {
+        let weight = Self.weights[index]
+        let height = muted
+            ? 0.18
+            : 0.22 + weight * (0.30 + 0.68 * min(1, max(0, level)))
+        return CGFloat(max(0.12, min(1, height))) * 18 + 2
+    }
+}
+
 // MARK: - Bar
 
 /// The floating bottom bar. Collapses to the orb when idle.
 public struct SkyfallBarView: View {
     public var snapshot: SessionSnapshot
-    /// Cancel the current request (red square).
-    public var onStop: () -> Void = {}
     /// Bring the target app/window forward (the ↗ arrow).
     public var onReveal: () -> Void = {}
     /// Resume a live plan paused by physical takeover (explicit action only).
@@ -32,13 +111,12 @@ public struct SkyfallBarView: View {
     public var onToggleMic: () -> Void = {}
 
     public init(
-        snapshot: SessionSnapshot, onStop: @escaping () -> Void = {},
+        snapshot: SessionSnapshot,
         onReveal: @escaping () -> Void = {}, onResume: @escaping () -> Void = {},
         onUndo: @escaping () -> Void = {}, onResetPosition: @escaping () -> Void = {},
         onToggleMic: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
-        self.onStop = onStop
         self.onReveal = onReveal
         self.onResume = onResume
         self.onUndo = onUndo
@@ -58,38 +136,25 @@ public struct SkyfallBarView: View {
 
     private var bar: some View {
         HStack(spacing: 14) {
-            // Identity: sparkle + wordmark.
-            HStack(spacing: 7) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .accessibilityHidden(true)
-                Text("Skyfall")
-                    .font(.headline)
-            }
-            .accessibilityElement()
-            .accessibilityLabel("Skyfall")
+            // Identity: app icon orb with mic level waveform inside.
+            AppIconView(
+                liveMode: snapshot.liveMode,
+                level: snapshot.inputLevel,
+                muted: !snapshot.micEnabled
+            )
             .onTapGesture(count: 2, perform: onResetPosition)
             .help("Drag to move. Double-click to reset position.")
 
-            if snapshot.liveMode {
-                Text("Live")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.red))
-                    .accessibilityLabel("Live mode on")
-                    .accessibilityIdentifier("skyfall.live-badge")
-            }
-
             Divider().frame(height: 30)
 
-            // Status line + thin progress bar.
+            // Status line + thin progress bar (only during an active request).
             VStack(alignment: .leading, spacing: 5) {
                 statusLine
-                ProgressBarView(progress: snapshot.progress)
-                    .frame(width: 240, height: 3)
+                let isDone = snapshot.response != nil || snapshot.statusText == "Done"
+                if !isDone, snapshot.progress != nil {
+                    ProgressBarView(progress: snapshot.progress)
+                        .frame(width: 240, height: 3)
+                }
             }
             .frame(minWidth: 250, alignment: .leading)
 
@@ -106,8 +171,6 @@ public struct SkyfallBarView: View {
             }
 
             HStack(spacing: 6) {
-                WaveformView(level: snapshot.inputLevel, muted: !snapshot.micEnabled)
-                    .frame(width: 62, height: 26)
                 Button(action: onToggleMic) {
                     Image(systemName: snapshot.micEnabled ? "mic.fill" : "mic.slash.fill")
                         .font(.system(size: 13, weight: .semibold))
@@ -150,10 +213,6 @@ public struct SkyfallBarView: View {
                 .buttonStyle(.plain)
                 .help(offer.label)
                 .accessibilityLabel(offer.label)
-            }
-
-            if snapshot.state == .acting || snapshot.state == .stopping || snapshot.paused {
-                StopButtonView(onStop: onStop)
             }
         }
         .padding(.horizontal, 16)
@@ -291,41 +350,6 @@ struct ProgressBarView: View {
     }
 }
 
-/// The live microphone waveform: fifteen thin bars whose heights follow the
-/// latest `inputLevel`. Muted: flat, secondary. Reduce Motion: no animation.
-struct WaveformView: View {
-    var level: Double
-    var muted: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Deterministic per-bar weights so the shape stays stable (the mock's
-    /// waveform is a varying-height burst, not a symmetric envelope).
-    private static let weights: [Double] = [
-        0.30, 0.55, 0.42, 0.80, 0.62, 0.35, 0.70, 0.95, 0.50,
-        0.78, 0.44, 0.66, 0.38, 0.58, 0.32,
-    ]
-
-    var body: some View {
-        HStack(spacing: 2.5) {
-            ForEach(0..<Self.weights.count, id: \.self) { index in
-                Capsule()
-                    .fill(muted ? Color.secondary.opacity(0.55) : Color.accentColor)
-                    .frame(width: 2.5, height: barHeight(index))
-            }
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: level)
-        .accessibilityElement()
-        .accessibilityLabel("Microphone level")
-        .accessibilityValue(muted ? "Muted" : String(format: "%.0f percent", level * 100))
-    }
-
-    private func barHeight(_ index: Int) -> CGFloat {
-        let weight = Self.weights[index]
-        let height = muted ? 0.18 : 0.22 + weight * (0.30 + 0.68 * min(1, max(0, level)))
-        return CGFloat(max(0.12, min(1, height))) * 24 + 2
-    }
-}
-
 /// Target chip: window thumbnail (when ScreenCaptureKit delivered one), the
 /// app icon, the app name and the focused window's location, and the ↗ arrow
 /// that brings that app forward (the only focus change Skyfall makes).
@@ -380,22 +404,25 @@ struct TargetChipView: View {
 
 // MARK: - Card
 
-/// The request card: the quote, the step tracker, and the footer (undo,
+/// The request card: the quote, the step tracker, and the footer (undo, stop,
 /// local-model badge). Anchored above the bar with an arrow pointing at it.
 public struct SkyfallCardView: View {
     public var snapshot: SessionSnapshot
     public var confirm: () -> Void = {}
     public var cancel: () -> Void = {}
     public var undo: () -> Void = {}
+    public var onStop: () -> Void = {}
 
     public init(
         snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
-        cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {}
+        cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {},
+        onStop: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
         self.confirm = confirm
         self.cancel = cancel
         self.undo = undo
+        self.onStop = onStop
     }
 
     public var body: some View {
@@ -453,6 +480,10 @@ public struct SkyfallCardView: View {
                 )
 
                 Spacer()
+
+                if snapshot.state == .acting || snapshot.state == .stopping || snapshot.paused {
+                    StopButtonView(onStop: onStop)
+                }
 
                 LocalModelBadgeView()
             }

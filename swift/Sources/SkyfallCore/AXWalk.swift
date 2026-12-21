@@ -48,7 +48,8 @@ private struct ElementKey: Hashable {
     }
 }
 
-private let axMessagingTimeout: Float = 0.25
+/// Maximum time an Accessibility request may wait for an unresponsive app.
+public let axMessagingTimeout: Float = 0.25
 
 private let axTimeoutOnce: Void = {
     _ = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), axMessagingTimeout)

@@ -11,7 +11,7 @@ import SkyfallCore
 // ---------------------------------------------------------------------------
 
 public enum AXActions {
-    public static let messagingTimeout: Float = 0.25
+    public static let messagingTimeout: Float = axMessagingTimeout
 
     /// Press the element at `point` whose label matches, when it supports AXPress.
     public static func press(at point: CGPoint, pid: pid_t, label: String?) -> Bool {
@@ -61,11 +61,13 @@ public enum AXActions {
 
     private static func unminimize(pid: pid_t) {
         let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
         var windows: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success,
             let array = windows as? [AXUIElement]
         else { return }
         for window in array {
+            AXUIElementSetMessagingTimeout(window, messagingTimeout)
             var minimized: CFTypeRef?
             if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success,
                 let flag = minimized as? Bool, flag

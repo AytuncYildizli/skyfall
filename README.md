@@ -338,6 +338,6 @@ the screen, and decides the next step until the request is done, the cascade
 asks a question, the same step would repeat, or the 20-action limit is
 reached. Complete instant commands such as `scroll down` still stop after
 their plan. Live mode pauses on physical mouse or keyboard takeover, and
-stops on Esc, the bar Stop button, or ⇧⌘Esc. Irreversible actions need a
-hardware click or key press. Every performed action is logged locally under
+stops on Esc, the action card's Stop button, or ⇧⌘Esc. Irreversible actions
+need a hardware click or key press. Every performed action is logged locally under
 `~/Library/Application Support/Skyfall`.

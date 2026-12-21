@@ -71,10 +71,16 @@ public struct SessionSnapshot: Sendable {
         switch event {
         case let .state(state):
             self.state = state
-            // Idle and listening again: a progress line from before ("Loading
-            // voice model…") is over; fall back to the default "Listening…".
-            // Errors stay until something replaces them.
-            if state == .listening, request == nil, !statusIsError {
+            // Keep micEnabled in sync with the state.
+            if state == .listening {
+                micEnabled = true
+            } else if state == .micMuted {
+                micEnabled = false
+            }
+            // On any state change (except errors), clear the custom status
+            // text so the default for the new state is shown. Errors stay
+            // until something replaces them.
+            if !statusIsError {
                 statusText = nil
             }
         case let .inputLevel(level):
@@ -125,6 +131,7 @@ public struct SessionSnapshot: Sendable {
             confirmDetails = nil
             paused = false
             pausedReason = nil
+            progress = nil
         case let .error(message):
             errorMessage = message
             statusText = message

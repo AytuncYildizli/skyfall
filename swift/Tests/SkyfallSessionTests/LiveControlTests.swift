@@ -42,6 +42,7 @@ final class ScriptedLiveProbe: LiveScreenProbe, @unchecked Sendable {
     private var storedElements: [Element]
     private var count = 0
     private var lastMs: Double?
+    private var freshTreeCountValue = 0
 
     init(elements: [Element]) {
         storedElements = elements
@@ -57,6 +58,12 @@ final class ScriptedLiveProbe: LiveScreenProbe, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return lastMs
+    }
+
+    var freshTreeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return freshTreeCountValue
     }
 
     func setElements(_ elements: [Element]) {
@@ -75,6 +82,7 @@ final class ScriptedLiveProbe: LiveScreenProbe, @unchecked Sendable {
     func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element] {
         lock.lock()
         defer { lock.unlock() }
+        freshTreeCountValue += 1
         return storedElements
     }
 }
@@ -710,6 +718,22 @@ final class LiveHarness: @unchecked Sendable {
         let rows = harness.log.entries()
         #expect(rows.contains { $0.request == "Search" && $0.app == "Skyfall Fixture" && $0.result == "done" })
         #expect(rows.contains { $0.target == "Search" })
+    }
+
+    @Test("Opening an app skips unnecessary screen verification")
+    func openSkipsScreenVerification() async throws {
+        let (url, elements) = try finderTree()
+        let harness = LiveHarness(tree: url, elements: elements, appName: "Finder")
+        harness.enableLive()
+        harness.driver.liveAppOpener = { _ in
+            LiveOpenedApp(ok: true, pid: 6002, message: "opened")
+        }
+
+        harness.driver.submitRequest("open calculator")
+        try await harness.collector.waitUntil(timeout: 20) { $0.lastResponse() != nil }
+
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.probe.freshTreeCount == 0)
     }
 
     @Test("Open Calculator and add 2 and 2 runs end to end")

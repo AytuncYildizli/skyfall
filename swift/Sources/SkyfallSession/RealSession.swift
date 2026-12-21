@@ -2241,6 +2241,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if state.generation != generation || state.paused || state.cancelled {
             throw LiveVerifyError.interrupted
         }
+        // These actions do not inspect or match screen elements. In
+        // particular, opening an app must not pay for a fresh AX walk before
+        // the launch can start.
+        if case .open = action { return }
+        if case .openURL = action { return }
+        if case .point = action { return }
+        if case .highlight = action { return }
+        if isConversational(action) { return }
         let elements: [Element]
         do {
             elements = try freshLiveTree(frontPid: pid_t(expectedPid), expectedPid: expectedPid)
@@ -2253,11 +2261,6 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if afterTree.generation != generation || afterTree.paused || afterTree.cancelled {
             throw LiveVerifyError.interrupted
         }
-        if case .open = action { return }
-        if case .openURL = action { return }
-        if case .point = action { return }
-        if case .highlight = action { return }
-        if isConversational(action) { return }
         guard liveFrontAppMatches(expectedName: expectedName, expectedPid: expectedPid) else {
             throw LiveVerifyError.failed("the front app changed")
         }
@@ -2327,9 +2330,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             input.postText(text)
             return LivePostResult(ok: true, message: "typed")
         case .scroll(let direction, let amount, let at):
-            let point = at.map { element -> CGPoint in
-                let c = Self.center(element)
-                return CGPoint(x: c.x, y: c.y)
+            let point: CGPoint?
+            if let at {
+                let c = Self.center(at)
+                point = CGPoint(x: c.x, y: c.y)
+            } else {
+                // No target element: move the mouse to the center of the
+                // frontmost app's window so the scroll reaches it.
+                if let frontApp = NSWorkspace.shared.frontmostApplication,
+                   let frame = frontWindowFrame(pid: frontApp.processIdentifier) {
+                    point = CGPoint(x: frame.midX, y: frame.midY)
+                } else {
+                    point = nil
+                }
             }
             input.scroll(direction: direction, amount: max(1, amount), at: point)
             withLock { lastScrollMemory = (direction, amount) }
