@@ -192,10 +192,13 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
         if let point { mouseMove(to: point) }
         // Use .pixel units — modern apps (Calendar, Safari, etc.) often
         // ignore .line scroll events. ~50px per unit is a comfortable scroll.
+        // Use a combined-session source: some apps reject scroll events
+        // from .privateState sources.
+        let scrollSource = CGEventSource(stateID: .combinedSessionState) ?? source
         let delta = Int32(max(1, abs(amount)) * 50)
         let wheel = direction == .up ? delta : -delta
         let event = CGEvent(
-            scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
+            scrollWheelEvent2Source: scrollSource, units: .pixel, wheelCount: 1,
             wheel1: wheel, wheel2: 0, wheel3: 0
         )
         tag(event)
