@@ -715,28 +715,34 @@ public struct OnboardingRootView: View {
                 }
                 .buttonStyle(.borderedProminent)
             } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("You saw it work!")
-                        .font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Button("Finish →") {
-                        if canContinue {
-                            state.markComplete(current)
-                            if let next = OnboardingStep(rawValue: current.rawValue + 1) {
-                                current = next
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("You saw it work!")
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        Button("Finish →") {
+                            if canContinue {
+                                state.markComplete(current)
+                                if let next = OnboardingStep(rawValue: current.rawValue + 1) {
+                                    current = next
+                                }
                             }
                         }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.green.opacity(0.1))
+                    )
+                    Button("Run practice request again") {
+                        controller.beginPractice()
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.green.opacity(0.1))
-                )
             }
             Spacer()
         }
