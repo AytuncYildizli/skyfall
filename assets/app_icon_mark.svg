@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="760" viewBox="132 110 760 760">
+  <defs>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#24c9ff"/>
+      <stop offset=".5" stop-color="#526cff"/>
+      <stop offset="1" stop-color="#b33cff"/>
+    </linearGradient>
+    <linearGradient id="cyanRibbon" x1="0" y1="0" x2="1" y2=".2">
+      <stop offset="0" stop-color="#16d9ff"/>
+      <stop offset=".48" stop-color="#398dff"/>
+      <stop offset="1" stop-color="#8d5cff"/>
+    </linearGradient>
+    <linearGradient id="purpleRibbon" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#367dff"/>
+      <stop offset=".52" stop-color="#8b5cff"/>
+      <stop offset="1" stop-color="#ed5bff"/>
+    </linearGradient>
+    <radialGradient id="orbFill" cx="35%" cy="28%" r="78%">
+      <stop offset="0" stop-color="#174b9a" stop-opacity=".85"/>
+      <stop offset=".55" stop-color="#111d65" stop-opacity=".92"/>
+      <stop offset="1" stop-color="#29105f" stop-opacity=".98"/>
+    </radialGradient>
+    <linearGradient id="starFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c9d9ff"/>
+    </linearGradient>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="18" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="softGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="orbClip"><circle cx="512" cy="490" r="300"/></clipPath>
+  </defs>
+
+  <!-- ambient halo (no macOS tile background) -->
+  <circle cx="512" cy="490" r="330" fill="#2768ff" opacity=".13" filter="url(#glow)"/>
+  <circle cx="512" cy="490" r="300" fill="url(#orbFill)" stroke="url(#edge)" stroke-width="8" filter="url(#softGlow)"/>
+
+  <!-- fluid sound ribbons, contained within orb -->
+  <g clip-path="url(#orbClip)">
+    <path d="M205 510 C290 355 365 345 445 470 C505 565 565 565 640 455 C710 350 785 365 830 485 C770 610 700 650 620 560 C550 480 485 480 410 570 C330 665 255 625 205 510Z"
+          fill="url(#cyanRibbon)" opacity=".9" filter="url(#softGlow)"/>
+    <path d="M180 505 C285 400 365 390 445 495 C505 575 570 575 650 480 C730 385 805 405 860 510"
+          fill="none" stroke="#8cecff" stroke-opacity=".92" stroke-width="8" stroke-linecap="round"/>
+    <path d="M175 545 C285 650 365 650 445 545 C510 460 570 460 650 555 C730 650 805 630 865 525"
+          fill="none" stroke="url(#purpleRibbon)" stroke-width="22" stroke-linecap="round" opacity=".92" filter="url(#softGlow)"/>
+    <path d="M190 545 C290 625 365 625 445 535 C515 455 575 455 650 540 C730 625 800 610 850 530"
+          fill="none" stroke="#d7c6ff" stroke-opacity=".75" stroke-width="3" stroke-linecap="round"/>
+    <path d="M220 390 C340 285 430 285 512 360 C600 440 685 440 800 350" fill="none" stroke="#38cfff" stroke-opacity=".45" stroke-width="5"/>
+    <path d="M230 650 C350 735 435 715 512 645 C600 565 690 565 795 650" fill="none" stroke="#a45cff" stroke-opacity=".5" stroke-width="5"/>
+    <ellipse cx="512" cy="490" rx="265" ry="155" fill="none" stroke="#9abaff" stroke-opacity=".15" stroke-width="3"/>
+  </g>
+
+  <!-- signature four-point star -->
+  <path d="M512 405 C529 458 544 473 597 490 C544 507 529 522 512 575 C495 522 480 507 427 490 C480 473 495 458 512 405Z"
+        fill="url(#starFill)" filter="url(#glow)"/>
+  <path d="M512 426 C524 466 536 478 576 490 C536 502 524 514 512 554 C500 514 488 502 448 490 C488 478 500 466 512 426Z"
+        fill="#ffffff" opacity=".98"/>
+
+  <!-- sparse orbital accents -->
+  <g fill="none" stroke="url(#edge)" stroke-width="3" opacity=".5">
+    <ellipse cx="512" cy="490" rx="370" ry="215" transform="rotate(-22 512 490)"/>
+    <ellipse cx="512" cy="490" rx="330" ry="270" transform="rotate(48 512 490)" opacity=".45"/>
+  </g>
+  <g filter="url(#softGlow)">
+    <circle cx="218" cy="420" r="7" fill="#45d8ff"/>
+    <circle cx="813" cy="365" r="7" fill="#b58aff"/>
+    <circle cx="760" cy="735" r="6" fill="#c17bff"/>
+    <circle cx="285" cy="720" r="6" fill="#43caff"/>
+  </g>
+</svg>

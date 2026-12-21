@@ -205,11 +205,24 @@ public struct OnboardingRootView: View {
         }
     }
 
+    /// The app icon mark (orb, ribbons, star) without the tile background,
+    /// rasterized from assets/app_icon_mark.svg into the module resources.
+    /// Falls back to the sparkles symbol if the resource is missing.
+    private var appIconMark: Image {
+        if let url = Bundle.module.url(forResource: "app_icon_mark", withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            return Image(nsImage: image)
+        }
+        return Image(systemName: "sparkles")
+    }
+
     private var welcomeStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 32))
+                appIconMark
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 40, height: 40)
                     .foregroundStyle(.blue)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Welcome to Skyfall")

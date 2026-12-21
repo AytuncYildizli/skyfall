@@ -117,6 +117,14 @@ cp "$onnxruntime_dylib" "$app/Contents/Frameworks/libonnxruntime.dylib"
 cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 cp "$root/config/models.lock" "$app/Contents/Resources/models.lock"
 
+# SwiftPM resource bundles (e.g. skyfall_SkyfallOnboarding.bundle, which
+# holds the onboarding welcome-screen icon mark). Bundle.module resolves
+# them from Contents/Resources in the packaged app.
+for bundle in "$root/swift/.build/release/"*.bundle; do
+	[[ -e "$bundle" ]] || continue
+	cp -R "$bundle" "$app/Contents/Resources/"
+done
+
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
