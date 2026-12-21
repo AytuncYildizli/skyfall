@@ -142,6 +142,9 @@ public final class OnboardingState: ObservableObject {
     public func setVoiceEngine(_ value: VoiceEngineKind) {
         voiceEngine = value
         defaults.set(value.rawValue, forKey: Keys.voiceEngine)
+        // The live session reads `skyfall.voiceEngine`; keep the two keys
+        // in step so the choice made here is the engine that starts.
+        defaults.set(value.rawValue, forKey: VoiceSettings.engineKey)
     }
 
     public func setStartAtLogin(_ value: Bool) {

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import Speech
 
@@ -62,6 +63,18 @@ public final class AppleSpeechEngine: @unchecked Sendable {
     private var resultsContinuation: AsyncThrowingStream<AppleTranscriptionResult, Error>.Continuation?
     private var vadTask: Task<Void, Never>?
     private var vadContinuation: AsyncThrowingStream<AppleVoiceActivity, Error>.Continuation?
+    private var resultsStream: AsyncThrowingStream<AppleTranscriptionResult, Error>?
+    private var vadStream: AsyncThrowingStream<AppleVoiceActivity, Error>?
+    private var analyzerFormat: AVAudioFormat?
+    private var converter: AVAudioConverter?
+    private var samplesFed: Int64 = 0
+    /// `AnalyzerInputConverter` on macOS 27+; stored as `Any` so the class
+    /// can still deploy to macOS 26.
+    private var inputConverter: Any?
+
+    private let sourceFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
+    )!
 
     /// Lock-guarded access. NSLock's lock/unlock are unavailable from async
     /// contexts, so every critical section goes through this helper.
@@ -71,17 +84,27 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         return body()
     }
 
-    /// Stream of transcription results (partial and final).
+    /// Stream of transcription results (partial and final). Created in `start()`.
     public var results: AsyncThrowingStream<AppleTranscriptionResult, Error> {
-        AsyncThrowingStream { continuation in
-            withLock { self.resultsContinuation = continuation }
+        withLock {
+            if let resultsStream { return resultsStream }
+            let stream = AsyncThrowingStream<AppleTranscriptionResult, Error> { continuation in
+                self.resultsContinuation = continuation
+            }
+            resultsStream = stream
+            return stream
         }
     }
 
-    /// Stream of voice activity results (speech / non-speech).
+    /// Stream of voice activity results (speech / non-speech). Created in `start()`.
     public var voiceActivity: AsyncThrowingStream<AppleVoiceActivity, Error> {
-        AsyncThrowingStream { continuation in
-            withLock { self.vadContinuation = continuation }
+        withLock {
+            if let vadStream { return vadStream }
+            let stream = AsyncThrowingStream<AppleVoiceActivity, Error> { continuation in
+                self.vadContinuation = continuation
+            }
+            vadStream = stream
+            return stream
         }
     }
 
@@ -94,43 +117,72 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             try await request.downloadAndInstall()
         }
-        _ = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        let detector = SpeechDetector(
+            detectionOptions: .init(sensitivityLevel: .medium),
+            reportResults: true
+        )
+        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [detector, transcriber])
         withLock {
             self.transcriber = transcriber
-            self.speechDetector = SpeechDetector(
-                detectionOptions: .init(sensitivityLevel: .medium),
-                reportResults: true
-            )
+            self.speechDetector = detector
+            self.analyzerFormat = format
         }
         return Date().timeIntervalSince(started)
     }
 
-    /// Start the analyzer. Call `analyze(_:)` to feed audio buffers.
+    /// Start the analyzer. Call `analyze(samples:)` to feed 16 kHz mono audio.
     public func start() async throws {
+        stop()
+        // Recreate result streams for this run so a previous stop cannot
+        // leave a finished continuation in place.
+        withLock {
+            resultsStream = nil
+            vadStream = nil
+            resultsContinuation = nil
+            vadContinuation = nil
+            samplesFed = 0
+        }
+        _ = results
+        _ = voiceActivity
+
         if withLock({ transcriber }) == nil {
-            try await prepareAssets()
+            _ = try await prepareAssets()
         }
         guard let transcriber = withLock({ self.transcriber }),
               let speechDetector = withLock({ self.speechDetector }) else {
             throw AppleSpeechEngineError.notAvailable("Speech modules could not be created")
         }
 
-        // Both modules share one analyzer session.
         let modules: [any SpeechModule] = [speechDetector, transcriber]
         let analyzer = SpeechAnalyzer(modules: modules)
-        withLock { self.analyzer = analyzer }
+        let format = withLock({ analyzerFormat })
+            ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+        var converter: AVAudioConverter?
+        if format.sampleRate != sourceFormat.sampleRate
+            || format.channelCount != sourceFormat.channelCount
+            || format.commonFormat != sourceFormat.commonFormat
+        {
+            converter = AVAudioConverter(from: sourceFormat, to: format)
+        }
+        var inputConverter: Any?
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) {
+            inputConverter = try await AnalyzerInputConverter.converter(compatibleWith: modules)
+        }
+        #endif
+        withLock {
+            self.analyzer = analyzer
+            self.analyzerFormat = format
+            self.converter = converter
+            self.inputConverter = inputConverter
+        }
 
-        // Create the input stream the analyzer consumes.
         let (sequence, builder) = AsyncStream<AnalyzerInput>.makeStream()
         withLock {
             self.inputSequence = sequence
             self.inputBuilder = builder
         }
-        guard let sequence = withLock({ self.inputSequence }) else {
-            throw AppleSpeechEngineError.notAvailable("Could not create input stream")
-        }
 
-        // Consume transcription results.
         let resultsTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -149,7 +201,6 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         }
         withLock { self.resultsTask = resultsTask }
 
-        // Consume voice activity results.
         let vadTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -164,21 +215,38 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         }
         withLock { self.vadTask = vadTask }
 
-        // Start the analyzer (blocking async call).
         let analyzerTask = Task {
-            do {
-                return try await analyzer.analyzeSequence(sequence)
-            } catch {
-                throw error
-            }
+            try await analyzer.analyzeSequence(sequence)
         }
         withLock { self.analyzerTask = analyzerTask }
     }
 
-    /// Feed an audio buffer to the analyzer.
+    /// Feed 16 kHz mono float samples to the analyzer.
+    public func analyze(samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        guard let source = makeSourceBuffer(samples) else { return }
+        let startSample = withLock { () -> Int64 in
+            let start = samplesFed
+            samplesFed += Int64(samples.count)
+            return start
+        }
+        let time = CMTime(value: startSample, timescale: 16000)
+        do {
+            for input in try makeInputs(from: source, at: time) {
+                withLock { self.inputBuilder }?.yield(input)
+            }
+        } catch {
+            // Drop a chunk the converter cannot handle rather than stalling
+            // the mic path.
+        }
+    }
+
+    /// Feed an audio buffer to the analyzer. Prefer `analyze(samples:)`.
     public func analyze(_ buffer: AVAudioPCMBuffer) {
-        guard let builder = withLock({ self.inputBuilder }) else { return }
-        builder.yield(AnalyzerInput(buffer: buffer, bufferStartTime: .zero))
+        guard let channel = buffer.floatChannelData?.pointee else { return }
+        let count = Int(buffer.frameLength)
+        guard count > 0 else { return }
+        analyze(samples: Array(UnsafeBufferPointer(start: channel, count: count)))
     }
 
     /// Finish feeding input and wait for the analyzer to complete.
@@ -223,10 +291,15 @@ public final class AppleSpeechEngine: @unchecked Sendable {
             self.vadTask = nil
             self.resultsContinuation = nil
             self.vadContinuation = nil
+            self.resultsStream = nil
+            self.vadStream = nil
             self.analyzer = nil
             self.transcriber = nil
             self.speechDetector = nil
             self.inputSequence = nil
+            self.converter = nil
+            self.inputConverter = nil
+            self.samplesFed = 0
             return result
         }
         builder?.finish()
@@ -242,5 +315,52 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         analyzerTask?.cancel()
         resultsTask?.cancel()
         vadTask?.cancel()
+    }
+
+    private func makeSourceBuffer(_ samples: [Float]) -> AVAudioPCMBuffer? {
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: sourceFormat, frameCapacity: AVAudioFrameCount(samples.count)
+        ) else { return nil }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        if let channel = buffer.floatChannelData?.pointee {
+            samples.withUnsafeBufferPointer { source in
+                guard let base = source.baseAddress else { return }
+                channel.update(from: base, count: samples.count)
+            }
+        }
+        return buffer
+    }
+
+    private func makeInputs(from buffer: AVAudioPCMBuffer, at time: CMTime) throws -> [AnalyzerInput] {
+        #if compiler(>=6.4)
+        if #available(macOS 27, *),
+           let inputConverter = withLock({ self.inputConverter }) as? AnalyzerInputConverter
+        {
+            return try inputConverter.convert(buffer, at: nil)
+        }
+        #endif
+        let converted = convertIfNeeded(buffer) ?? buffer
+        return [AnalyzerInput(buffer: converted, bufferStartTime: time)]
+    }
+
+    private func convertIfNeeded(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let converter = withLock({ self.converter }),
+              let format = withLock({ self.analyzerFormat }) else { return buffer }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
+        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
+            return buffer
+        }
+        var supplied = false
+        converter.convert(to: output, error: nil) { _, status in
+            guard !supplied else {
+                status.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            status.pointee = .haveData
+            return buffer
+        }
+        return output
     }
 }

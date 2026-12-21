@@ -290,7 +290,7 @@ struct E2E: AsyncParsableCommand {
 
         // The real session: mic off (WAV replay feeds it), the fixture trees,
         // one model spawn reused across every file.
-        let driver = RealSession(micEnabled: false, modelsRoot: modelsRoot)
+        let driver = RealSession(micEnabled: false, modelsRoot: modelsRoot, voiceEngine: .parakeet)
         // The cutoff report compares finals against commands: keep the text.
         StageLog.shared.textOverride = true
         driver.vadSilenceMs = vadSilenceMs
@@ -366,7 +366,7 @@ struct E2E: AsyncParsableCommand {
             // The probe's audio goes through the pipeline like a mic: let any
             // request it started finish and seal, so the file loop starts from
             // a quiet session.
-            driver.endOfAudio()
+            await driver.endOfAudio()
             let started = tap.count() - requestsBefore
             let deadline = uptimeMs() + 20_000
             while driver.completedTimelineRecords.count < sealsBefore + started,
@@ -388,7 +388,7 @@ struct E2E: AsyncParsableCommand {
             // A follow-up clip continues its parent's request: the reset is
             // skipped so the front app and the recent decision carry over.
             if clip.followUpOf == nil {
-                driver.resetVoiceState()
+                await driver.resetVoiceState()
             }
             let expectedRecords = driver.completedTimelineRecords.count + 1
 
@@ -397,7 +397,7 @@ struct E2E: AsyncParsableCommand {
             _ = pacer.run(wav.samples)
             // The feed ends like a mic turning off: flush the VAD tail so a
             // fixture that ends before the silence threshold still closes.
-            driver.endOfAudio()
+            await driver.endOfAudio()
 
             // The request runs after the feed ends; wait for the timeline to
             // seal (the preview grace adds up to a second).

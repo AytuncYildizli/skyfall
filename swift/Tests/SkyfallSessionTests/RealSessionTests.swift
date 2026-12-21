@@ -588,7 +588,7 @@ final class FakeModel: Model, @unchecked Sendable {
         driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
         driver.joinWindowMs = 300
         let collector = startCollecting(session)
-        driver.endOfAudio()
+        await driver.endOfAudio()
         driver.routeFinal("Show me")
         try await collector.waitUntil { events in
             events.contains { if case .requestStarted = $0 { true } else { false } }

@@ -42,7 +42,9 @@ final class VoiceHealth {
 
     /// The voice parts the engine needs that are not installed, by name;
     /// empty when the stack is complete. Same paths VoiceEngine loads.
-    static func missingVoiceParts(modelsRoot: URL) -> [String] {
+    static func missingVoiceParts(modelsRoot: URL, engine: VoiceEngineKind = .parakeet) -> [String] {
+        // Apple SpeechAnalyzer ships with the OS; nothing to download.
+        guard engine == .parakeet else { return [] }
         var missing: [String] = []
         if sherpaLibraryPath(modelsRoot: modelsRoot) == nil { missing.append("speech runtime") }
         if parakeetDirectory(modelsRoot: modelsRoot) == nil { missing.append("Parakeet speech model") }
@@ -59,12 +61,15 @@ final class VoiceHealth {
     // MARK: Event hook
 
     /// Adjust the status line after `event` was applied to `snapshot`.
-    func process(_ event: SessionEvent, snapshot: inout SessionSnapshot, modelsRoot: URL, now: Date = Date()) {
+    func process(
+        _ event: SessionEvent, snapshot: inout SessionSnapshot, modelsRoot: URL,
+        engine: VoiceEngineKind = .parakeet, now: Date = Date()
+    ) {
         switch event {
         case .error:
             // The session's own error for a missing stack is terse; replace
             // it with what is missing and where to get it.
-            let missing = Self.missingVoiceParts(modelsRoot: modelsRoot)
+            let missing = Self.missingVoiceParts(modelsRoot: modelsRoot, engine: engine)
             if !missing.isEmpty {
                 snapshot.statusText = Self.missingMessage(missing)
                 snapshot.statusIsError = true

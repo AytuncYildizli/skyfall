@@ -540,6 +540,7 @@ final class SettingsController {
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
     var onLiveModeToggle: ((Bool) -> Void)?
     var onHoldToTalkChange: ((Bool) -> Void)?
+    var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
     /// Round 9: onboarding re-run and model removal (nil when the app
     /// launched without onboarding, e.g. demo/focus-test).
@@ -604,6 +605,7 @@ final class SettingsController {
             }),
             voiceEngine: Binding(get: { self.voiceEngine }, set: {
                 self.voiceEngine = $0
+                self.onVoiceEngineChange?($0)
             }),
             customWordsText: Binding(get: { self.customWordsText }, set: {
                 self.customWordsText = $0
@@ -1113,6 +1115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onHoldToTalkChange = { [weak self] enabled in
             (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
         }
+        settings.onVoiceEngineChange = { [weak self] _ in
+            guard let self, !self.demo else { return }
+            self.startSession(demo: false)
+        }
         settings.onCustomWordsChange = { text in
             try? CustomWords.save(CustomWords.parse(text))
         }
@@ -1182,7 +1188,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             demoSession.looping = !focusTest // design review loops the timeline
             newDriver = demoSession
         } else {
-            let real = RealSession(micEnabled: settings.micEnabled, modelsRoot: SkyfallCore.modelRoot())
+            let real = RealSession(
+                micEnabled: settings.micEnabled,
+                modelsRoot: SkyfallCore.modelRoot(),
+                voiceEngine: settings.voiceEngine
+            )
             real.threshold = settings.threshold
             real.confirmAppLaunches = settings.confirmAppLaunches
             real.confirmRoutineActions = settings.confirmRoutineActions
@@ -1205,7 +1215,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if checkVoice, let self {
                     // Missing voice models / a silent microphone: say so on
                     // the bar, with the fix.
-                    self.voiceHealth.process(event, snapshot: &self.store.snapshot, modelsRoot: SkyfallCore.modelRoot())
+                    self.voiceHealth.process(
+                        event, snapshot: &self.store.snapshot,
+                        modelsRoot: SkyfallCore.modelRoot(),
+                        engine: self.settings.voiceEngine
+                    )
                 }
                 if self?.logEvents == true {
                     // stderr: unbuffered, so the log keeps its order even

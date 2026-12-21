@@ -1,5 +1,6 @@
 import Foundation
 import SkyfallOnboarding
+import SkyfallSession
 import XCTest
 
 // ---------------------------------------------------------------------------
@@ -52,6 +53,7 @@ final class OnboardingStateTests: XCTestCase {
         let first = OnboardingState(defaults: defaults)
         first.setAcceptedTerms(true)
         first.setIncludeVoice(true)
+        first.setVoiceEngine(.appleSpeechAnalyzer)
         first.setStartAtLogin(true)
         first.markTryItDone()
         first.setDownloadStatus(.running(progress: 0.4), for: "gemma")
@@ -60,6 +62,8 @@ final class OnboardingStateTests: XCTestCase {
         let second = OnboardingState(defaults: defaults)
         XCTAssertTrue(second.acceptedTerms)
         XCTAssertTrue(second.includeVoice)
+        XCTAssertEqual(second.voiceEngine, .appleSpeechAnalyzer)
+        XCTAssertEqual(defaults.string(forKey: VoiceSettings.engineKey), VoiceEngineKind.appleSpeechAnalyzer.rawValue)
         XCTAssertTrue(second.startAtLogin)
         XCTAssertTrue(second.tryItCompleted)
         XCTAssertTrue(second.prepareDone)

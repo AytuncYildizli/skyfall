@@ -246,7 +246,7 @@ struct Filler: AsyncParsableCommand {
         // The real session: mic off (WAV replay feeds it), the fixture trees,
         // one model spawn reused across every file.
         let modelsRoot = paths.repoRoot.appendingPathComponent("models")
-        let driver = RealSession(micEnabled: false, modelsRoot: modelsRoot)
+        let driver = RealSession(micEnabled: false, modelsRoot: modelsRoot, voiceEngine: .parakeet)
         // The report compares request texts: keep the text.
         StageLog.shared.textOverride = true
         driver.vadSilenceMs = vadSilenceMs
@@ -301,7 +301,7 @@ struct Filler: AsyncParsableCommand {
             // A follow-up clip continues its parent's request: the reset is
             // skipped so the front app and the recent decision carry over.
             if clip.followUpOf == nil {
-                driver.resetVoiceState()
+                await driver.resetVoiceState()
             }
             let requestsBefore = tap.count()
             let recordsBefore = driver.completedTimelineRecords.count
@@ -310,7 +310,7 @@ struct Filler: AsyncParsableCommand {
             let pacer = ChunkPacer(onChunk: { chunk, _ in driver.injectAudio(samples: Array(chunk)) })
             _ = pacer.run(wav.samples)
             // The feed ends like a mic turning off: flush the VAD tail.
-            driver.endOfAudio()
+            await driver.endOfAudio()
 
             // The requests run after the feed ends. A clip with expected
             // requests waits for each requestStarted, then for the timeline
