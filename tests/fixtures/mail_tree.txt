@@ -1,0 +1,29 @@
+# Mail main window on a 2560×1440 point screen (fixture for tests).
+# One element per line: role|label|x|y|w|h. Ids (e0, e1, …) are assigned in order.
+
+# Menu bar
+AXMenuBarItem|Apple|10|0|34|30
+AXMenuBarItem|Mail|44|0|54|30
+AXMenuBarItem|File|98|0|46|30
+AXMenuBarItem|Edit|144|0|48|30
+AXMenuBarItem|Mailbox|192|0|80|30
+AXMenuBarItem|Message|272|0|84|30
+
+# Toolbar
+AXWindow|Inbox – 120 messages|402|46|1698|1007
+AXButton|Get Mail|820|46|40|52
+AXButton|New Message|855|46|40|52
+AXButton|Archive|900|46|40|52
+AXButton|Delete|945|46|40|52
+AXButton|Reply|990|46|40|52
+AXButton|Forward|1080|46|40|52
+AXTextField|Search|1900|58|180|28
+
+# Sidebar and message list (visible rows only)
+AXOutline|mailboxes|401|97|200|957
+AXCell|Inbox|412|117|178|32
+AXCell|Drafts|412|213|178|32
+AXCell|Sent|412|245|178|32
+AXCell|Junk — 35 messages, 9 unread|412|277|178|32
+AXCell|Weekly newsletter|610|110|380|70
+AXCell|Invoice for December|610|180|380|70

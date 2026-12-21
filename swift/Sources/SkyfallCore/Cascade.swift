@@ -579,6 +579,45 @@ public func ruleMatches(_ elements: [Element], phrase: String) -> [Int] {
     }.map { $0.offset }
 }
 
+/// Creation verbs: "compose a new message" asks for the app's "New
+/// Message" control, which the operation-verb gate would otherwise refuse
+/// because the label does not state "compose".
+let CREATION_VERBS = ["compose", "create", "write", "start", "make", "draft", "begin", "add"]
+
+/// Words that name the same new thing across apps' "New …" controls.
+let CREATION_SYNONYMS: [Set<String>] = [
+    ["message", "email", "mail", "e mail"],
+    ["event", "meeting", "appointment"],
+    ["document", "file"],
+]
+
+/// The thing a creation request asks for: "Compose a new message." ->
+/// "message"; `nil` when the request is not "<creation verb> (a|an) new X"
+/// or "<creation verb> a|an X".
+func creationObject(_ task: String) -> String? {
+    let words = plainText(task).split(separator: " ").map(String.init)
+    guard let verb = words.first, CREATION_VERBS.contains(verb) else { return nil }
+    var rest = Array(words.dropFirst())
+    var sawArticleOrNew = false
+    if let first = rest.first, ["a", "an", "the"].contains(first) { rest.removeFirst(); sawArticleOrNew = true }
+    if rest.first == "new" { rest.removeFirst(); sawArticleOrNew = true }
+    guard sawArticleOrNew, !rest.isEmpty else { return nil }
+    return rest.joined(separator: " ")
+}
+
+/// The one enabled "New X" control a creation request names, synonyms
+/// included ("write a new email" -> "New Message"). `nil` when none or
+/// several match.
+public func creationMatch(_ elements: [Element], task: String) -> Int? {
+    guard let object = creationObject(task) else { return nil }
+    let objects = CREATION_SYNONYMS.first { $0.contains(object) } ?? [object]
+    let labels = Set(objects.map { "new \($0)" })
+    let matches = elements.enumerated().filter { _, element in
+        element.enabled && labels.contains(plainText(element.label))
+    }.map { $0.offset }
+    return matches.count == 1 ? matches[0] : nil
+}
+
 /// The on-screen element a display request names: "show me Google Event"
 /// -> the one enabled element labelled "Google Event" or whose label starts
 /// with it ("Google Event. Starts on …"). `nil` when the request is not a
@@ -1211,6 +1250,20 @@ public func cascadeDecide(
             // Labelled with the request's words: Calendar's AX label is a
             // whole sentence ("Google Event. Starts on …").
             : [.point(element: element, x: x, y: y, target: displayTarget(args.task) ?? element.label)]
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+
+    // Stage 1a': a creation request ("compose a new message") clicks the
+    // one "New X" control on screen (Mail's New Message).
+    if matches.isEmpty, displayIndex == nil, let index = creationMatch(elements, task: args.task) {
+        let element = elements[index]
+        let (x, y) = element.center
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: element,
+            click: Click(x: x, y: y), p: 1.0, timings: timings,
+            note: "rule: creation request for \(debugQuote(element.label))"
+        )
+        decision.actions = [.click(element: element, x: x, y: y)]
         return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
     }
 

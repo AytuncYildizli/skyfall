@@ -366,6 +366,32 @@ final class RouteTestModel: Model, @unchecked Sendable {
         #expect(displayElementMatch(elements, task: "show me Lunch") == nil)
     }
 
+    @Test("Class 2: 'compose a new message' in Mail clicks New Message, no model turn")
+    func creationRequestMail() throws {
+        let mail = FrontAppInfo(name: "Mail", bundleId: "com.apple.mail")
+        // The router would send these to the open route and ask which app.
+        let model = RouteTestModel()
+        model.routeDecision = RouteDecision(route: .open, p: 0.95)
+        model.decideResult = ModelDecision(index: 0, p: 0.99)
+        for task in [
+            "compose new message", "Compose new message.", "Create new message.",
+            "write a new email", "compose an email", "start a new mail",
+        ] {
+            let decision = try run(task: task, tree: "mail_tree.txt", front: mail, model: model)
+            #expect(decision.stage == .rule, "\(task)")
+            guard case .click(let element, _, _)? = decision.actions.first else {
+                Issue.record("expected a click for \(task), got \(decision.actions)")
+                continue
+            }
+            #expect(element.label == "New Message", "\(task)")
+        }
+        #expect(creationObject("compose") == nil)
+        #expect(creationObject("compose the reply") == "reply")
+        #expect(creationObject("delete a message") == nil)
+        let elements = try parseTreeFile(tree("mail_tree.txt"))
+        #expect(creationMatch(elements, task: "create a new folder") == nil)
+    }
+
     @Test("Class 2: 'show me the Apple menu' clicks the menu-bar item, no model turn")
     func displayMenuRule() throws {
         // The model would pick wrongly here; the rule stage must answer first.
