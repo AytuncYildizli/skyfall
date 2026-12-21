@@ -520,6 +520,7 @@ final class SettingsController {
         didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
     }
     var liveMode: Bool = LiveSettings().liveMode
+    var demoMode = false
     var holdToTalk: Bool = VoiceSettings().holdToTalk {
         didSet {
             var settings = VoiceSettings()
@@ -613,6 +614,7 @@ final class SettingsController {
             }),
             lastActionMs: lastActionMs,
             medianActionMs: medianActionMs,
+            demoMode: demoMode,
             removalMessage: Binding(get: { self.removalMessage }, set: {
                 self.removalMessage = $0
             }),
@@ -628,6 +630,16 @@ final class SettingsController {
     }
 }
 
+private struct DemoAppEntry: Identifiable {
+    let name: String
+    let bundleId: String
+    var id: String { bundleId }
+    var icon: NSImage? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else { return nil }
+        return NSWorkspace.shared.icon(forFile: url.path)
+    }
+}
+
 private struct SettingsView: View {
     @Binding var threshold: Double
     @Binding var micEnabled: Bool
@@ -639,6 +651,17 @@ private struct SettingsView: View {
     @Binding var customWordsText: String
     let lastActionMs: Double?
     let medianActionMs: Double?
+    let demoMode: Bool
+    private let demoApps = [
+        DemoAppEntry(name: "Finder", bundleId: "com.apple.finder"),
+        DemoAppEntry(name: "Safari", bundleId: "com.apple.Safari"),
+        DemoAppEntry(name: "Mail", bundleId: "com.apple.mail"),
+        DemoAppEntry(name: "Calendar", bundleId: "com.apple.iCal"),
+        DemoAppEntry(name: "Music", bundleId: "com.apple.Music"),
+        DemoAppEntry(name: "Maps", bundleId: "com.apple.Maps"),
+        DemoAppEntry(name: "Notes", bundleId: "com.apple.Notes"),
+        DemoAppEntry(name: "Photos", bundleId: "com.apple.Photos"),
+    ]
     @Binding var removalMessage: String?
     let onRerunOnboarding: () -> Void
     let onRemoveModels: () -> String?
@@ -654,6 +677,28 @@ private struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if demoMode {
+                    sectionTitle("Demo")
+                    Text("Sample apps Skyfall can open and control while you try it out.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 4), spacing: 16) {
+                        ForEach(demoApps) { app in
+                            VStack(spacing: 6) {
+                                if let icon = app.icon {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .frame(width: 44, height: 44)
+                                }
+                                Text(app.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    Divider()
+                }
                 sectionTitle("Behavior")
                 Text("Choose how readily Skyfall accepts a model suggestion.")
                     .font(.caption)
@@ -1125,7 +1170,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         installGlobalMonitor()
         // --focus-test is --demo plus assertions (the mock timeline).
-        startSession(demo: demo || focusTest)
+        if demo && !focusTest {
+            // Demo mode shows sample app icons in the settings view instead
+            // of the scripted timeline.
+            settings.demoMode = true
+            settings.show()
+        } else {
+            startSession(demo: demo || focusTest)
+        }
         installMenuBar()
         installOnboarding()
 
@@ -1460,7 +1512,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Demo mode", action: #selector(toggleDemo), keyEquivalent: "").target = self
         if onboarding != nil {
             menu.addItem(withTitle: "Manage downloads…", action: #selector(manageDownloads), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Run onboarding again…", action: #selector(rerunOnboarding), keyEquivalent: "").target = self
@@ -1479,9 +1530,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? menu.items.first(where: { $0.title.hasPrefix("Mute") || $0.title.hasPrefix("Unmute") }) {
             mute.title = snapshot.micEnabled ? "Mute microphone" : "Unmute microphone"
             mute.state = snapshot.micEnabled ? .off : .on
-        }
-        if let demoItem = menu.items.first(where: { $0.title == "Demo mode" || $0.title == "Demo mode ✓" }) {
-            demoItem.title = demo ? "Demo mode ✓" : "Demo mode"
         }
         if let liveItem = menu.items.first(where: { $0.title == "Live mode" }) {
             liveItem.state = snapshot.liveMode ? .on : .off
@@ -1592,10 +1640,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openRequestField() {
         field.open(above: panels)
-    }
-
-    @objc private func toggleDemo() {
-        startSession(demo: !demo)
     }
 
     @objc private func openSettings() {
