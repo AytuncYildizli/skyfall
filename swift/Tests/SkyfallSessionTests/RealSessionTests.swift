@@ -33,6 +33,12 @@ final class FakeModel: Model, @unchecked Sendable {
     /// Ordered `decideShuffled` answers popped before `shuffledResult`.
     var shuffledQueue: [ModelDecision] = []
     var generateReply = "fake answer"
+    /// Ordered `generate` answers popped before `generateReply`.
+    var generateQueue: [String] = []
+    /// Picks from the offered elements by content, before the presets.
+    var picker: (([ModelElement], String) -> Int?)?
+    private(set) var tasks: [String] = []
+    private(set) var prepareCalls = 0
     /// When set, the first model call waits on it before answering
     /// (cancellation test); the consistency check runs after the signal.
     var gate: DispatchSemaphore?
@@ -44,10 +50,12 @@ final class FakeModel: Model, @unchecked Sendable {
     }
 
     func ensureReady() throws -> Double { loadMs }
-    func prepare(_ elements: [ModelElement]) throws -> Double { 0.5 }
+    func prepare(_ elements: [ModelElement]) throws -> Double { prepareCalls += 1; return 0.5 }
     func decide(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         decideCounter += 1
+        tasks.append(task)
         awaitGate()
+        if let picker { return ModelDecision(index: picker(elements, task), p: 0.97) }
         if !decideQueue.isEmpty { return decideQueue.removeFirst() }
         return decideResult
     }
@@ -55,12 +63,15 @@ final class FakeModel: Model, @unchecked Sendable {
     func prepareShuffled(_ elements: [ModelElement]) throws -> Double { 0 }
     func decideShuffled(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         awaitGate()
+        if let picker { return ModelDecision(index: picker(elements, task), p: 0.97) }
         if !shuffledQueue.isEmpty { return shuffledQueue.removeFirst() }
         return shuffledResult
     }
     func prepareRouter(appName: String?, summary: String) throws -> Double { 0 }
     func route(_ task: String) throws -> RouteDecision { routeDecision }
-    func generate(_ prompt: String, maxTokens: Int) throws -> String { generateReply }
+    func generate(_ prompt: String, maxTokens: Int) throws -> String {
+        return generateQueue.isEmpty ? generateReply : generateQueue.removeFirst()
+    }
     func answer(image: URL, question: String) throws -> AnswerResult {
         AnswerResult(text: generateReply, firstTokenMs: 0, totalMs: 0)
     }

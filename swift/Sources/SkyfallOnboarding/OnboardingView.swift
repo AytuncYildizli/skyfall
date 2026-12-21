@@ -86,7 +86,7 @@ public struct OnboardingRootView: View {
         return Double(downloadedBytes) / Double(totalBytes)
     }
 
-    /// The Gemma terms are accepted whenever a model artifact is selected
+    /// The model license is accepted whenever a model artifact is selected
     /// (voice artifacts need no terms box — their licenses and attribution
     /// are listed on the card).
     private var termsSatisfied: Bool {
@@ -882,7 +882,7 @@ public struct OnboardingRootView: View {
         if let error = error as? DownloadStartError {
             switch error {
             case .termsNotAccepted:
-                return "Accept the Gemma Terms of Use first."
+                return "Accept the model license first."
             }
         }
         if let error = error as? DownloadManager.ManagerError {

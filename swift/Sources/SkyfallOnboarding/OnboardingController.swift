@@ -26,7 +26,7 @@ public struct DownloadRunResult: Sendable {
 
 /// Refusals raised before a download starts.
 public enum DownloadStartError: Error, Equatable {
-    /// A model artifact was selected but the Gemma Terms of Use were never
+    /// A model artifact was selected but the model's license was never
     /// accepted (the checkbox in state is the record; the controller is the
     /// gate, so no path — button, keyboard or autopilot — slips past it).
     case termsNotAccepted
@@ -84,6 +84,17 @@ public final class OnboardingController {
             result += lock.voice
         }
         return result
+    }
+
+    /// The step to open at launch, nil when setup is complete. A finished
+    /// setup reopens at the download when the model the app loads is not
+    /// there: an update can move to a new model file.
+    public func launchStep() -> OnboardingStep? {
+        guard state.isComplete else {
+            return OnboardingStep.allCases.first { !state.completed.contains($0.rawValue) }
+        }
+        let missing = lock.model.contains { !manager.isPresent($0, modelsRoot: modelsRoot) }
+        return missing ? .download : nil
     }
 
     // MARK: Window

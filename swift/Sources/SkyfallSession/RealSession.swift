@@ -45,6 +45,13 @@ final class ActiveRequest: @unchecked Sendable {
     var screenFollowUp = false
     var performedSummaries: [String] = []
     var lastActionSignature: String?
+    var lastAction: PlannedAction?
+    /// Whether the screen reacted to the last step; nil when not checked.
+    var lastStepChanged: Bool?
+    /// The planned step needs a confirmation the action alone does not show:
+    /// the cascade flagged it, or the model wrote the text itself.
+    var planNeedsConfirm = false
+    var planIrreversible = false
     var paused = false
     var executing = false
     var executionGeneration = 0
@@ -103,6 +110,16 @@ private struct SpeculativeJob: Sendable {
     let normalizedText: String
     let startedAt: Double
     let task: Task<SpeculativeResult?, Never>
+    let decided: DecisionBox
+}
+
+/// The speculative decision as soon as it exists, readable without waiting.
+private final class DecisionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Decision?
+
+    var value: Decision? { lock.withLock { stored } }
+    func set(_ decision: Decision) { lock.withLock { stored = decision } }
 }
 
 /// A held fragment (round 10b item 1): a final transcript with no request
@@ -154,11 +171,11 @@ private func stepTitle(_ action: PlannedAction) -> String {
 /// repeat the step that just ran.
 private func liveActionSignature(_ action: PlannedAction) -> String {
     switch action {
-    case .click(let element, _, _): return "click:\(element.id):\(element.label)"
+    case .click(let element, _, _): return "click:\(element.role):\(element.label)"
     case .clickPoint(let x, let y, let target):
         return "clickPoint:\(Int(x)),\(Int(y)):\(target)"
     case .press(let combo): return "press:\(combo.keys)"
-    case .type(let text, let into): return "type:\(text):\(into?.id ?? "")"
+    case .type(let text, _): return "type:\(text)"
     case .scroll(let direction, let amount, _):
         return "scroll:\(direction.rawValue):\(amount)"
     case .open(let app): return "open:\(app.bundleId)"
@@ -169,6 +186,27 @@ private func liveActionSignature(_ action: PlannedAction) -> String {
     case .decline(let reason): return "decline:\(reason)"
     case .ask(let question): return "ask:\(question)"
     }
+}
+
+/// Steps that are meant to be repeated once the screen has moved on: paging
+/// and moving the selection. Anything else done twice may toggle back or
+/// buy a second one.
+private func isRepeatableStep(_ action: PlannedAction) -> Bool {
+    switch action {
+    case .scroll: return true
+    case .press(let combo):
+        return combo.modifiers.isEmpty && ["up", "down", "left", "right", "tab"].contains(combo.key)
+    case .click(let element, _, _):
+        return ["next", "continue", "next page", "previous", "previous page", "show more", "load more"]
+            .contains(element.label.lowercased())
+    default: return false
+    }
+}
+
+/// A plain character key: several in a row ("2 + 2 =") need no settling.
+private func isCharacterKey(_ action: PlannedAction?) -> Bool {
+    if case .press(let combo)? = action { return combo.modifiers.isEmpty && combo.key.count == 1 }
+    return false
 }
 
 /// One line of live-loop history for the next decide prompt.
@@ -192,22 +230,6 @@ private func livePerformedSummary(_ action: PlannedAction) -> String {
     case .decline(let reason): return "decline \(reason)"
     case .ask(let question): return "ask \(question)"
     }
-}
-
-/// The follow-up prompt: original goal, steps already taken, and a request
-/// to decline when the screen shows the task is finished.
-private func screenFollowUpTask(goal: String, history: [String]) -> String {
-    var lines = ["Original request: \(goal)", "Already done:"]
-    if history.isEmpty {
-        lines.append("(nothing yet)")
-    } else {
-        for (index, step) in history.enumerated() {
-            lines.append("\(index + 1). \(step)")
-        }
-    }
-    lines.append("Look at the current screen and do the next step of the original request.")
-    lines.append("If the original request is already complete, decline.")
-    return lines.joined(separator: "\n")
 }
 
 /// The status line of one proposed action.
@@ -243,6 +265,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var visionImageOverride: URL?
     /// Round 10 phase 3: the AXObserver-backed tree freshness cache.
     private let treeFreshness = TreeFreshness()
+    /// Reuses the grounding of an unchanged screenshot.
+    private let visionCache = VisionCache()
+    /// One user of the model at a time: a cascade is several calls that share
+    /// the engine's prepared sessions, so a background prefill or a
+    /// speculative decide must not run in between.
+    private let modelWork = NSLock()
     /// Front-app override for the instant layer (tests).
     public var frontAppOverride: FrontAppInfo?
     /// Confidence floor for the model stage, like `ActArgs.threshold`.
@@ -291,7 +319,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var followUpDecisionProvider: (@Sendable (String) async -> Decision?)?
     /// Tests: a scripted decision after a live step, given the original goal
     /// and the actions already performed.
-    public var screenFollowUpProvider: (@Sendable (String, [String]) async -> Decision?)?
+    public var screenFollowUpProvider: (@Sendable (String, [String]) async -> LiveNextStep)?
     /// Confirmation auto-cancel timeout (15 s in production).
     public var confirmationTimeoutMs: Double = 15_000
     /// How recent a hardware event must be to confirm (500 ms).
@@ -300,6 +328,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var settleTimeoutMs: Double = 1500
     /// Settle poll granularity.
     public var settlePollMs: Double = 8
+    /// The screen has settled once notifications pause for this long...
+    public var settleQuietMs: Double = 80
+    /// ...or this long after the first one, for apps that never go quiet.
+    public var settleNoisyMs: Double = 600
+    /// How long a page that reports itself loading may extend the wait.
+    public var pageLoadTimeoutMs: Double = 2500
+    /// How long a step waits for its target (or its app) to appear.
+    public var targetWaitMs: Double = 500
 
     /// Where the models live: the bundle's `models/` or the repo's (round 9).
     private let modelsRoot: URL
@@ -948,11 +984,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // final text is not the partial's (round 10b item 1).
             guard request == nil, speculativeJob == nil, heldFragment == nil else { return }
             let startedAt = uptimeMs()
+            let decided = DecisionBox()
             let task = Task.detached(priority: .userInitiated) { [weak self] () -> SpeculativeResult? in
                 guard let self else { return nil }
-                return await self.prepareSpeculativeDecision(text: text)
+                return await self.prepareSpeculativeDecision(text: text, decided: decided)
             }
-            speculativeJob = SpeculativeJob(normalizedText: normalized, startedAt: startedAt, task: task)
+            speculativeJob = SpeculativeJob(
+                normalizedText: normalized, startedAt: startedAt, task: task, decided: decided
+            )
             timeline?.speculation = "started"
         }
     }
@@ -975,49 +1014,138 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     /// Run the same target/tree/cascade work as a request, without publishing
-    /// events. The result is cached until the matching final transcript arrives.
-    private func prepareSpeculativeDecision(text: String) async -> SpeculativeResult? {
-        let target = await TargetReader.read(excludePid: ownPid)
+    /// events. The result is cached until the matching final transcript
+    /// arrives; `nil` when the decision needs vision, which a speculation
+    /// never uses.
+    private func prepareSpeculativeDecision(
+        text: String, decided: DecisionBox
+    ) async -> SpeculativeResult? {
+        let target: TargetInfo
+        if let targetOverride { target = targetOverride } else { target = await TargetReader.read(excludePid: ownPid) }
         var timings = Timings()
-        var elements: [Element]
-        do {
-            if let treeFile = treeFileOverride {
-                elements = try parseTreeFile(treeFile)
-            } else {
-                let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
-                elements = tree.tree.elements
-                timings.axWalkMs = tree.walkMs
-            }
-        } catch { return nil }
-        if elements.count > maxModelIds { elements = shortlist(elements, task: text) }
-        let frontApp = frontAppOverride ?? (
-            target.pid > 0
-                ? FrontAppInfo(
-                    name: target.appName,
-                    bundleId: NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
-                )
-                : nil
+        guard let elements = try? requestTree(target: target, timings: &timings),
+            !Task.isCancelled
+        else { return nil }
+        guard let decision = try? await decide(
+            text, elements: elements, frontApp: frontAppInfo(for: target), noVision: true,
+            followUp: currentFollowUpContext(), timings: &timings,
+            publish: { decided.set($0) }
+        ), !decision.visionSkipped else { return nil }
+        return SpeculativeResult(
+            target: target, decision: decision, timings: timings,
+            treeFingerprint: SkyfallCore.treeFingerprint(elements)
         )
-        var model: (any Model)? = modelOverride
-        if model == nil { model = await warmedModelOrWaiting() }
-        do {
+    }
+
+    // MARK: Deciding
+
+    /// The whole walked tree for a request: cached while fresh, or a fixture.
+    private func requestTree(target: TargetInfo, timings: inout Timings) throws -> [Element] {
+        if let treeFile = treeFileOverride { return try parseTreeFile(treeFile) }
+        let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
+        timings.axWalkMs = tree.walkMs
+        return tree.tree.elements
+    }
+
+    private func frontAppInfo(for target: TargetInfo) -> FrontAppInfo? {
+        if let frontAppOverride { return frontAppOverride }
+        guard target.pid > 0 else { return nil }
+        return FrontAppInfo(
+            name: target.appName,
+            bundleId: NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
+        )
+    }
+
+    private func actArgs(
+        _ task: String, noVision: Bool = false, overflow: [Element] = [],
+        followUp: FollowUpContext? = nil
+    ) -> ActArgs {
+        var args = ActArgs(
+            task: task, treeFile: treeFileOverride, image: visionImageOverride,
+            threshold: threshold, noVision: noVision, shortlist: nil,
+            model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
+            litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
+            visionCache: visionCache, followUp: followUp,
+            lastScroll: withLock { lastScrollMemory }
+        )
+        args.overflow = overflow
+        return args
+    }
+
+    /// The session's model, loading it when nothing has yet. `nil` when the
+    /// load failed: the cascade then spawns its own and reports the error.
+    private func readyModel() async -> (any Model)? {
+        if let modelOverride { return modelOverride }
+        warmModel()
+        return await warmedModelOrWaiting()
+    }
+
+    /// Decide one request on a walked tree. The rule stages run first and
+    /// need no model, so an instant command never waits for one to load or
+    /// for a prefill.
+    private func decide(
+        _ task: String, elements: [Element], frontApp: FrontAppInfo?, noVision: Bool = false,
+        followUp: FollowUpContext? = nil, timings: inout Timings,
+        publish: ((Decision) -> Void)? = nil
+    ) async throws -> Decision {
+        let started = DispatchTime.now()
+        let screen = screenCandidates(elements, task: task)
+        let args = actArgs(task, noVision: noVision, overflow: screen.overflow, followUp: followUp)
+        if let decision = cascadeRules(
+            args, elements: screen.top, frontApp: frontApp, timings: &timings, totalStarted: started
+        ) {
+            publish?(decision)
+            return decision
+        }
+        var model = await readyModel()
+        return try modelWork.withLock {
             let decision = try cascadeDecide(
-                ActArgs(
-                    task: text, treeFile: treeFileOverride, image: visionImageOverride,
-                    threshold: threshold, noVision: true, shortlist: nil,
-                    model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
-                    followUp: currentFollowUpContext(),
-                    lastScroll: withLock { lastScrollMemory }
-                ),
-                elements: elements, frontApp: frontApp, model: &model,
+                args, elements: screen.top, frontApp: frontApp, model: &model,
+                timings: &timings, totalStarted: started
+            )
+            publish?(decision)
+            return decision
+        }
+    }
+
+    /// Bring a speculative result up to the current screen: the user kept
+    /// speaking while it was made. `nil` when it no longer holds.
+    private func refreshSpeculation(
+        _ result: SpeculativeResult, task: String
+    ) async -> SpeculativeResult? {
+        var timings = result.timings
+        guard let fresh = try? requestTree(target: result.target, timings: &timings) else { return nil }
+        var decision = result.decision
+        if SkyfallCore.treeFingerprint(fresh) == result.treeFingerprint {
+            // Same controls; they may still have scrolled.
+            if let element = decision.element, case .found(let current) = relocate(element, in: fresh) {
+                decision.follow(current)
+            }
+        } else {
+            let screen = screenCandidates(fresh, task: task)
+            let args = actArgs(task, overflow: screen.overflow, followUp: currentFollowUpContext())
+            if let again = cascadeRules(
+                args, elements: screen.top, frontApp: frontAppInfo(for: result.target),
                 timings: &timings, totalStarted: DispatchTime.now()
-            )
-            return SpeculativeResult(
-                target: target, decision: decision, timings: timings,
-                treeFingerprint: SkyfallCore.treeFingerprint(elements)
-            )
-        } catch { return nil }
+            ) {
+                decision = again
+            } else if decision.stage == .rule {
+                return nil
+            } else if decision.element != nil {
+                var model = await readyModel()
+                let refreshed = modelWork.withLock {
+                    try? refreshDecision(
+                        decision, freshElements: fresh, args: args, model: &model, timings: &timings
+                    )
+                }
+                guard let refreshed else { return nil }
+                decision = refreshed
+            }
+        }
+        return SpeculativeResult(
+            target: result.target, decision: decision, timings: timings,
+            treeFingerprint: SkyfallCore.treeFingerprint(fresh)
+        )
     }
 
     private func processDecodedFinal(_ text: String, decodeMs: Double, started: Double) {
@@ -1099,8 +1227,24 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             let target = await TargetReader.read(excludePid: self.ownPid)
-            _ = try? self.treeFreshness.liveTree(frontPid: target.pid, excludePid: self.ownPid)
+            let tree = try? self.treeFreshness.liveTree(frontPid: target.pid, excludePid: self.ownPid)
             self.withLock { self.prefetchingTree = false }
+            if let elements = tree?.tree.elements { self.prefill(elements, target: target) }
+        }
+    }
+
+    /// Prepare the model's prompts for this screen while the user is still
+    /// speaking. A large screen is ranked by the request's words, which are
+    /// not known yet, and a model still loading is left alone.
+    private func prefill(_ elements: [Element], target: TargetInfo) {
+        guard !elements.isEmpty, elements.count <= maxModelIds,
+            let model = modelOverride ?? withLock({ warmedModel })
+        else { return }
+        modelWork.withLock {
+            _ = try? model.prepare(elements.map { ModelElement(role: $0.role, label: $0.label) })
+            _ = try? model.prepareRouter(
+                appName: frontAppInfo(for: target)?.name, summary: routerSummary(elements)
+            )
         }
     }
 
@@ -1384,18 +1528,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var precomputed: SpeculativeResult?
         var discardedDecision: Decision?
         if let speculative {
-            let result = await speculative.task.value
             if speculative.normalizedText == SkyfallVoice.normalizeText(active.info.text) {
-                precomputed = result
-            }
-            if precomputed == nil {
-                discardedDecision = result?.decision
-                withLock {
-                    timeline?.speculation = "miss"
-                    timeline?.noteDecisionStart(at: timeline?.mark(uptimeMs()) ?? 0)
+                // The tree may have moved while the user spoke.
+                if let result = await speculative.task.value {
+                    precomputed = await refreshSpeculation(result, task: active.info.text)
                 }
             } else {
-                withLock { timeline?.speculation = "hit" }
+                // Not this request's decision: never wait for it.
+                speculative.task.cancel()
+            }
+            withLock {
+                timeline?.speculation = precomputed == nil ? "miss" : "hit"
+                if precomputed == nil {
+                    timeline?.noteDecisionStart(at: timeline?.mark(uptimeMs()) ?? 0)
+                }
             }
         }
 
@@ -1404,33 +1550,6 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             timings = precomputed.timings
             decision = precomputed.decision
             emitTarget(target)
-            // The tree may have moved while the user spoke: re-run the
-            // safety checks when it changed since the speculation.
-            let fresh: [Element]
-            do {
-                if let treeFile = treeFileOverride {
-                    fresh = try parseTreeFile(treeFile)
-                } else {
-                    fresh = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid).tree.elements
-                }
-            } catch {
-                fresh = []
-            }
-            if SkyfallCore.treeFingerprint(fresh) != precomputed.treeFingerprint {
-                var recheckModel: (any Model)? = modelOverride
-                if recheckModel == nil { recheckModel = await warmedModelOrWaiting() }
-                let recheckArgs = ActArgs(
-                    task: active.info.text, treeFile: treeFileOverride,
-                    image: visionImageOverride, threshold: threshold, noVision: false,
-                    shortlist: nil,
-                    model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false
-                )
-                decision.needsConfirmation = (try? SkyfallCore.safetyRecheck(
-                    decision, freshElements: fresh, args: recheckArgs,
-                    model: &recheckModel, timings: &timings
-                )) ?? decision.needsConfirmation
-            }
         } else {
             // The target chip: frontmost app, window title; the thumbnail
             // arrives as an update, off the decision path.
@@ -1445,20 +1564,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if checkCancelled() { return }
 
             // The tree: live AX walk (own panels excluded) or a fixture file.
-            var elements: [Element]
+            let elements: [Element]
             do {
-                if let treeFile = treeFileOverride {
-                    elements = try parseTreeFile(treeFile)
-                } else {
-                    let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
-                    elements = tree.tree.elements
-                    timings.axWalkMs = tree.walkMs
-                }
+                elements = try requestTree(target: target, timings: &timings)
             } catch {
                 fail(active, "screen walk failed (\(error))")
                 return
             }
-            if elements.count > maxModelIds { elements = shortlist(elements, task: active.info.text) }
             send(.stepsUpdated([
                 Step(title: "Understand", status: .completed),
                 Step(title: "Find target", status: .current),
@@ -1469,29 +1581,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 Step(title: "Find target", status: .current, detail: "model"),
             ]))
 
-            let frontApp = frontAppOverride ?? (
-                target.pid > 0
-                    ? FrontAppInfo(
-                        name: target.appName,
-                        bundleId: NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
-                    )
-                    : nil
-            )
-            var model: (any Model)? = modelOverride
-            if model == nil { model = await warmedModelOrWaiting() }
+            let frontApp = frontAppInfo(for: target)
             do {
-                decision = try cascadeDecide(
-                    ActArgs(
-                        task: active.info.text, treeFile: treeFileOverride,
-                        image: visionImageOverride, threshold: threshold, noVision: false,
-                        shortlist: nil,
-                        model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                        litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
-                        followUp: currentFollowUpContext(),
-                        lastScroll: withLock { lastScrollMemory }
-                    ),
-                    elements: elements, frontApp: frontApp, model: &model,
-                    timings: &timings, totalStarted: DispatchTime.now()
+                decision = try await decide(
+                    active.info.text, elements: elements, frontApp: frontApp,
+                    followUp: currentFollowUpContext(), timings: &timings
                 )
             } catch {
                 fail(active, "cascade failed (\(error))")
@@ -1499,6 +1593,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             frontAppNameForContext = frontApp?.name
         }
+        if precomputed == nil { discardedDecision = speculative?.decided.value }
         // finish() records the wall time on the decision's own copy of the
         // timings; carry it onto the inout copy the timeline logs.
         timings.totalMs = decision.timings.totalMs
@@ -1612,6 +1707,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.screenFollowUp = decision.stage != .rule
                 $0.performedSummaries = []
                 $0.lastActionSignature = nil
+                $0.lastAction = nil
+                $0.lastStepChanged = nil
+                $0.planNeedsConfirm = false
+                $0.planIrreversible = false
                 $0.approvedIndex = nil
                 $0.paused = false
                 $0.executing = false
@@ -1656,6 +1755,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case paused
         case stopped
         case rateLimited
+        /// The request is not finished and the loop cannot continue it.
+        case blocked(String)
         case verificationFailed(String)
         case waitingConfirmation
         case failed(String)
@@ -2052,7 +2153,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             let plan = active.withLock { $0.plan }
             let index = state.index
-            let action = plan[index]
+            var action = plan[index]
+            let nextAction = index + 1 < plan.count ? plan[index + 1] : nil
             let taskText = active.withLock { $0.currentTaskText }
             let expected = active.withLock {
                 ($0.expectedAppName ?? $0.target?.appName ?? "", $0.expectedPid)
@@ -2070,10 +2172,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
             // Confirmations: irreversible actions (and preference-flagged
             // ones) need a hardware confirmation before they run.
-            let irreversible = liveActionIsIrreversible(
+            let flagged: (needs: Bool, irreversible: Bool) = active.withLock {
+                index == 0 ? ($0.planNeedsConfirm, $0.planIrreversible) : (false, false)
+            }
+            let irreversible = flagged.irreversible || liveActionIsIrreversible(
                 action, task: taskText, frontAppName: expectedName
             )
-            let prefConfirm = livePrefRequiresConfirmation(action)
+            let prefConfirm = flagged.needs || livePrefRequiresConfirmation(action)
             let approved = active.withLock { $0.approvedIndex == index }
             if !approved && (irreversible || prefConfirm) {
                 let details = liveConfirmationDetails(action, appName: expectedName)
@@ -2092,8 +2197,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
 
             // Check every step against the current screen before posting.
+            var treeBefore: [Element]?
             do {
-                try await verifyLiveAction(
+                (action, treeBefore) = try await verifyLiveAction(
                     action, active: active, expectedName: expectedName,
                     expectedPid: expectedPid, generation: generation
                 )
@@ -2131,6 +2237,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.actionCount += 1
                 $0.performedSummaries.append(livePerformedSummary(action))
                 $0.lastActionSignature = liveActionSignature(action)
+                $0.lastAction = action
+                $0.lastStepChanged = nil
                 if $0.approvedIndex == index { $0.approvedIndex = nil }
             }
             let afterPost = active.withLock {
@@ -2157,7 +2265,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
             let settle = await waitForSettle(
                 active, generation: generation, probe: probe,
-                notificationsBefore: beforeCount, postedAt: postedAt
+                notificationsBefore: beforeCount, postedAt: postedAt,
+                betweenKeys: isCharacterKey(action) && isCharacterKey(nextAction)
             )
             switch settle {
             case .interrupted(let ackMs):
@@ -2177,7 +2286,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 if let ackMs {
                     withLock { timeline?.noteInputAck(durationMs: ackMs) }
                 }
-                logLiveAction(action, active: active, appName: expectedName, result: "done")
+                let changed = ackMs != nil
+                    ? true : screenChanged(since: treeBefore, expectedPid: expectedPid)
+                active.withLock { $0.lastStepChanged = changed }
+                logLiveAction(
+                    action, active: active, appName: expectedName,
+                    result: changed == false ? "done (no visible change)" : "done"
+                )
             }
         }
     }
@@ -2187,32 +2302,53 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case interrupted(ackMs: Double?)
     }
 
+    /// Compare the screen with the tree the step was verified on, for a step
+    /// no notification answered. nil when there is nothing to compare.
+    private func screenChanged(since before: [Element]?, expectedPid: Int32) -> Bool? {
+        guard let before,
+            let after = try? freshLiveTree(frontPid: pid_t(expectedPid), expectedPid: expectedPid)
+        else { return nil }
+        return SkyfallCore.treeFingerprint(before) != SkyfallCore.treeFingerprint(after)
+    }
+
+    /// Wait until the screen has answered the action and come to rest: the
+    /// first notification is only the start of a change, so wait for a pause
+    /// in them, and for a page that says it is still loading. Without any
+    /// notification the wait ends at `settleTimeoutMs`.
     private func waitForSettle(
         _ active: ActiveRequest, generation: Int, probe: LiveScreenProbe,
-        notificationsBefore: Int, postedAt: Double
+        notificationsBefore: Int, postedAt: Double, betweenKeys: Bool
     ) async -> LiveSettleOutcome {
-        let deadline = postedAt + settleTimeoutMs
+        let silentDeadline = postedAt + (betweenKeys ? min(120, settleTimeoutMs) : settleTimeoutMs)
         let pollMs = max(1, settlePollMs)
+        var firstAckAt: Double?
+        var seen = notificationsBefore
+        var lastChangeAt = postedAt
         while true {
-            if probe.notificationCount > notificationsBefore {
-                let ackAt = probe.lastNotificationMs ?? LiveClock.nowMs()
-                let ackMs = max(0, ackAt - postedAt)
-                return .settled(ackMs: ackMs, notifications: probe.notificationCount - notificationsBefore)
+            let count = probe.notificationCount
+            let now = LiveClock.nowMs()
+            if count > seen {
+                seen = count
+                lastChangeAt = probe.lastNotificationMs ?? now
+                if firstAckAt == nil { firstAckAt = lastChangeAt }
             }
+            let ackMs = firstAckAt.map { max(0, $0 - postedAt) }
             let state = active.withLock {
                 (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
             }
             if state.generation != generation || state.paused || state.cancelled {
-                if probe.notificationCount > notificationsBefore {
-                    let ackAt = probe.lastNotificationMs ?? LiveClock.nowMs()
-                    return .interrupted(ackMs: max(0, ackAt - postedAt))
-                }
-                return .interrupted(ackMs: nil)
+                return .interrupted(ackMs: ackMs)
             }
-            let now = LiveClock.nowMs()
-            if now >= deadline { return .settled(ackMs: nil, notifications: 0) }
-            let sleepMs = min(pollMs, max(1, deadline - now))
-            try? await Task.sleep(nanoseconds: UInt64(sleepMs * 1_000_000))
+            if let firstAckAt {
+                let rested = betweenKeys || now - lastChangeAt >= settleQuietMs
+                    || now - firstAckAt >= settleNoisyMs
+                if rested, betweenKeys || now - postedAt >= pageLoadTimeoutMs || !probe.isLoading {
+                    return .settled(ackMs: ackMs, notifications: seen - notificationsBefore)
+                }
+            } else if now >= silentDeadline {
+                return .settled(ackMs: nil, notifications: 0)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(pollMs * 1_000_000))
         }
     }
 
@@ -2251,66 +2387,62 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         (element.x + element.width / 2, element.y + element.height / 2)
     }
 
+    /// Check one step against the current screen before posting it. Returns
+    /// the step on its target's current element and place, plus the tree it
+    /// was checked on. A target (or its app) that is not there yet gets
+    /// `targetWaitMs` to appear; a target that merely moved is followed.
     private func verifyLiveAction(
         _ action: PlannedAction, active: ActiveRequest,
         expectedName: String, expectedPid: Int32, generation: Int
-    ) async throws {
-        let state = active.withLock {
-            (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+    ) async throws -> (action: PlannedAction, tree: [Element]?) {
+        func checkInterrupted() throws {
+            let state = active.withLock {
+                (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+            }
+            if state.generation != generation || state.paused || state.cancelled {
+                throw LiveVerifyError.interrupted
+            }
         }
-        if state.generation != generation || state.paused || state.cancelled {
-            throw LiveVerifyError.interrupted
-        }
-        // These actions do not inspect or match screen elements. In
-        // particular, opening an app must not pay for a fresh AX walk before
-        // the launch can start.
-        if case .open = action { return }
-        if case .openURL = action { return }
-        if case .point = action { return }
-        if case .highlight = action { return }
-        if isConversational(action) { return }
-        let elements: [Element]
-        do {
-            elements = try freshLiveTree(frontPid: pid_t(expectedPid), expectedPid: expectedPid)
-        } catch {
-            throw LiveVerifyError.failed("could not read the current screen")
-        }
-        let afterTree = active.withLock {
-            (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
-        }
-        if afterTree.generation != generation || afterTree.paused || afterTree.cancelled {
-            throw LiveVerifyError.interrupted
-        }
-        guard liveFrontAppMatches(expectedName: expectedName, expectedPid: expectedPid) else {
-            throw LiveVerifyError.failed("the front app changed")
-        }
-        let targetElement: Element?
+        try checkInterrupted()
+        // These do not act on the front app's screen. In particular, opening
+        // an app must not pay for an AX walk before the launch can start.
         switch action {
-        case .click(let element, _, _): targetElement = element
-        case .type(_, let into): targetElement = into
-        case .scroll(_, _, let at): targetElement = at
-        case .point(let element, _, _, _): targetElement = element
-        default: targetElement = nil
+        case .open, .openURL, .point, .highlight, .answer, .decline, .ask:
+            return (action, nil)
+        default:
+            break
         }
-        guard let targetElement else { return }
-        let original = Self.center(targetElement)
-        let candidates = elements.filter {
-            $0.role == targetElement.role && $0.label == targetElement.label
-        }
-        guard !candidates.isEmpty else {
-            throw LiveVerifyError.failed("the target no longer exists")
-        }
-        let nearest = candidates.min { lhs, rhs in
-            let cl = Self.center(lhs)
-            let cr = Self.center(rhs)
-            let dl = hypot(cl.x - original.x, cl.y - original.y)
-            let dr = hypot(cr.x - original.x, cr.y - original.y)
-            return dl < dr
-        }!
-        let found = Self.center(nearest)
-        let distance = hypot(found.x - original.x, found.y - original.y)
-        if distance > LIVE_VERIFY_TOLERANCE_PT {
-            throw LiveVerifyError.failed("the target moved")
+        let deadline = LiveClock.nowMs() + targetWaitMs
+        while true {
+            let failure: String
+            if !liveFrontAppMatches(expectedName: expectedName, expectedPid: expectedPid) {
+                failure = "the front app changed"
+            } else if let target = action.targetElement {
+                let elements: [Element]
+                do {
+                    elements = try freshLiveTree(frontPid: pid_t(expectedPid), expectedPid: expectedPid)
+                } catch {
+                    throw LiveVerifyError.failed("could not read the current screen")
+                }
+                try checkInterrupted()
+                // The walk takes time: the app must still be in front.
+                if !liveFrontAppMatches(expectedName: expectedName, expectedPid: expectedPid) {
+                    failure = "the front app changed"
+                } else {
+                    switch relocate(target, in: elements) {
+                    case .found(let current): return (action.retargeted(to: current), elements)
+                    case .ambiguous: failure = "the target moved"
+                    case .missing: failure = "the target no longer exists"
+                    }
+                }
+            } else {
+                // A key, a scroll or text at the cursor has no target to
+                // look up: the right app in front is the whole check.
+                return (action, nil)
+            }
+            if LiveClock.nowMs() >= deadline { throw LiveVerifyError.failed(failure) }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            try checkInterrupted()
         }
     }
 
@@ -2328,7 +2460,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 // Glide the cursor there first so the AX press (which does
                 // not move the pointer) still shows where the click lands.
                 liveInput().easeMouseTo(point)
-                if AXActions.press(at: point, pid: pid_t(pid), label: element.label) {
+                if AXActions.press(element, pid: pid_t(pid)) {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
@@ -2558,13 +2690,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.currentTaskText = text
             $0.continuationText = continuationRemainder(decision)
             $0.approvedIndex = nil
+            $0.planNeedsConfirm = false
+            $0.planIrreversible = false
         }
         return nil
     }
 
-    private func computeFollowUpDecision(
-        _ text: String, active: ActiveRequest, skipInstant: Bool = false
-    ) async -> Decision? {
+    /// The app the live plan is acting in, and its whole current tree.
+    private func liveScreenNow(_ active: ActiveRequest) async -> (target: TargetInfo, elements: [Element])? {
         let expected = active.withLock { ($0.expectedAppName ?? "", $0.expectedPid) }
         let target: TargetInfo
         if let override = targetOverride {
@@ -2574,36 +2707,89 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } else {
             target = await TargetReader.read(excludePid: ownPid)
         }
-        var elements: [Element]
-        do {
-            elements = try freshLiveTree(frontPid: pid_t(target.pid), expectedPid: target.pid)
-        } catch {
-            return nil
-        }
-        if elements.count > maxModelIds { elements = shortlist(elements, task: text) }
-        let frontApp = frontAppOverride ?? FrontAppInfo(
-            name: target.appName,
-            bundleId: NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
-        )
+        guard let elements = try? freshLiveTree(frontPid: pid_t(target.pid), expectedPid: target.pid)
+        else { return nil }
+        return (target, elements)
+    }
+
+    private func computeFollowUpDecision(
+        _ text: String, active: ActiveRequest
+    ) async -> Decision? {
+        guard let screen = await liveScreenNow(active) else { return nil }
         var timings = Timings()
-        var model: (any Model)? = modelOverride
-        if model == nil { model = await warmedModelOrWaiting() }
-        do {
-            return try cascadeDecide(
-                ActArgs(
-                    task: text, treeFile: treeFileOverride, image: visionImageOverride,
-                    threshold: threshold, noVision: false, shortlist: nil,
-                    model: modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME),
-                    litertLib: nil, dispatchDir: nil, front: nil, noSafetyCheck: false,
-                    skipInstant: skipInstant,
-                    lastScroll: withLock { lastScrollMemory }
-                ),
-                elements: elements, frontApp: frontApp, model: &model,
-                timings: &timings, totalStarted: DispatchTime.now()
-            )
-        } catch {
-            return nil
+        return try? await decide(
+            text, elements: screen.elements, frontApp: frontAppInfo(for: screen.target),
+            timings: &timings
+        )
+    }
+
+    /// Plan the next step of the goal on the current screen.
+    private func planLiveStep(_ active: ActiveRequest, goal: String, history: [String]) async -> LiveNextStep {
+        guard let screen = await liveScreenNow(active) else {
+            return .blocked("I could not read the screen.")
         }
+        guard let model = await readyModel() else {
+            return .blocked("The model is not available.")
+        }
+        guard let planned = try? modelWork.withLock({
+            try planNextStep(
+                goal: goal, done: history, elements: screen.elements,
+                appName: frontAppInfo(for: screen.target)?.name, model: model
+            )
+        }) else { return .blocked("I could not plan the next step.") }
+
+        func act(_ action: PlannedAction, on element: Element? = nil) -> LiveNextStep {
+            .act(Decision(
+                task: goal, stage: .model, element: element, p: planned.p,
+                // A risky control the user never named waits for a click on
+                // Confirm; named ones are confirmed by the executor's rules.
+                needsConfirmation: element.map {
+                    isHighRisk($0) && !requestNamesElement(task: goal, element: $0)
+                } ?? false,
+                actions: [action]
+            ))
+        }
+        switch planned.step {
+        case .complete:
+            return .complete
+        case .stuck:
+            return .blocked("I can't tell what comes next. Check whether it is finished.")
+        case .click(let element):
+            return act(.click(element: element, x: element.center.x, y: element.center.y), on: element)
+        case .press(let combo):
+            return act(.press(combo))
+        case .open(let app):
+            return act(.open(app: app))
+        case .type(let text):
+            if isDeniedTypedText(text) { return .blocked("I won't type that command.") }
+            let live = treeFileOverride == nil && screenProbeOverride == nil
+            let focused = live ? focusedField() : nil
+            if focused?.secure == true { return .blocked("Type passwords yourself.") }
+            let field = typingField(goal: goal, elements: screen.elements, active: active)
+            if field == nil, focused?.isTextInput != true {
+                return .blocked("I don't see a field to type in.")
+            }
+            return act(.type(text: text, into: focused?.isTextInput == true && !isSearch(goal) ? nil : field), on: field)
+        }
+    }
+
+    private func isSearch(_ goal: String) -> Bool {
+        let goalWords = words(goal)
+        return goalWords.contains("search") || goalWords.contains("find") || goalWords.contains("look")
+    }
+
+    /// Where a planned text goes when no field is focused: the page's search
+    /// box for a search, the field just clicked, else the first field that
+    /// is not a search box.
+    private func typingField(goal: String, elements: [Element], active: ActiveRequest) -> Element? {
+        if case .click(let clicked, _, _)? = active.withLock({ $0.lastAction }),
+            isTextField(clicked.role), case .found(let current) = relocate(clicked, in: elements) {
+            return current
+        }
+        let search = searchFieldTarget(elements)
+        if isSearch(goal), let search { return search }
+        return fieldTarget(elements.filter { !words($0.label).contains("search") }, task: goal)
+            ?? (isSearch(goal) ? fieldTarget(elements, task: goal) : nil)
     }
 
     /// After a live plan that was not a complete instant command, re-read
@@ -2611,25 +2797,36 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Returns a terminal outcome, or nil when a new plan was installed.
     private func beginScreenFollowUp(_ active: ActiveRequest) async -> LiveRunOutcome? {
         let snapshot = active.withLock {
-            (goal: $0.info.text, history: $0.performedSummaries, last: $0.lastActionSignature)
+            (
+                goal: $0.info.text, history: $0.performedSummaries,
+                last: $0.lastActionSignature, changed: $0.lastStepChanged
+            )
         }
+        let lastStep = snapshot.history.last ?? "the last step"
         send(.statusText("Looking at the screen…"))
-        let decision: Decision?
+        let next: LiveNextStep
         if let provider = screenFollowUpProvider {
-            decision = await provider(snapshot.goal, snapshot.history)
+            next = await provider(snapshot.goal, snapshot.history)
         } else {
-            let task = screenFollowUpTask(goal: snapshot.goal, history: snapshot.history)
-            decision = await computeFollowUpDecision(task, active: active, skipInstant: true)
+            next = await planLiveStep(active, goal: snapshot.goal, history: snapshot.history)
         }
-        guard let decision else {
-            return .failed("Could not plan the next step")
+        let decision: Decision
+        switch next {
+        case .complete:
+            return snapshot.changed == false
+                ? .blocked("I did \u{201C}\(lastStep)\u{201D}, but the screen did not change.")
+                : .done
+        case .blocked(let reason):
+            return .blocked(reason)
+        case .act(let planned):
+            decision = planned
         }
         guard let first = decision.actions.first else {
-            return .done
+            return .blocked("I could not plan the next step.")
         }
         switch first {
-        case .decline:
-            return .done
+        case .decline(let reason):
+            return .blocked(reason)
         case .answer:
             send(.proposedAction(ProposedAction(
                 action: first, p: decision.p, stage: decision.stage,
@@ -2653,8 +2850,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         default:
             break
         }
-        if let last = snapshot.last, liveActionSignature(first) == last {
-            return .done
+        if let last = snapshot.last, liveActionSignature(first) == last,
+            !isRepeatableStep(first) || snapshot.changed == false {
+            return .blocked(
+                "I did \u{201C}\(lastStep)\u{201D} and can't tell what comes next. Check whether it is finished."
+            )
         }
         active.withLock {
             $0.plan = decision.actions
@@ -2663,6 +2863,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.currentTaskText = snapshot.goal
             $0.continuationText = continuationRemainder(decision)
             $0.approvedIndex = nil
+            $0.planNeedsConfirm = decision.needsConfirmation
+            $0.planIrreversible = decision.needsConfirmation
         }
         send(.proposedAction(ProposedAction(
             action: first, p: decision.p, stage: decision.stage,
@@ -2697,6 +2899,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 question: "I reached the limit of \(LIVE_MAX_ACTIONS_PER_REQUEST) actions for one request. Please make a new request."
             )))
             withLock { sealTimelineLocked(reason: "live-rate-limit", force: true) }
+            finish(active, .cancelled)
+        case .blocked(let reason):
+            send(.statusText("Stopped — \(reason)"))
+            send(.proposedAction(ProposedAction(
+                action: .decline(reason: reason), p: nil, stage: .model, needsConfirmation: false
+            )))
+            withLock { sealTimelineLocked(reason: "live-blocked", force: true) }
             finish(active, .cancelled)
         case .verificationFailed(let reason):
             send(.statusText("Stopped — \(reason). Try again?"))

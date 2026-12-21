@@ -12,7 +12,7 @@ Prove that a rebuilt Core AI `.litertlm` can run on this Mac’s Neural Engine, 
 
 Skyfall always loads one filename and one backend:
 
-- File name: `gemma-4-E2B-it_coreai_4k.litertlm`
+- File name: `gemma-4-E2B-skyfall_coreai_4k.litertlm` (the published fine-tune; the steps below start from the official `gemma-4-E2B-it_coreai_4k.litertlm`)
 - Engine: NPU decode, GPU vision, CPU audio
 - Context: 4096 tokens
 - Runtime: LiteRT-LM nightly `0.21.0.dev20261217` + Apple Core AI SDK `2.6.0.dev20261218`
@@ -438,9 +438,9 @@ Only after that comparison should anyone consider changing `config/models.lock`.
 
 ## Phase D — App check, only after CLI success
 
-The app looks for `gemma-4-E2B-it_coreai_4k.litertlm` inside the model root. `SKYFALL_MODEL_PATH` overrides that root.
+The app looks for `gemma-4-E2B-skyfall_coreai_4k.litertlm` inside the model root. `SKYFALL_MODEL_PATH` overrides that root.
 
-- [ ] Make a scratch model root that contains the rebuilt file under the official filename, plus a fresh `litert-cache/`.
+- [ ] Make a scratch model root that contains the rebuilt file under that filename, plus a fresh `litert-cache/`.
 - [ ] Launch the app with that root. Do not replace the installed official file.
 - [ ] Confirm first-load specialization and one preview decision.
 - [ ] Leave live mode off unless the user asks to try it.

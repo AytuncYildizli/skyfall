@@ -16,6 +16,9 @@ public struct LiveTree {
     public var app: (name: String, pid: Int32)?
     public var elements: [Element]
     public var walkMs: Double
+    /// The first web area walked: its load state says whether a page is
+    /// still arriving.
+    public var webArea: AXRef? = nil
 }
 
 /// One raw element as read from the AX API, before filtering.
@@ -211,6 +214,7 @@ private final class Walk {
     var elements: [Element] = []
     var seen: Set<ElementKey> = []
     var budgetExpired = false
+    var webArea: AXRef?
     var walkStartedMs: UInt64 = 0
 
     func walk(_ element: AXUIElement, _ depth: Int) {
@@ -220,6 +224,7 @@ private final class Walk {
         // never actionable, so we can skip the expensive attribute read.
         let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
         let role = roleCode == 0 ? roleValue.flatMap(cfToString) : nil
+        if role == "AXWebArea", webArea == nil { webArea = AXRef(element) }
         if let role, nonActionableRoles.contains(role),
             !(pressableCheckRoles.contains(role) && supportsPress(element)) {
             // Still walk children of groups/containers.
@@ -242,7 +247,8 @@ private final class Walk {
                     y: raw.position?.y ?? 0,
                     width: raw.size?.width ?? 0,
                     height: raw.size?.height ?? 0,
-                    enabled: raw.enabled ?? true
+                    enabled: raw.enabled ?? true,
+                    ref: AXRef(element)
                 ))
                 if elements.count >= maxElements { return }
             }
@@ -293,6 +299,14 @@ private final class Walk {
         }
         return children
     }
+}
+
+/// True while a web area reports that its page has not finished loading.
+/// Unreadable or gone (the page was replaced) counts as not loading.
+func webAreaIsLoading(_ ref: AXRef) -> Bool {
+    let (value, code) = axCopyAttribute(ref.element, "AXLoaded")
+    guard code == 0, let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+    return cfToBool(value) == false
 }
 
 /// The frontmost UI app via NSWorkspace, without the system-wide AX element.
@@ -381,5 +395,5 @@ public func liveTree(excludePid: Int32? = nil, frontPid: pid_t? = nil) throws ->
     }
 
     let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-    return LiveTree(app: appName, elements: walk.elements, walkMs: elapsed)
+    return LiveTree(app: appName, elements: walk.elements, walkMs: elapsed, webArea: walk.webArea)
 }

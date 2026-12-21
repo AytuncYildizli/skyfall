@@ -586,23 +586,37 @@ final class LiveHarness: @unchecked Sendable {
 
     // MARK: Per-step verification
 
-    @Test("A step whose target moved stops and asks")
-    func movedTargetStops() async throws {
+    @Test("A step whose only match moved is followed to its new place")
+    func movedTargetIsFollowed() async throws {
         let harness = try makeFixtureHarness()
         harness.enableLive()
         var moved = try fixtureTree().1
-        if let index = moved.firstIndex(where: { $0.label == "Search" }) {
-            moved[index].x += 50
-        }
+        let index = try #require(moved.firstIndex { $0.label == "Search" })
+        moved[index].x += 50
+        let center = moved[index].center
+        harness.probe.setElements(moved)
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.poster.events.contains("mouseDown \(Int(center.x)),\(Int(center.y))"))
+    }
+
+    @Test("A step whose target moved among look-alikes stops and asks")
+    func ambiguousMovedTargetStops() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        var moved = try fixtureTree().1
+        let index = try #require(moved.firstIndex { $0.label == "Search" })
+        moved[index].x += 50
+        var twin = moved[index]
+        twin.y += 90
+        moved.append(twin)
         harness.probe.setElements(moved)
         harness.driver.submitRequest("Search")
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .cancelled)
         #expect(!harness.postedAnything())
-        let ask = harness.collector.all.lastProposedAction()
-        #expect(ask?.kind == .ask)
-        #expect(harness.session.snapshot.statusText?.contains("moved") == true
-            || ask?.question?.contains("moved") == true)
+        #expect(harness.collector.all.lastProposedAction()?.question?.contains("moved") == true)
     }
 
     @Test("A step whose target changed label stops and asks")
@@ -815,19 +829,16 @@ final class LiveHarness: @unchecked Sendable {
         }
         harness.driver.screenFollowUpProvider = { _, history in
             if history.count == 1 {
-                return Decision(
+                return .act(Decision(
                     task: "copy receipts", stage: .model, needsConfirmation: false,
                     actions: [.click(
                         element: receipt2,
                         x: receipt2.x + receipt2.width / 2,
                         y: receipt2.y + receipt2.height / 2
                     )]
-                )
+                ))
             }
-            return Decision(
-                task: "copy receipts", stage: .model, needsConfirmation: false,
-                actions: [.decline(reason: "the receipts are copied")]
-            )
+            return .complete
         }
         harness.driver.submitRequest("Copy the newest receipts into a folder")
         try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
@@ -843,10 +854,10 @@ final class LiveHarness: @unchecked Sendable {
         let followUps = CounterBox()
         harness.driver.screenFollowUpProvider = { _, _ in
             followUps.increment()
-            return Decision(
+            return .act(Decision(
                 task: "scroll down", stage: .model, needsConfirmation: false,
                 actions: [.scroll(direction: .down, amount: 1, at: nil)]
-            )
+            ))
         }
         harness.driver.submitRequest("scroll down")
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
@@ -864,10 +875,10 @@ final class LiveHarness: @unchecked Sendable {
         let followUps = CounterBox()
         harness.driver.screenFollowUpProvider = { _, _ in
             followUps.increment()
-            return Decision(
+            return .act(Decision(
                 task: "copy receipts", stage: .model, needsConfirmation: false,
                 actions: [.decline(reason: "done")]
-            )
+            ))
         }
         harness.driver.submitRequest("Copy the newest receipts into a folder")
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
@@ -885,10 +896,10 @@ final class LiveHarness: @unchecked Sendable {
         let harness = try makeFixtureHarness(model: model)
         harness.enableLive()
         harness.driver.screenFollowUpProvider = { _, _ in
-            Decision(
+            .act(Decision(
                 task: "copy receipts", stage: .model, needsConfirmation: false,
                 actions: [.ask(question: "Which folder should I use?")]
-            )
+            ))
         }
         harness.driver.submitRequest("Copy the newest receipts into a folder")
         try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
@@ -898,7 +909,7 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.collector.all.lastProposedAction()?.question == "Which folder should I use?")
     }
 
-    @Test("A repeated follow-up action stops the live loop")
+    @Test("A repeated follow-up action stops the loop without claiming success")
     func screenFollowUpRepeatStops() async throws {
         let model = FakeModel()
         model.decideResult = ModelDecision(index: 6, p: 0.97)
@@ -907,18 +918,19 @@ final class LiveHarness: @unchecked Sendable {
         harness.enableLive()
         let receipt1 = try fixtureTree().1.first { $0.label == "Receipt 1" }!
         harness.driver.screenFollowUpProvider = { _, _ in
-            Decision(
+            .act(Decision(
                 task: "copy receipts", stage: .model, needsConfirmation: false,
                 actions: [.click(
                     element: receipt1,
                     x: receipt1.x + receipt1.width / 2,
                     y: receipt1.y + receipt1.height / 2
                 )]
-            )
+            ))
         }
         harness.driver.submitRequest("Copy the newest receipts into a folder")
         try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
-        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        #expect(!harness.collector.all.contains { if case .statusText("Done") = $0 { return true }; return false })
         #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
     }
 

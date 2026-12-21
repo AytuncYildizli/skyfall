@@ -7,18 +7,22 @@
 # `dest`), gated (Hugging Face token required). `dest` is relative to the
 # model root (~/Library/Application Support/Skyfall/models).
 #
+# The model URL is pinned to one Hugging Face revision, so a later upload cannot
+# break the hash check of a shipped app. To move to a new one, change the
+# revision, sha256 and bytes together.
+#
 # The model SHA-256 equals the locally verified copy:
-#   shasum -a 256 models/gemma-4-E2B-it_coreai_4k.litertlm
+#   shasum -a 256 models/gemma-4-E2B-skyfall_coreai_4k.litertlm
 
 [model]
-id: gemma-4-E2B-it_coreai_4k
-name: Gemma 4 E2B (Core AI, 4k context)
-dest: gemma-4-E2B-it_coreai_4k.litertlm
-url: https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_coreai_4k.litertlm
-sha256: b2fd0e7f8e1c13ff99b4046b1d6184595e8ad607c71ad8dba1b46f08c858293e
+id: gemma-4-E2B-skyfall_coreai_4k
+name: Gemma 4 E2B Skyfall (Core AI, 4k context)
+dest: gemma-4-E2B-skyfall_coreai_4k.litertlm
+url: https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai/resolve/3b011f7cc4efee7ea2b7d17cc629ec04f8060104/gemma-4-E2B-skyfall_coreai_4k.litertlm
+sha256: 205e18aeb786ebbc435af080a42545948f90e974969baae90482993c3fc57278
 bytes: 3193123456
-license: Gemma Terms of Use
-license_url: https://ai.google.dev/gemma/terms
+license: Apache-2.0
+license_url: https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai#licence
 gated: false
 
 [voice]

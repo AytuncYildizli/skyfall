@@ -93,8 +93,9 @@ can return to it from the privacy prompts and System Settings.
 
 ## Local models
 
-- **Planning and vision:** Gemma 4 E2B, Core AI 4k context
-  (`gemma-4-E2B-it_coreai_4k.litertlm`), downloaded by onboarding into
+- **Planning and vision:** [Gemma 4 E2B Skyfall](https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai),
+  a Gemma 4 E2B fine-tuned on Skyfall's prompts, Core AI 4k context
+  (`gemma-4-E2B-skyfall_coreai_4k.litertlm`), downloaded by onboarding into
   `~/Library/Application Support/Skyfall/models/` and verified against
   `config/models.lock`. For development from the repository, the same file is
   expected at `models/` (gitignored) plus the runtime dylibs in
@@ -178,16 +179,34 @@ layer, a router, and the route's turn:
 
 Vision is grounding for the click route, not a fallback for "the tree has no
 element": a miss on the tree routes to ask/decline like any other route
-answer.
+answer. The exception is an explicit "click the …" that the router declines:
+it still gets the click route's turn, and a point found on the screenshot that
+way always needs a confirmation.
+
+The decide prompt addresses 51 elements. On larger screens
+`screenCandidates` ranks what it shows by label match (stems and common
+synonyms) and keeps text fields in reach; when the click route finds nothing
+there, the remaining elements are scored in up to three further batches, with
+a stricter threshold.
 
 Repeated requests in one conversation reuse work: the live AX walk is cached
-behind an AX observer (`TreeFreshness`) until the front app's focus, window,
-value or layout notifications fire, and vision grounding/answers are cached
+per app behind an AX observer (`TreeFreshness`) until one of the front app's
+focus, window, value, menu or layout notifications fires, and vision grounding/answers are cached
 by screenshot SHA-256 plus target (`VisionCache`).
 
 Irreversible words in the task or label (`delete`, `submit`, `empty trash`, …)
 set `needs_confirmation`; the cascade reports it and never auto-acts,
 regardless of confidence.
+
+**Live loop.** In live mode every step is checked against the current screen
+right before it is posted: a target that moved is followed when its match is
+unique, and the step stops when it is not. After a step the loop waits for the
+app's notifications to pause (and for a web page to load), then plans the next
+one (`NextStep.swift`). The planner splits the request into parts, settles
+by rule what the steps done already cover, and gives the model the open part
+with the same decide prompt a click uses; text is only typed if the request
+contains it. A request ends as done, or as stopped with the reason —
+a last step that changed nothing is not reported as done.
 
 The model starts only when the instant layer misses, serves a whole batch of
 tasks while warm, and shuts its engine down when the run ends.

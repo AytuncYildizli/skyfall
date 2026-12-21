@@ -1,0 +1,226 @@
+import Foundation
+import Testing
+@testable import SkyfallCore
+@testable import SkyfallSession
+
+// ---------------------------------------------------------------------------
+// The live loop through its own planner: only the model's replies are
+// scripted. Everything after them is the production path.
+// ---------------------------------------------------------------------------
+
+@Suite struct LiveLoopTests {
+    private func control(_ label: String, _ role: String, y: Double) -> Element {
+        Element(id: "?", role: role, label: label, x: 100, y: y, width: 80, height: 20, enabled: true)
+    }
+
+    private var screen: [Element] {
+        [
+            control("New Note", "AXButton", y: 100), control("Title", "AXTextField", y: 140),
+            control("Body", "AXTextArea", y: 180), control("Share", "AXButton", y: 220),
+            control("Remove", "AXButton", y: 260),
+        ]
+    }
+
+    /// The first step clicks the element labelled `first`; a planned step
+    /// picks the label next in `picks`, and nothing once they run out. `payload` is the model's reading of the
+    /// text to type.
+    private func harness(
+        first: String = "New Note", picks: [String] = [], payload: String = "none",
+        elements: [Element]? = nil
+    ) throws -> (LiveHarness, FakeModel) {
+        let model = FakeModel()
+        let remaining = Picks(picks)
+        model.generateReply = payload
+        let elements = elements ?? screen
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skyfall-loop-\(UUID().uuidString).txt")
+        try elements.map { "\($0.role)|\($0.label)|\($0.x)|\($0.y)|\($0.width)|\($0.height)" }
+            .joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        let harness = LiveHarness(tree: url, elements: elements, appName: "Notepad", model: model)
+        let poster = harness.poster
+        model.picker = { options, _ in
+            let wanted = poster.events.isEmpty ? first : remaining.next()
+            return options.firstIndex { $0.label == wanted }
+        }
+        harness.enableLive()
+        return (harness, model)
+    }
+
+    private final class Picks: @unchecked Sendable {
+        private var left: [String]
+        init(_ picks: [String]) { left = picks }
+        func next() -> String? { left.isEmpty ? nil : left.removeFirst() }
+    }
+
+    private func run(_ harness: LiveHarness, _ request: String) async throws -> ResponseStatus? {
+        harness.driver.submitRequest(request)
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        return harness.collector.all.lastResponse()
+    }
+
+    private func statuses(_ harness: LiveHarness) -> [String] {
+        harness.collector.all.compactMap { if case .statusText(let text) = $0 { return text }; return nil }
+    }
+
+    private func speculation(_ harness: LiveHarness) -> String? {
+        harness.driver.timeline?.speculation ?? harness.driver.completedTimelineRecords.last?.speculation
+    }
+
+    private func texts(_ harness: LiveHarness) -> [String] {
+        harness.poster.events.filter { $0.hasPrefix("text ") }
+    }
+
+    @Test("A planned step types the user's text into a field, then finishes")
+    func typesAndFinishes() async throws {
+        let (harness, _) = try harness(payload: "Fresh milk")
+        #expect(try await run(harness, "Make me a note that says fresh milk") == .completed)
+        // The request's own spelling, not the model's.
+        #expect(texts(harness) == ["text fresh milk"])
+        #expect(harness.poster.events.contains("mouseDown 140,150"))
+        #expect(statuses(harness).last == "Done")
+    }
+
+    @Test("A planned step can open another app")
+    func opensAnApp() async throws {
+        let (harness, _) = try harness()
+        let opened = FrontAppBox(pid: 0, name: "")
+        harness.driver.liveAppOpener = { app in
+            opened.set(pid: 1, name: app.name)
+            harness.front.set(pid: 5001, name: app.name)
+            harness.probe.ack()
+            return LiveOpenedApp(ok: true, pid: 5001, message: "opened")
+        }
+        _ = try await run(harness, "Make me a note and afterwards go to calculator")
+        #expect(opened.current.name == "Calculator")
+    }
+
+    @Test("Being stuck is reported as stopped, not done")
+    func stuckIsNotDone() async throws {
+        let (harness, _) = try harness()
+        #expect(try await run(harness, "Make me a note that sings") == .cancelled)
+        #expect(statuses(harness).last?.hasPrefix("Stopped") == true)
+        #expect(harness.collector.all.lastProposedAction()?.kind == .decline)
+    }
+
+    @Test("Done after a click nothing answered is not accepted")
+    func doneWithoutEffect() async throws {
+        let (harness, _) = try harness()
+        harness.autoAck = false
+        #expect(try await run(harness, "Make me a note") == .cancelled)
+        #expect(statuses(harness).last?.contains("did not change") == true)
+    }
+
+    @Test("Text the user never said is not typed")
+    func inventedTextIsNotTyped() async throws {
+        let (harness, _) = try harness(payload: "Dear Dana")
+        #expect(try await run(harness, "Make me a note that says something polite") == .cancelled)
+        #expect(texts(harness).isEmpty)
+    }
+
+    @Test("A planned destructive step the user never named needs the hardware confirmation")
+    func destructiveStepIsIrreversible() async throws {
+        var elements = screen
+        elements[4].label = "Delete"
+        let (harness, _) = try harness(picks: ["Delete"], elements: elements)
+        harness.driver.submitRequest("Make me a fresh note")
+        try await harness.collector.waitUntil(timeout: 15) { events in
+            events.contains { if case .confirmRequest = $0 { return true }; return false }
+        }
+        #expect(!harness.driver.confirmPendingRequestByVoice())
+        #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
+    }
+
+    // MARK: Settling and verification
+
+    @Test("The next step waits until the notifications pause")
+    func settleWaitsForQuiet() async throws {
+        let (harness, _) = try harness()
+        let lastAck = FrontAppBox(pid: 0, name: "")
+        harness.driver.settleTimeoutMs = 1500
+        harness.driver.liveEventPostedHook = { _, _, _ in
+            harness.probe.ack()
+            Task {
+                for _ in 0..<4 {
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                    harness.probe.ack()
+                }
+                lastAck.set(pid: 1, name: "finished")
+            }
+        }
+        let walksBefore = CounterBox()
+        harness.driver.screenFollowUpProvider = { _, _ in
+            if lastAck.current.pid == 1 { walksBefore.increment() }
+            return .complete
+        }
+        #expect(try await run(harness, "Make me a note") == .completed)
+        #expect(walksBefore.current == 1)
+    }
+
+    @Test("Key presses check the front app without walking its tree")
+    func keysSkipTheWalk() async throws {
+        let (harness, _) = try harness()
+        #expect(try await run(harness, "press 7") == .completed)
+        #expect(harness.probe.freshTreeCount == 0)
+        #expect(harness.poster.events.contains("keyDown 7"))
+    }
+
+    @Test("Keys are not sent to another app that came to the front")
+    func keysStillCheckTheApp() async throws {
+        let (harness, _) = try harness()
+        harness.front.set(pid: 77, name: "Mail")
+        #expect(try await run(harness, "press 7") == .cancelled)
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("A target that appears a moment later is still used")
+    func lateTargetIsAwaited() async throws {
+        let (harness, _) = try harness()
+        harness.probe.setElements([])
+        let elements = screen
+        Task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            harness.probe.setElements(elements)
+        }
+        #expect(try await run(harness, "Make me a note") == .completed)
+    }
+
+    // MARK: Speculation and loading
+
+    @Test("Instant commands run while no model is available")
+    func instantWithoutModel() async throws {
+        let (harness, _) = try harness()
+        harness.driver.modelOverride = nil
+        #expect(try await run(harness, "scroll down") == .completed)
+        #expect(harness.poster.events.contains { $0.hasPrefix("scroll down") })
+    }
+
+    private func speculate(_ harness: LiveHarness, _ text: String) async throws -> ResponseStatus? {
+        harness.driver.speculativeDecide = true
+        harness.driver.handleDecodedPartial(text, decodeMs: 1, started: 0)
+        harness.driver.handleDecodedPartial(text, decodeMs: 1, started: 1)
+        return try await run(harness, text)
+    }
+
+    @Test("A speculative decision on a large screen is reused without a false confirmation")
+    func speculationOnLargeScreen() async throws {
+        let large = (0..<90).map { control("Row \($0)", "AXButton", y: Double($0)) }
+        let (harness, model) = try harness(first: "Row 3", elements: large)
+        harness.session.setLiveMode(false)
+        #expect(try await speculate(harness, "Open the weather forecast") == .completed)
+        #expect(speculation(harness) == "hit")
+        #expect(model.decideCalls == 1)
+        #expect(harness.collector.all.lastProposedAction()?.needsConfirmation == false)
+    }
+
+    @Test("A request that needs vision is decided again after a speculation")
+    func speculationNeverReplacesVision() async throws {
+        let (harness, model) = try harness()
+        harness.session.setLiveMode(false)
+        harness.driver.visionImageOverride = SkyfallCore.repoRoot()
+            .appendingPathComponent("tests/fixtures/bench-ui.png")
+        model.picker = { _, _ in nil }
+        #expect(try await speculate(harness, "Open the cat photo") == .completed)
+        #expect(speculation(harness) == "miss")
+        #expect(harness.collector.all.lastProposedAction()?.stage == .vision)
+    }
+}

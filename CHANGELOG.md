@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Model:** Skyfall now uses its own fine-tune of Gemma 4 E2B,
+  `KamilPyc/gemma-4-E2B-skyfall-coreai` (Apache-2.0). Existing installs
+  download it once (~3.2 GB); the old model file is no longer used.
+- **Live loop:** a planner that asks the model for the part of the request still open
+  replaces re-running the cascade on a history prompt. Finished, stopped and
+  no-effect outcomes are reported apart.
+- **Settling:** steps wait for notifications to pause and for pages to load.
+  Steps without a target no longer walk the tree.
+- **Actions:** presses and text inserts use the element that was walked, and
+  follow a target that moved when its match is unique.
+- **Latency:** instant commands no longer wait for the model to load;
+  speculative decisions are on in the app and re-checked against a changed
+  screen before use.
+- **Large screens:** better ranking of the 51 elements the model sees, and a
+  bounded search through the rest.
+- **Vision:** an explicit "click the …" the router declines still looks at the
+  screen, and a point found that way always needs a confirmation.
+- **Fixes:** the tree cache is kept per app and no longer loses a change that
+  arrives during a walk; `FfiModel` is safe for concurrent callers.
+
 ## 0.1.0 — 2026-12-20
 
 First public release.

@@ -1307,6 +1307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 voiceEngine: settings.voiceEngine
             )
             real.threshold = settings.threshold
+            // Decide while the user is still finishing the sentence.
+            real.speculativeDecide = true
             real.confirmAppLaunches = settings.confirmAppLaunches
             real.confirmRoutineActions = settings.confirmRoutineActions
             real.setVoiceActivation(settings.holdToTalk ? .holdToTalk : .handsFree)
@@ -1356,6 +1358,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.onboarding?.noteResponseDone()
                     if self?.requestSent == true {
                         print("[request] done: \(status)")
+                        // A model still loaded at exit races its own teardown.
+                        await (self?.driver as? RealSession)?.finishWarming()
                         exit(status == .failed ? 1 : 0)
                     }
                 }
@@ -1792,7 +1796,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onRemoveModels = { [weak self] in
             self?.onboarding?.removeDownloadedModels() ?? "No models directory yet."
         }
-        if !state.isComplete { controller.show() }
+        if let step = controller.launchStep() { controller.show(startingAt: step) }
     }
 
     @objc private func rerunOnboarding() {

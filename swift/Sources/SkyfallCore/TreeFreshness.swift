@@ -19,6 +19,10 @@ public final class TreeFreshness: @unchecked Sendable {
     private let lock = NSLock()
     private let observeLock = NSLock()
     private var cachedTree: LiveTree?
+    /// The app the cached walk belongs to: another app's request never gets it.
+    private var cachedPid: pid_t = 0
+    private var webArea: AXRef?
+    private let walker: @Sendable (pid_t, Int32?) throws -> LiveTree
     private var cachedAtMs: Double = 0
     private var stale = true
     private var observer: AXObserver?
@@ -26,7 +30,44 @@ public final class TreeFreshness: @unchecked Sendable {
     private var notificationCountValue = 0
     private var lastNotificationAtMs: Double?
 
-    public init() {}
+    public init() {
+        walker = { try SkyfallCore.liveTree(excludePid: $1, frontPid: $0) }
+    }
+
+    /// Tests: a scripted walk instead of the live AX tree.
+    init(walker: @escaping @Sendable (pid_t, Int32?) throws -> LiveTree) {
+        self.walker = walker
+    }
+
+    /// Walk and cache. A change that arrives while the walk runs may or may
+    /// not be in its result, so such a walk is returned but stays stale. The
+    /// cache is keyed by the app the walk actually read.
+    private func walkAndCache(
+        frontPid: pid_t, excludePid: Int32?
+    ) throws -> (tree: LiveTree, walkMs: Double) {
+        lock.lock()
+        let changesBefore = notificationCountValue
+        lock.unlock()
+        let startedMs = Self.uptimeMs()
+        let tree = try walker(frontPid, excludePid)
+        let walkMs = Self.uptimeMs() - startedMs
+        lock.lock()
+        cachedTree = tree
+        cachedPid = tree.app?.pid ?? frontPid
+        webArea = tree.webArea
+        cachedAtMs = startedMs
+        stale = notificationCountValue != changesBefore
+        lock.unlock()
+        return (tree, walkMs)
+    }
+
+    /// True while the last walked page is still loading.
+    public var isLoading: Bool {
+        lock.lock()
+        let area = webArea
+        lock.unlock()
+        return area.map(webAreaIsLoading) ?? false
+    }
 
     /// The effective max age: longer when AX notifications are arriving
     /// (the observer keeps the cache fresh), shorter when idle.
@@ -69,15 +110,7 @@ public final class TreeFreshness: @unchecked Sendable {
         cachedTree = nil
         lock.unlock()
         observe(frontPid)
-        let started = DispatchTime.now()
-        let tree = try SkyfallCore.liveTree(excludePid: excludePid, frontPid: frontPid)
-        let walkMs =
-            Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
-        lock.lock()
-        cachedTree = tree
-        cachedAtMs = Self.uptimeMs()
-        stale = false
-        lock.unlock()
+        let (tree, walkMs) = try walkAndCache(frontPid: frontPid, excludePid: excludePid)
         return (tree, walkMs)
     }
 
@@ -93,7 +126,7 @@ public final class TreeFreshness: @unchecked Sendable {
         let now = Self.uptimeMs()
         let maxAge = effectiveMaxAgeMs
         lock.lock()
-        let fresh = cachedTree != nil && !stale && now - cachedAtMs < maxAge
+        let fresh = cachedTree != nil && cachedPid == frontPid && !stale && now - cachedAtMs < maxAge
         let cached = fresh ? cachedTree : nil
         lock.unlock()
         if let cached {
@@ -102,15 +135,7 @@ public final class TreeFreshness: @unchecked Sendable {
             )
         }
         observe(frontPid)
-        let started = DispatchTime.now()
-        let tree = try SkyfallCore.liveTree(excludePid: excludePid, frontPid: frontPid)
-        let walkMs =
-            Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
-        lock.lock()
-        cachedTree = tree
-        cachedAtMs = now
-        stale = false
-        lock.unlock()
+        let (tree, walkMs) = try walkAndCache(frontPid: frontPid, excludePid: excludePid)
         return (tree, walkMs, false)
     }
 
@@ -149,8 +174,15 @@ public final class TreeFreshness: @unchecked Sendable {
         let context = Unmanaged.passUnretained(self).toOpaque()
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, axMessagingTimeout)
-        // App-level: focus and window changes.
-        for name in ["AXFocusedUIElementChanged", "AXFocusedWindowChanged", "AXMainWindowChanged"] {
+        // App-level: focus, windows, sheets, menus, and content changes
+        // anywhere in the app. An app that does not support one just
+        // refuses the registration.
+        for name in [
+            "AXFocusedUIElementChanged", "AXFocusedWindowChanged", "AXMainWindowChanged",
+            "AXWindowCreated", "AXSheetCreated", "AXMenuOpened", "AXMenuClosed",
+            "AXValueChanged", "AXTitleChanged", "AXLayoutChanged", "AXRowCountChanged",
+            "AXSelectedRowsChanged", "AXSelectedChildrenChanged", "AXLoadComplete",
+        ] {
             AXObserverAddNotification(observer, app, name as CFString, context)
         }
         // Element-level: the focused element's value and layout changes.

@@ -61,7 +61,7 @@ public struct Timings: Sendable {
     }
 }
 
-public struct Click {
+public struct Click: Sendable {
     public var x: Double
     public var y: Double
 
@@ -70,7 +70,7 @@ public struct Click {
     }
 }
 
-public struct VisionInfo {
+public struct VisionInfo: Sendable {
     public var image: URL
     public var target: String
     /// Grid coordinates (0–1000, y first) as returned by the model.
@@ -94,7 +94,7 @@ public struct VisionInfo {
     }
 }
 
-public struct Decision {
+public struct Decision: Sendable {
     public var task: String
     public var stage: Stage
     public var element: Element?
@@ -111,6 +111,9 @@ public struct Decision {
     public var route: String? = nil
     /// The request keeps going after the last step ("...and add 2 and 2").
     public var continues: Bool = false
+    /// The cascade would have looked at the screen but `noVision` was set (a
+    /// speculative decide): the result must not stand in for a full decide.
+    public var visionSkipped: Bool = false
 
     public init(
         task: String = "", stage: Stage = .rule, element: Element? = nil,
@@ -175,6 +178,9 @@ public struct ActArgs {
     public var skipInstant: Bool
     /// Round 11: the previous decision, so a short follow-up can refer back.
     public var followUp: FollowUpContext?
+    /// The rest of a large screen, ranked, beyond the elements the decide
+    /// prompt can address: the click route scores it when those miss.
+    public var overflow: [Element] = []
     /// Last live scroll, so "more" / "again" can repeat it.
     public var lastScroll: (direction: Direction, amount: Int)?
 
@@ -830,29 +836,34 @@ public func treeFingerprint(_ elements: [Element]) -> String {
     elements.map { "\($0.id)\u{1f}\($0.role)\u{1f}\($0.label)" }.joined(separator: "\u{1e}")
 }
 
-/// Re-run the safety checks for an already-decided element against a fresh
-/// tree: a speculative decision is consumed with them only when the tree
-/// changed since it was speculated (round 10 phase 2). Returns whether the
-/// action needs confirmation now.
-public func safetyRecheck(
+/// Bring a model decision made on an earlier tree up to date with the screen
+/// as it is now: the element is found again by identity (never by its
+/// positional id), its coordinates are refreshed and the safety checks run
+/// against the new tree. `nil` when the element is gone or ambiguous - the
+/// caller decides again.
+public func refreshDecision(
     _ decision: Decision, freshElements: [Element], args: ActArgs,
     model: inout (any Model)?, timings: inout Timings
-) throws -> Bool {
-    guard let element = decision.element,
-        let index = freshElements.firstIndex(where: { $0.id == element.id })
-    else { return decision.needsConfirmation }
+) throws -> Decision? {
+    guard let element = decision.element else { return decision }
+    let top = screenCandidates(freshElements, task: args.task).top
+    guard case .found(let current) = relocate(element, in: top),
+        let index = top.firstIndex(where: { $0.id == current.id })
+    else { return nil }
     if model == nil {
         model = try spawnModel(
             model: args.model, litertLib: args.litertLib, dispatchDir: args.dispatchDir
         )
     }
-    let modelElements = freshElements.map { ModelElement(role: $0.role, label: $0.label) }
-    var note: String?
+    let modelElements = top.map { ModelElement(role: $0.role, label: $0.label) }
+    var refreshed = decision
     let question = try safetyQuestion(
-        index: index, element: freshElements[index], model: model!,
-        modelElements: modelElements, args: args, note: &note, timings: &timings
+        index: index, element: current, model: model!,
+        modelElements: modelElements, args: args, note: &refreshed.note, timings: &timings
     )
-    return question != nil ? true : decision.needsConfirmation
+    refreshed.follow(current)
+    if question != nil { refreshed.needsConfirmation = true }
+    return refreshed
 }
 
 /// Append a story line to the decision note.
@@ -1204,7 +1215,9 @@ public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Dec
     }
     // The decide prompt addresses at most 51 single-token ids.
     if elements.count > maxModelIds {
-        elements = shortlist(elements, task: args.task)
+        let screen = screenCandidates(elements, task: args.task)
+        elements = screen.top
+        args.overflow = screen.overflow
     }
     let frontApp = frontAppInfo(args: args, live: liveFront)
     return try cascadeDecide(
@@ -1213,32 +1226,36 @@ public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Dec
     )
 }
 
-/// The cascade from the tree down: instant layer, rule match, router and the
-/// route turns. `cascadeRun` walks the tree first; a session hands over its
-/// own walk and target.
-public func cascadeDecide(
+/// The stages that need no model: instant layer, rule match, display,
+/// creation and search requests, app implication and follow-up context.
+/// `nil` when the request needs the model. Callers that may still be loading
+/// the model run this first, so an instant command never waits for it.
+public func cascadeRules(
     _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?,
-    model: inout (any Model)?, timings: inout Timings, totalStarted: DispatchTime
-) throws -> Decision {
+    timings: inout Timings, totalStarted: DispatchTime
+) -> Decision? {
     var args = args
     args.task = CustomWords.apply(args.task)
     var note: String?
-    let modelElements = elements.map { ModelElement(role: $0.role, label: $0.label) }
+    return ruleStages(
+        args, phrase: requestPhrase(args.task), elements: elements, frontApp: frontApp,
+        keymap: try? Keymap.load(), note: &note, timings: &timings, totalStarted: totalStarted
+    )
+}
 
-    // A warm model (batch mode) is prepared as soon as the tree is known.
-    if let model {
-        timings.loadMs = try model.ensureReady()
-        prepareModel(model: model, elements: modelElements, timings: &timings)
-    }
+/// The request's match phrase; the request itself when normalizing leaves
+/// nothing.
+private func requestPhrase(_ task: String) -> String {
+    let phrase = normalizePhrase(task)
+    return phrase.isEmpty ? task.trimmingCharacters(in: .whitespacesAndNewlines) : phrase
+}
 
-    let phrase = {
-        let phrase = normalizePhrase(args.task)
-        return phrase.isEmpty ? args.task.trimmingCharacters(in: .whitespacesAndNewlines) : phrase
-    }()
-
+private func ruleStages(
+    _ args: ActArgs, phrase: String, elements: [Element], frontApp: FrontAppInfo?,
+    keymap: Keymap?, note: inout String?, timings: inout Timings, totalStarted: DispatchTime
+) -> Decision? {
     // Stage 0: the instant layer - grammar, keymap and app index, no model.
     let instantStarted = DispatchTime.now()
-    let keymap = try? Keymap.load()
     if !args.skipInstant, let plan = instantPlan(args, elements: elements, keymap: keymap, frontApp: frontApp) {
         timings.ruleMs = elapsedMsPublic(instantStarted)
         var decision = baseDecision(
@@ -1365,6 +1382,32 @@ public func cascadeDecide(
         return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
     }
 
+    return nil
+}
+
+/// The cascade from the tree down: instant layer, rule match, router and the
+/// route turns. `cascadeRun` walks the tree first; a session hands over its
+/// own walk and target.
+public func cascadeDecide(
+    _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?,
+    model: inout (any Model)?, timings: inout Timings, totalStarted: DispatchTime
+) throws -> Decision {
+    var args = args
+    args.task = CustomWords.apply(args.task)
+    var note: String?
+    let phrase = requestPhrase(args.task)
+    let keymap = try? Keymap.load()
+
+    // Stages 0-1: no model, and no model preparation either - an instant
+    // command must not pay a prefill it never uses.
+    if let decision = ruleStages(
+        args, phrase: phrase, elements: elements, frontApp: frontApp, keymap: keymap,
+        note: &note, timings: &timings, totalStarted: totalStarted
+    ) {
+        return decision
+    }
+    let modelElements = elements.map { ModelElement(role: $0.role, label: $0.label) }
+
     // Stages 2–3: the local model (started only when needed).
     if model == nil {
         model = try spawnModel(
@@ -1470,6 +1513,17 @@ func routeTurn(
     case .click:
         let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
         timings.decideMs = decision.decideMs
+        if decision.index == nil || decision.p < args.threshold,
+            let found = try overflowPick(model, args: args, note: &note, timings: &timings) {
+            let (x, y) = found.element.center
+            var result = baseDecision(
+                task: args.task, stage: .model, element: found.element,
+                click: Click(x: x, y: y), p: found.p, timings: timings, note: note
+            )
+            result.route = route.rawValue
+            result.actions = [.click(element: found.element, x: x, y: y)]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
         if let index = decision.index, decision.p >= args.threshold, index < elements.count {
             let element = elements[index]
             let askQuestion = try safetyQuestion(
@@ -1540,7 +1594,9 @@ func routeTurn(
             if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
-        return ask("Which element did you mean? Reply yes or no.")
+        var missed = ask("Which element did you mean? Reply yes or no.")
+        missed.visionSkipped = args.noVision && namesVisibleTarget(args.task)
+        return missed
     case .press:
         if case .single(.press(let combo))? = parseRequest(args.task) {
             // "Zoom in" the grammar missed but the router recognized: the
@@ -1712,7 +1768,7 @@ func routeTurn(
     case .answer:
         // Answer from the tree text first (faster, no image); a live capture
         // only when the tree carries too little text.
-        if let answer = try? treeTextAnswer(elements, question: args.task, model: model) {
+        if let answer = try? treeTextAnswer(elements + args.overflow, question: args.task, model: model) {
             timings.answerMs = answer.totalMs
             var result = baseDecision(
                 task: args.task, stage: .model, element: nil, click: nil, p: nil,
@@ -1723,7 +1779,9 @@ func routeTurn(
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
         guard !args.noVision else {
-            return ask("What is on this page? Reply yes or no.")
+            var blind = ask("What is on this page? Reply yes or no.")
+            blind.visionSkipped = true
+            return blind
         }
         let source = try visionSource(args: args, timings: &timings)
         let answerKey = try VisionCache.key(imagePath: source.path, target: args.task)
@@ -1745,6 +1803,27 @@ func routeTurn(
         result.actions = [.answer(text: answer.text)]
         return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
     case .decline:
+        // The router reads the tree only and declines what the tree lacks.
+        // An explicit "click the …" still deserves a look at the elements
+        // and at the screen itself. The router may be right that it is not
+        // there, so a point found this way is always confirmed first.
+        if namesVisibleTarget(args.task) {
+            var looked = try routeTurn(
+                .click, model, args: args, elements: elements, modelElements: modelElements,
+                phrase: phrase, summary: summary, note: note, timings: &timings,
+                frontApp: frontApp, totalStarted: totalStarted
+            )
+            switch looked.actions.first {
+            case .clickPoint?:
+                looked.needsConfirmation = true
+                return looked
+            case .click?:
+                return looked
+            default:
+                // A speculation without vision must not pass for the answer.
+                if looked.visionSkipped { return looked }
+            }
+        }
         let reason = try model.generate(routePrompt(route, task: args.task, summary: summary), maxTokens: 24)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         var result = baseDecision(
@@ -1805,24 +1884,10 @@ public func words(_ text: String) -> [String] {
     .map(String.init)
 }
 
-/// Keep at most `maxModelIds` elements — the ones whose label shares the most
-/// words with the task first, then tree order — and reassign the ids.
+/// The elements the decide prompt can address: the best-ranked
+/// `maxModelIds`, ids reassigned.
 public func shortlist(_ elements: [Element], task: String) -> [Element] {
-    let taskWords = words(task)
-    var scored = elements.enumerated().map { index, element in
-        let shared = words(element.label).filter { taskWords.contains($0) }.count
-        return (index: index, shared: shared, element: element)
-    }
-    scored.sort { a, b in
-        if a.shared != b.shared { return a.shared > b.shared }
-        return a.index < b.index
-    }
-    let ids = elementIds()
-    return scored.prefix(maxModelIds).enumerated().map { position, item in
-        var element = item.element
-        if position < ids.count { element.id = ids[position] }
-        return element
-    }
+    screenCandidates(elements, task: task).top
 }
 
 func baseDecision(

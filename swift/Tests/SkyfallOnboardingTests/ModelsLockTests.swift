@@ -13,14 +13,14 @@ final class ModelsLockTests: XCTestCase {
     # comment lines and blank lines are ignored
 
     [model]
-    id: gemma-4-E2B-it_coreai_4k
-    name: Gemma 4 E2B (Core AI, 4k context)
-    dest: gemma-4-E2B-it_coreai_4k.litertlm
-    url: https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_coreai_4k.litertlm
+    id: gemma-4-E2B-skyfall_coreai_4k
+    name: Gemma 4 E2B Skyfall (Core AI, 4k context)
+    dest: gemma-4-E2B-skyfall_coreai_4k.litertlm
+    url: https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai/resolve/3b011f7cc4efee7ea2b7d17cc629ec04f8060104/gemma-4-E2B-skyfall_coreai_4k.litertlm
     sha256: b2fd0e7f8ec13f99b446b1d618459e7c1ad8da1b46f08f08c858293e
     bytes: 3193123456
-    license: Gemma Terms of Use
-    license_url: https://ai.google.dev/gemma/terms
+    license: Apache-2.0
+    license_url: https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai#licence
     gated: false
 
     [voice]
@@ -53,9 +53,9 @@ final class ModelsLockTests: XCTestCase {
         XCTAssertEqual(lock.voice.count, 2)
 
         let model = try XCTUnwrap(lock.model.first)
-        XCTAssertEqual(model.id, "gemma-4-E2B-it_coreai_4k")
+        XCTAssertEqual(model.id, "gemma-4-E2B-skyfall_coreai_4k")
         XCTAssertEqual(model.group, "model")
-        XCTAssertEqual(model.dest, "gemma-4-E2B-it_coreai_4k.litertlm")
+        XCTAssertEqual(model.dest, "gemma-4-E2B-skyfall_coreai_4k.litertlm")
         XCTAssertEqual(model.bytes, 3_193_123_456)
         XCTAssertNil(model.archive)
         XCTAssertFalse(model.gated)
@@ -116,7 +116,8 @@ final class ModelsLockTests: XCTestCase {
             .deletingLastPathComponent() // swift
             .deletingLastPathComponent() // repo root
         let lock = try ModelsLock.load(url: repoRoot.appendingPathComponent("config/models.lock"))
-        XCTAssertFalse(lock.model.isEmpty)
+        // The app loads this one name: what onboarding downloads has to match.
+        XCTAssertEqual(lock.model.map(\.dest), [SkyfallCore.LITERT_MODEL_FILENAME])
         for artifact in lock.artifacts {
             XCTAssertFalse(artifact.id.isEmpty)
             XCTAssertFalse(artifact.url.isEmpty)

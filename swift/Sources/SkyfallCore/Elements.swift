@@ -1,9 +1,21 @@
+import ApplicationServices
 import Foundation
 import SkyfallLiteRT
 
 // ---------------------------------------------------------------------------
 // Elements
 // ---------------------------------------------------------------------------
+
+/// The live accessibility element behind a walked `Element`, so an action can
+/// address the control itself instead of searching the app for it again.
+/// AXUIElement is an immutable, thread-safe CF reference.
+public final class AXRef: @unchecked Sendable {
+    public let element: AXUIElement
+
+    public init(_ element: AXUIElement) { self.element = element }
+
+    public func isSame(as other: AXRef) -> Bool { CFEqual(element, other.element) }
+}
 
 /// One accessibility-tree element, as the model prompt and the cascade use it.
 ///
@@ -17,8 +29,11 @@ public struct Element: Sendable {
     public var width: Double
     public var height: Double
     public var enabled: Bool
+    /// The live element; nil for fixture trees.
+    public var ref: AXRef?
 
-    public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool) {
+    public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: AXRef? = nil) {
+        self.ref = ref
         self.id = id
         self.role = role
         self.label = label

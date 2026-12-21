@@ -399,8 +399,8 @@ public func modelRoot() -> URL {
     return support.appendingPathComponent("Skyfall/models", isDirectory: true)
 }
 
-/// The Gemma model's file name inside the model root.
-public let LITERT_MODEL_FILENAME = "gemma-4-E2B-it_coreai_4k.litertlm"
+/// The file name of the model (Gemma 4 E2B fine-tuned for Skyfall) inside the model root.
+public let LITERT_MODEL_FILENAME = "gemma-4-E2B-skyfall_coreai_4k.litertlm"
 public let DEFAULT_LITERT_MODEL = "models/\(LITERT_MODEL_FILENAME)"
 
 /// Spawn the in-process FFI backend. `litertLib`/`dispatchDir` override the
@@ -892,6 +892,9 @@ public final class FfiModel: Model {
     private let responses: Mailbox<ModelResponse>
     private let thread: Thread
     private let done: DispatchSemaphore
+    /// One request and its reply at a time: replies carry no id, so two
+    /// callers at once could take each other's.
+    private let exchange = NSRecursiveLock()
     private var loaded = false
     private var loadMsValue: Double = 0.0
 
@@ -925,6 +928,8 @@ public final class FfiModel: Model {
     }
 
     private func request(_ request: ModelRequest) throws -> ModelResponse {
+        exchange.lock()
+        defer { exchange.unlock() }
         do {
             try requests.send(request)
         } catch {
@@ -943,6 +948,8 @@ public final class FfiModel: Model {
     }
 
     public func ensureReady() throws -> Double {
+        exchange.lock()
+        defer { exchange.unlock() }
         if !loaded {
             switch try request(.load) {
             case .loaded(let loadMs):

@@ -145,7 +145,22 @@ public struct UndoOffer: Sendable, Equatable {
 public protocol LiveScreenProbe: AnyObject, Sendable {
     var notificationCount: Int { get }
     var lastNotificationMs: Double? { get }
+    /// True while the page on screen says it is still loading.
+    var isLoading: Bool { get }
     func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element]
+}
+
+extension LiveScreenProbe {
+    public var isLoading: Bool { false }
+}
+
+/// What the live loop does after a step.
+public enum LiveNextStep: Sendable {
+    case act(Decision)
+    /// The request is finished.
+    case complete
+    /// It is not, and there is no next step; the reason is shown.
+    case blocked(String)
 }
 
 /// The production screen probe backed by `TreeFreshness`.
@@ -158,6 +173,7 @@ public final class TreeFreshnessProbe: LiveScreenProbe, @unchecked Sendable {
 
     public var notificationCount: Int { freshness.notificationCount }
     public var lastNotificationMs: Double? { freshness.lastNotificationMs }
+    public var isLoading: Bool { freshness.isLoading }
 
     public func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element] {
         try freshness.freshTree(frontPid: frontPid, excludePid: excludePid).tree.elements

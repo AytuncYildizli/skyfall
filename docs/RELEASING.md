@@ -138,7 +138,7 @@ stapled ticket.
 2. Attach `build/Skyfall-<version>.dmg` (and `shasum -a 256` of it in the
    release notes).
 3. Notes: what changed (`CHANGELOG.md`), the model the onboarding downloads
-   (Gemma 4 E2B, ~3.2 GB, its own terms), macOS 26 requirement, and the
+   (Gemma 4 E2B Skyfall, ~3.2 GB, Apache-2.0), macOS 26 requirement, and the
    verification commands below.
 
 CI (`release.yml`) runs the same scripts when the signing secrets exist; the

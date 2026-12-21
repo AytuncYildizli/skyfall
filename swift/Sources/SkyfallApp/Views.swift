@@ -884,7 +884,7 @@ struct LocalModelBadgeView: View {
         .buttonStyle(.plain)
         .popover(isPresented: $showPopover, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("gemma-4-E2B-it_coreai_4k.litertlm")
+                Text(SkyfallCore.LITERT_MODEL_FILENAME)
                     .font(.caption.monospaced())
                 Text("NPU decode / GPU vision")
                     .font(.caption)

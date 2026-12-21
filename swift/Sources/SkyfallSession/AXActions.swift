@@ -13,29 +13,54 @@ import SkyfallCore
 public enum AXActions {
     public static let messagingTimeout: Float = axMessagingTimeout
 
-    /// Press the element at `point` whose label matches, when it supports AXPress.
+    /// Press a walked element. The element itself is addressed, so the cost
+    /// does not depend on the size of the app.
+    public static func press(_ element: Element, pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let ref = element.ref else {
+            return press(
+                at: CGPoint(x: element.center.x, y: element.center.y), pid: pid, label: element.label
+            )
+        }
+        return press(ref.element)
+    }
+
+    /// Press the element under `point` whose label matches, when it supports
+    /// AXPress (a vision target has no walked element).
     public static func press(at point: CGPoint, pid: pid_t, label: String?) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), messagingTimeout)
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, messagingTimeout)
-        guard let hit = element(at: point, in: app, label: label) else { return false }
+        guard let hit = element(at: point, pid: pid, label: label) else { return false }
+        return press(hit)
+    }
+
+    private static func press(_ element: AXUIElement) -> Bool {
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
         var actions: CFArray?
-        guard AXUIElementCopyActionNames(hit, &actions) == .success,
+        guard AXUIElementCopyActionNames(element, &actions) == .success,
             let names = actions as? [String], names.contains(kAXPressAction as String)
         else { return false }
-        return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
+        switch AXUIElementPerformAction(element, kAXPressAction as CFString) {
+        case .success:
+            return true
+        case .cannotComplete:
+            // The press was delivered but the app did not answer in time -
+            // typically a button that opens a modal dialog. Clicking as well
+            // would press it twice.
+            return true
+        default:
+            return false
+        }
     }
 
     /// Focus `field` and insert `text` through AXSelectedText. Password fields
     /// accept the insert and never read the value back.
     public static func insert(_ text: String, into field: Element, pid: pid_t) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), messagingTimeout)
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, messagingTimeout)
-        let point = CGPoint(x: field.center.x, y: field.center.y)
-        guard let hit = element(at: point, in: app, label: field.label) else { return false }
+        let found = field.ref?.element ?? element(
+            at: CGPoint(x: field.center.x, y: field.center.y), pid: pid, label: field.label
+        )
+        guard let hit = found else { return false }
+        AXUIElementSetMessagingTimeout(hit, messagingTimeout)
         let role = string(hit, kAXRoleAttribute as String) ?? ""
         let subrole = string(hit, kAXSubroleAttribute as String)
         _ = AXUIElementSetAttributeValue(hit, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -98,50 +123,21 @@ public enum AXActions {
         }
     }
 
-    private static func element(at point: CGPoint, in app: AXUIElement, label: String?) -> AXUIElement? {
-        var best: (AXUIElement, Double)?
-        walk(app, depth: 0) { node in
-            guard let frame = frame(of: node) else { return }
-            guard frame.insetBy(dx: -2, dy: -2).contains(point) else { return }
-            if let label, !label.isEmpty {
-                let nodeLabel = string(node, kAXTitleAttribute as String)
-                    ?? string(node, kAXDescriptionAttribute as String)
-                    ?? ""
-                if !nodeLabel.isEmpty, nodeLabel.caseInsensitiveCompare(label) != .orderedSame {
-                    return
-                }
-            }
-            let area = Double(frame.width * frame.height)
-            if best == nil || area < best!.1 { best = (node, area) }
+    /// The app's element under `point`: one hit test, not a search. A named
+    /// element with another label is not the target.
+    private static func element(at point: CGPoint, pid: pid_t, label: String?) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+            let hit
+        else { return nil }
+        if let label, !label.isEmpty {
+            let hitLabel = string(hit, kAXTitleAttribute as String)
+                ?? string(hit, kAXDescriptionAttribute as String) ?? ""
+            if !hitLabel.isEmpty, hitLabel.caseInsensitiveCompare(label) != .orderedSame { return nil }
         }
-        return best?.0
-    }
-
-    private static func walk(_ element: AXUIElement, depth: Int, visit: (AXUIElement) -> Void) {
-        if depth > 30 { return }
-        visit(element)
-        var children: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
-            let array = children as? [AXUIElement]
-        else { return }
-        for child in array { walk(child, depth: depth + 1, visit: visit) }
-    }
-
-    private static func frame(of element: AXUIElement) -> CGRect? {
-        var posValue: CFTypeRef?
-        var sizeValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posValue) == .success,
-            AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
-            let posValue, let sizeValue,
-            CFGetTypeID(posValue) == AXValueGetTypeID(),
-            CFGetTypeID(sizeValue) == AXValueGetTypeID()
-        else { return nil }
-        var point = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(posValue as! AXValue, .cgPoint, &point),
-            AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
-        else { return nil }
-        return CGRect(origin: point, size: size)
+        return hit
     }
 
     private static func string(_ element: AXUIElement, _ attribute: String) -> String? {

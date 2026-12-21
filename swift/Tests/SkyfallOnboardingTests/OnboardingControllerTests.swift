@@ -117,8 +117,8 @@ final class OnboardingControllerTests: XCTestCase {
     }
 
     func testVoiceOnlySelectionNeedsNoTerms() async throws {
-        // The gate belongs to the Gemma terms: a model artifact requires
-        // them, a voice-only selection does not.
+        // The gate belongs to the model license: a model artifact requires
+        // it, a voice-only selection does not.
         let subject = try controller([
             artifact(dest: "thing.bin"),
             artifact(id: "voice", group: "voice", dest: "voice/sherpa", archive: "sherpa.tar.bz2"),
@@ -128,6 +128,19 @@ final class OnboardingControllerTests: XCTestCase {
             artifacts: subject.artifacts(includeVoice: true).filter { $0.group == "voice" }
         )
         XCTAssertFalse(result.error is DownloadStartError)
+    }
+
+    // MARK: Launch
+
+    func testFinishedSetupReopensWhenTheModelIsMissing() throws {
+        // The fixture artifact declares this size; presence is checked by size.
+        let body = Data(count: 1)
+        let subject = try controller([artifact(dest: "thing.bin")])
+        XCTAssertNotNil(subject.launchStep())
+        subject.state.markCompleted(OnboardingStep.allCases)
+        XCTAssertEqual(subject.launchStep(), OnboardingStep.download)
+        try body.write(to: modelsRoot.appendingPathComponent("thing.bin"))
+        XCTAssertNil(subject.launchStep())
     }
 
     // MARK: Installed scan
