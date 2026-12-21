@@ -29,3 +29,9 @@
 # Natural-command fixtures: 24 kHz speech rendered by
 # scripts/make_natural_wavs.sh from bench/natural/manifest.json.
 /bench/natural/wavs/
+
+# Claude Code local skill symlinks
+/.claude/
+
+# Agent skills installed locally by the skills CLI
+/.agents/

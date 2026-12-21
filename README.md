@@ -263,6 +263,17 @@ Recorded 2026-12-20, Apple M4 Pro, release build, 30 runs per scenario:
 
 Everyday totals (11 cases): CORRECT_INSTANT 10 · NOT_MEASURABLE_IN_PREVIEW 1.
 
+Raw model token speed (Apple M4 Pro), base `gemma-4-E2B-it` vs Skyfall-tuned
+`gemma-4-E2B-skyfall`:
+
+| metric | gemma-4-E2B-it | gemma-4-E2B-skyfall |
+|---|---:|---:|
+| Decode speed | 51–55 tokens/s | 51–56 tokens/s |
+| Prefill, 1,024 tokens (about a router prompt with its screen summary) | 4,300–5,500 tokens/s | 4,500–5,400 tokens/s |
+| Time to first token after a 1,024-token prompt | 0.21–0.26 s | 0.22–0.25 s |
+| Time to first token, short chat prompt | ~0.04 s | ~0.04 s |
+| One-time load (compile is cached after the first run) | ~5 s | same |
+
 The speed table is the cascade without the reuse caches. In the round-10 run
 with `--vision-cache` against an unchanged screen, the click scenario drops
 1129 → 381 ms (runs 2–30 serve the cached point), and an observer-backed live
