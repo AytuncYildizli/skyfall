@@ -261,8 +261,11 @@ final class LiveHarness: @unchecked Sendable {
         try await harness.collector.waitUntil { _ in
             !harness.driver.liveInputController().heldInputs.isEmpty
         }
-        let firedAt = LiveClock.nowMs()
+        // The first mouseMoved calibrates the cursor anchor; deliberate
+        // movement past the drift threshold is what pauses the plan.
         harness.tap.firePhysical(type: .mouseMoved)
+        let firedAt = LiveClock.nowMs()
+        harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 400, y: 400))
         try await harness.collector.waitUntil { events in
             events.contains { event in
                 if case let .livePaused(info) = event { return info != nil }
@@ -282,6 +285,36 @@ final class LiveHarness: @unchecked Sendable {
                 + "p95=\(stats.p95Ms.map { String(format: "%.3f", $0) } ?? "n/a")"
         )
         #expect((stats.medianMs ?? 999) < 50)
+    }
+
+    @Test("Trackpad drift does not pause a plan; deliberate movement does")
+    func driftDoesNotPause() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.autoAck = false
+        harness.driver.settleTimeoutMs = 1_500
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { _ in
+            harness.poster.events.contains { $0.hasPrefix("mouseDown") }
+        }
+        // Calibrate the anchor, then small drift around it: no pause.
+        harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 100, y: 100))
+        for step in 1...5 {
+            harness.tap.firePhysical(
+                type: .mouseMoved, location: CGPoint(x: 100 + step, y: 100)
+            )
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!harness.session.snapshot.paused)
+        // A deliberate flick past the threshold pauses at once.
+        harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 400, y: 400))
+        try await harness.collector.waitUntil { events in
+            events.contains { event in
+                if case .livePaused = event { return true }
+                return false
+            }
+        }
+        #expect(harness.session.snapshot.paused)
     }
 
     @Test("Pause latency stays under 50 ms across repeated takeovers")

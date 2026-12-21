@@ -191,11 +191,13 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
     public func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
         if let point { mouseMove(to: point) }
         // Use .pixel units — modern apps (Calendar, Safari, etc.) often
-        // ignore .line scroll events. ~50px per unit is a comfortable scroll.
+        // ignore .line scroll events. One unit pages ~half the height of the
+        // window being scrolled, so a single "scroll down" moves about half a
+        // page instead of a couple of pixels.
         // Use a combined-session source: some apps reject scroll events
         // from .privateState sources.
         let scrollSource = CGEventSource(stateID: .combinedSessionState) ?? source
-        let delta = Int32(max(1, abs(amount)) * 50)
+        let delta = Int32(max(1, abs(amount)) * Self.scrollPagePixels())
         let wheel = direction == .up ? delta : -delta
         let event = CGEvent(
             scrollWheelEvent2Source: scrollSource, units: .pixel, wheelCount: 1,
@@ -203,6 +205,20 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
         )
         tag(event)
         event?.post(tap: .cghidEventTap)
+    }
+
+    /// Pixels per scroll unit: 50% of the frontmost window's height, falling
+    /// back to the main display's height, then a sane default. Kept at
+    /// least 50 px so tiny windows still scroll something. This runs on a
+    /// detached task from performLiveAction, so it uses CoreGraphics display
+    /// bounds (thread-safe) rather than the AppKit `NSScreen.main`.
+    private static func scrollPagePixels() -> Int {
+        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let screenHeight = (try? mainDisplayPoints()).map { CGFloat($0.1) }
+        let height = frontPid.flatMap { frontWindowFrame(pid: $0)?.height }
+            ?? screenHeight
+            ?? 800
+        return Int(max(50, height * 0.5))
     }
 }
 
@@ -331,6 +347,8 @@ public final class CGEventTapMonitor: EventTapInstalling, @unchecked Sendable {
             return false
         }
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
             return false
         }
         lock.withLock {
@@ -342,6 +360,8 @@ public final class CGEventTapMonitor: EventTapInstalling, @unchecked Sendable {
         return true
     }
 
+    deinit { stop() }
+
     public func stop() {
         let (tap, source) = lock.withLock { () -> (CFMachPort?, CFRunLoopSource?) in
             let result = (self.tap, self.source)
@@ -350,7 +370,16 @@ public final class CGEventTapMonitor: EventTapInstalling, @unchecked Sendable {
             return result
         }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            // Invalidating the mach port guarantees the tap can never call
+            // back into this monitor again, even if a queued event races
+            // with the run-loop source removal. The callback refcon is
+            // unretained, so the tap must be dead before the monitor is
+            // freed (deinit above) or a session teardown can leave a stale
+            // tap messaging freed memory.
+            CFMachPortInvalidate(tap)
+        }
     }
 
     private func observed(type: CGEventType, event: CGEvent) {

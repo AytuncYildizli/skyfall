@@ -306,7 +306,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private let lock = NSLock()
     private var mic: MicSource?
-    private var voice: VoiceEngine?
+    /// The @MainActor voice session (Parakeet or Apple). Loaded lazily.
+    private var voiceSession: UnifiedVoiceSession?
+    private var voiceFeeder: VoiceAudioFeeder?
     private var micEnabled: Bool
     private var micStarting = false
     private var request: ActiveRequest?
@@ -315,6 +317,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var liveInputStorage: LiveInputController?
     private var liveTap: EventTapInstalling?
     private var tapInstalled = false
+    /// Anchor for takeover movement detection: the physical cursor position
+    /// whenever no plan is executing. Tiny trackpad drift must not pause a
+    /// plan; only deliberate movement past the threshold counts.
+    private var takeoverAnchor: CGPoint?
     private var undoState: (offer: UndoOffer, appName: String?, requestText: String)?
     private lazy var defaultScreenProbe = TreeFreshnessProbe(treeFreshness)
 
@@ -396,16 +402,21 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     var timeline: UtteranceTimeline?
     private var completedTimelines: [UtteranceRecord] = []
 
+    /// The speech engine this session transcribes with.
+    public let voiceEngineKind: VoiceEngineKind
+
     public init(
         micEnabled: Bool = true, modelsRoot: URL? = nil,
         liveSettings: LiveSettings = LiveSettings(),
-        actionLog: ActionLog = .shared
+        actionLog: ActionLog = .shared,
+        voiceEngine: VoiceEngineKind? = nil
     ) {
         self.micEnabled = micEnabled
         self.modelsRoot = modelsRoot ?? SkyfallCore.modelRoot()
         self.liveSettings = liveSettings
         self.actionLog = actionLog
         self.liveModeValue = liveSettings.liveMode
+        self.voiceEngineKind = voiceEngine ?? VoiceSettings().engine
     }
 
     /// True while live mode is on.
@@ -559,13 +570,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if enabled {
             Task { await startMic() }
         } else {
-            let stopped = withLock { () -> (MicSource?, SherpaVad?) in
+            let stopped = withLock { () -> MicSource? in
                 let mic = self.mic
                 self.mic = nil
-                return (mic, self.voice?.vad)
+                return mic
             }
-            stopped.0?.stop()
-            stopped.1?.reset()
+            stopped?.stop()
+            Task { await self.resetVoiceSession() }
             withLock {
                 pendingSpeech.removeAll()
                 partialDecoding = false
@@ -745,7 +756,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func beginListening() async {
         // Round 6's stack loads lazily (~0.7 s, ~1.1 GB): on the first mic
         // start, not on session start.
-        if await loadVoice() == nil {
+        if await loadVoice() == false {
             send(.state(.micMuted))
             return
         }
@@ -764,150 +775,103 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.state(.listening))
     }
 
-    /// Load the voice engine once; nil when the assets are missing.
-    private func loadVoice() async -> VoiceEngine? {
-        if let existing = withLock({ voice }) { return existing }
-        send(.statusText("Loading voice model…"))
-        let root = self.modelsRoot
-        let silenceMs = self.vadSilenceMs
-        let loaded = await Task.detached(priority: .userInitiated) {
-            try? VoiceEngine(modelsRoot: root, silenceMs: silenceMs)
-        }.value
-        guard let loaded else {
-            send(.error("voice stack unavailable (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"))
-            return nil
+    /// Load the voice session once; false when the assets are missing.
+    private func loadVoice() async -> Bool {
+        if withLock({ voiceSession != nil }) { return true }
+        send(.statusText(voiceEngineKind == .parakeet ? "Loading voice model…" : "Starting Apple speech…"))
+        do {
+            try await startVoiceSession()
+        } catch {
+            send(.error(voiceLoadError(error)))
+            return false
         }
-        withLock { voice = loaded }
         // Round 11, section D: listening has started - load the language
         // model in the background so the first request does not pay it.
         warmModel()
-        return loaded
+        return true
+    }
+
+    private func voiceLoadError(_ error: Error) -> String {
+        switch voiceEngineKind {
+        case .parakeet:
+            return "voice stack unavailable (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"
+        case .appleSpeechAnalyzer:
+            return "Apple speech unavailable (\(error))"
+        }
+    }
+
+    /// Create, start, and subscribe to the @MainActor voice session.
+    private func startVoiceSession() async throws {
+        if withLock({ voiceSession != nil }) { return }
+        let kind = voiceEngineKind
+        let session = await MainActor.run { UnifiedVoiceSession(kind: kind) }
+        await session.setHandler { [weak self] event in
+            self?.handleVoiceEvent(event)
+        }
+        try await session.start(
+            modelsRoot: modelsRoot,
+            silenceMs: vadSilenceMs,
+            partialIntervalMs: partialIntervalMs
+        )
+        let feeder = session.feeder
+        withLock {
+            voiceSession = session
+            voiceFeeder = feeder
+        }
+    }
+
+    private func handleVoiceEvent(_ event: VoicePipelineEvent) {
+        switch event {
+        case .activity(let speaking):
+            if speaking {
+                prefetchTree()
+                withLock {
+                    lastSpeakingMs = uptimeMs()
+                    if heldFragment != nil {
+                        heldFragment?.speechResumed = true
+                    }
+                }
+            }
+        case .partial(let text, let decodeMs, let startedAt):
+            handleDecodedPartial(text, decodeMs: decodeMs, started: startedAt)
+        case .endpoint(let start, let end):
+            let now = uptimeMs()
+            withLock {
+                if timeline == nil {
+                    timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
+                }
+                timeline?.noteSegment(startSample: start, endSample: end)
+                if let timeline { timeline.noteEndpoint(at: timeline.mark(now)) }
+            }
+        case .final(let text, let decodeMs, let startedAt):
+            processDecodedFinal(text, decodeMs: decodeMs, started: startedAt)
+        }
+    }
+
+    private func resetVoiceSession() async {
+        let session = withLock { voiceSession }
+        await session?.reset()
     }
 
     /// The audio thread's view of the mic: level for the waveform, samples
-    /// for the VAD, and speculative partials while speech is buffered.
+    /// handed to the @MainActor voice session.
     private func handleMic(samples: [Float], rms: Double) {
         let now = uptimeMs()
-        var segments = [(start: Int, samples: [Float])]()
-        var partial: [Float]?
-        var generation = 0
         let holdBlocked = voiceSettings.holdToTalk && !withLock({ holdToTalkPressed })
-        var shouldPrefetch = false
-
-        withLock {
+        let feeder = withLock { () -> VoiceAudioFeeder? in
             if now - lastLevelMs >= 33 {
                 lastLevelMs = now
                 send(.inputLevel(holdBlocked ? 0 : rms))
             }
-            guard let voice else { return }
-            if holdBlocked { return }
+            guard voiceFeeder != nil else { return nil }
+            if holdBlocked { return nil }
             if timeline == nil {
                 timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
             }
-            voice.vad.accept(samples)
             audioSamplesProcessed += samples.count
-            if vadDebugEnabled, voice.vad.hasSegment {
-                vadDebugLog("hasSegment true")
-            }
-            if voice.vad.hasSegment {
-                // The endpoint: a completed segment is queued (the VAD's
-                // Empty is inverted, so hasSegment is only true once the
-                // segment closes). Pop here (fast), transcribe on the
-                // segment queue (the recognizer blocks for ~80 ms); the
-                // segment's sample indices give the speech start and end.
-                while voice.vad.hasSegment, let segment = voice.vad.popSegment() {
-                    segments.append(segment)
-                    vadDebugLog("pop start=\(segment.start) count=\(segment.samples.count)")
-                    timeline?.noteSegment(
-                        startSample: segment.start,
-                        endSample: segment.start + segment.samples.count
-                    )
-                    timeline?.noteEndpoint(at: timeline!.mark(now))
-                }
-                // The utterance is finished: the next idle stretch may trim
-                // the buffer back to its pre-roll.
-                if !segments.isEmpty {
-                    speechBuffered = false
-                }
-            } else {
-                pendingSpeech.append(contentsOf: samples)
-                let speaking = voice.vad.isSpeaking
-                if speaking {
-                    speechBuffered = true
-                    lastSpeakingMs = now
-                    shouldPrefetch = true
-                }
-                // Inside a speech segment, or within the endpoint's silence
-                // threshold plus one cadence tick of it: keep the partial
-                // cadence. Outside it - idle listening - no partial decodes:
-                // the decoder on its 250 ms cadence was decoding silence
-                // (~155 % cpu on the idle probe, round 10b item 2). The tail
-                // window matters: the text stops changing in the silence
-                // after the last word, and the two identical partials that
-                // make it stable - the speculation's trigger - land there,
-                // after speech ended but before the final.
-                let inWindow = speaking
-                    || now - lastSpeakingMs < vadSilenceMs + partialIntervalMs
-                if !inWindow, !speechBuffered, pendingSpeech.count > 16000 {
-                    // Idle: keep only a second of pre-roll. The VAD reports
-                    // speech a few chunks late, and the partial that fires at
-                    // onset must still hear the utterance's first words -
-                    // buffering from detection alone decoded "Seven" where
-                    // the pre-gate run heard "Press 7."
-                    pendingSpeech.removeFirst(pendingSpeech.count - 16000)
-                }
-                // Speech resumed inside a join window: the held fragment's
-                // timer must not release it while the utterance continues.
-                if heldFragment != nil, speaking {
-                    heldFragment?.speechResumed = true
-                }
-                // A speculative partial on the cadence while speech buffers.
-                // Parakeet decodes the whole buffer, there is no seek: the
-                // !partialDecoding guard is the cap - a decode still running
-                // skips the tick instead of queueing behind it, so one decode
-                // never overlaps the next.
-                if inWindow, now - lastPartialMs > partialIntervalMs, pendingSpeech.count > 8000, !partialDecoding {
-                    lastPartialMs = now
-                    partialGeneration += 1
-                    generation = partialGeneration
-                    // The whole utterance so far, not the drained remainder:
-                    // the next partial re-decodes everything the user has
-                    // said, so the text grows monotonically and stability is
-                    // two identical partials in a row on the cadence.
-                    partial = pendingSpeech
-                    partialDecoding = true
-                }
-            }
+            return voiceFeeder
         }
-
-        if shouldPrefetch { prefetchTree() }
-
-        if let partial {
-            let generationValue = generation
-            segmentQueue.async { [weak self] in
-                self?.processPartial(partial, generation: generationValue)
-            }
-        }
-        for segment in segments {
-            let samples = segment.samples
-            segmentQueue.async { [weak self] in
-                self?.processSegment(samples)
-            }
-        }
-    }
-
-    private func processPartial(_ samples: [Float], generation: Int) {
-        defer { withLock { partialDecoding = false } }
-        guard withLock({ partialGeneration }) == generation else {
-            vadDebugLog("partial drop: stale gen \(generation)")
-            return
-        }
-        let started = uptimeMs()
-        guard let text = try? voice?.recognizer.transcribe(samples) else { return }
-        let decodeMs = uptimeMs() - started
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        handleDecodedPartial(trimmed, decodeMs: decodeMs, started: started)
+        feeder?.feed(samples)
     }
 
     /// Stability detection, the speculation gate and the early endpoint, from
@@ -987,22 +951,18 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Force the VAD to emit its current speech before its normal silence
     /// timeout. Called only after two identical partials.
     private func closeEndpointEarly() {
-        let segment: [Float]? = withLock {
-            guard !earlyEndpointTriggered, let voice else { return nil }
+        let shouldFlush = withLock { () -> Bool in
+            guard !earlyEndpointTriggered, voiceSession != nil else { return false }
             earlyEndpointTriggered = true
-            // An empty flush means the VAD holds no speech yet: no endpoint,
-            // the VAD closes the segment itself when the silence arrives.
-            guard let segment = voice.vad.flush(), !segment.samples.isEmpty else { return nil }
-            timeline?.noteSegment(
-                startSample: segment.start,
-                endSample: segment.start + segment.samples.count
-            )
-            if let timeline { timeline.noteEndpoint(at: timeline.mark(uptimeMs())) }
-            return segment.samples
+            return true
         }
-        if let segment {
-            segmentQueue.async { [weak self] in self?.processSegment(segment) }
-        }
+        guard shouldFlush else { return }
+        Task { await self.flushVoiceSession() }
+    }
+
+    private func flushVoiceSession() async {
+        let session = withLock { voiceSession }
+        await session?.flush()
     }
 
     /// Run the same target/tree/cascade work as a request, without publishing
@@ -1051,17 +1011,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } catch { return nil }
     }
 
-    private func processSegment(_ samples: [Float]) {
-        guard !samples.isEmpty else { return }
-        let started = uptimeMs()
-        guard let text = try? voice?.recognizer.transcribe(samples) else {
-            vadDebugLog("segment: transcribe threw")
-            return
-        }
-        vadDebugLog("segment decode \(Int(uptimeMs() - started)) ms: \(text.prefix(40))")
-        let decodeMs = uptimeMs() - started
+    private func processDecodedFinal(_ text: String, decodeMs: Double, started: Double) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let collecting = withLock { () -> Bool in
+            guard voiceCheckFinals != nil else { return false }
+            voiceCheckFinals?.append(trimmed)
+            return true
+        }
+        if collecting { return }
+        vadDebugLog("segment decode \(Int(decodeMs)) ms: \(trimmed.prefix(40))")
         withLock {
             timeline?.noteFinal(
                 at: started, decodeMs: decodeMs,
@@ -1137,19 +1096,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func flushHoldToTalk() {
-        let segment: [Float]? = withLock {
-            guard let voice else { return nil }
-            guard let flushed = voice.vad.flush(), !flushed.samples.isEmpty else { return nil }
-            timeline?.noteSegment(
-                startSample: flushed.start,
-                endSample: flushed.start + flushed.samples.count
-            )
-            if let timeline { timeline.noteEndpoint(at: timeline.mark(uptimeMs())) }
-            return flushed.samples
-        }
-        if let segment {
-            segmentQueue.async { [weak self] in self?.processSegment(segment) }
-        }
+        Task { await self.flushVoiceSession() }
         send(.statusText("Hold ⌥Space to talk"))
     }
 
@@ -1782,6 +1729,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let live = liveMode
         guard live else { return }
         guard let active = withLock({ request }) else { return }
+        trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
             globalStop()
             return
@@ -1804,8 +1752,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return
         }
         guard event.isPhysicalTakeoverInput else { return }
+        if event.type == .mouseMoved, !isDeliberateMovement(event) { return }
         let shouldPause = active.withLock { $0.executing && !$0.paused && !$0.cancelled.isSet }
         guard shouldPause else { return }
+        withLock { takeoverAnchor = event.location }
         active.withLock {
             $0.paused = true
             $0.executing = false
@@ -1821,8 +1771,57 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         actionLog.record(ActionLogEntry(
             request: active.info.text, action: "Pause", target: nil,
             app: active.withLock { $0.expectedAppName },
-            result: "paused (released \(released.count) held input\(released.count == 1 ? "" : "s"))"
+            result: "paused (released \(released.count) held input\(released.count == 1 ? "" : "s"))",
+            event: Self.describe(event)
         ))
+    }
+
+    /// Tiny trackpad drift must not read as a takeover. Remember where the
+    /// physical cursor is whenever no plan is executing, and treat
+    /// `.mouseMoved` as takeover only once the cursor has moved deliberately
+    /// past ``takeoverMovementThresholdPt`` from that anchor. Clicks, drags,
+    /// scrolls and key presses always count as takeover.
+    private func trackPhysicalCursor(_ event: TapEvent, active: ActiveRequest) {
+        guard !event.isSkyfallEvent else { return }
+        let executing = active.withLock { $0.executing && !$0.paused && !$0.cancelled.isSet }
+        withLock {
+            if takeoverAnchor == nil || !executing { takeoverAnchor = event.location }
+        }
+    }
+
+    private func isDeliberateMovement(_ event: TapEvent) -> Bool {
+        withLock { () -> Bool in
+            guard let anchor = takeoverAnchor else { return true }
+            return hypot(
+                event.location.x - anchor.x, event.location.y - anchor.y
+            ) > Self.takeoverMovementThresholdPt
+        }
+    }
+
+    /// Points of cursor travel that count as deliberate takeover movement.
+    /// Trackpad drift and ghost events stay well below this; a deliberate
+    /// flick crosses it within a few events.
+    private static let takeoverMovementThresholdPt: CGFloat = 24
+
+    /// Human-readable event description for the action log's pause diagnostics.
+    private static func describe(_ event: TapEvent) -> String {
+        let name: String
+        switch event.type {
+        case .mouseMoved: name = "mouseMoved"
+        case .leftMouseDown: name = "leftMouseDown"
+        case .leftMouseUp: name = "leftMouseUp"
+        case .rightMouseDown: name = "rightMouseDown"
+        case .rightMouseUp: name = "rightMouseUp"
+        case .otherMouseDown: name = "otherMouseDown"
+        case .otherMouseUp: name = "otherMouseUp"
+        case .leftMouseDragged: name = "leftMouseDragged"
+        case .rightMouseDragged: name = "rightMouseDragged"
+        case .otherMouseDragged: name = "otherMouseDragged"
+        case .scrollWheel: name = "scrollWheel"
+        case .keyDown: name = "keyDown"
+        default: name = "type=\(event.type.rawValue)"
+        }
+        return "\(name) @ (\(Int(event.location.x)), \(Int(event.location.y))) src=\(event.sourceStateID)"
     }
 
     private func scheduleConfirmationTimeout(_ active: ActiveRequest) {
@@ -2398,8 +2397,30 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if let running = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleIdentifier == app.bundleId
         }) {
-            let ok = running.activate(options: [.activateAllWindows])
-            return LiveOpenedApp(ok: ok, pid: running.processIdentifier, message: ok ? "activated" : "could not activate")
+            // AppKit activation must run on the main thread: this path is
+            // invoked from a detached task, and activating off the main
+            // thread is flaky and can silently fail to switch apps.
+            let ok = await MainActor.run {
+                running.activate(options: [.activateAllWindows])
+            }
+            if ok {
+                return LiveOpenedApp(ok: true, pid: running.processIdentifier, message: "activated")
+            }
+            // Fallback: activate the running instance through LaunchServices.
+            if let url = running.bundleURL
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleId) {
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                do {
+                    let launched = try await NSWorkspace.shared.openApplication(
+                        at: url, configuration: configuration
+                    )
+                    return LiveOpenedApp(ok: true, pid: launched.processIdentifier, message: "activated")
+                } catch {
+                    // Fall through to the failure below.
+                }
+            }
+            return LiveOpenedApp(ok: false, pid: running.processIdentifier, message: "could not activate")
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
@@ -2662,15 +2683,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     // MARK: Timeline seams (round 10: the WAV-replay bench, the app renderer)
 
     /// Load the voice engine without starting the mic (bench / WAV replay).
-    public func prepareVoice() async throws -> VoiceEngine {
-        if let existing = withLock({ voice }) { return existing }
-        let root = modelsRoot
-        let silenceMs = vadSilenceMs
-        let loaded = try await Task.detached(priority: .userInitiated) {
-            try VoiceEngine(modelsRoot: root, silenceMs: silenceMs)
-        }.value
-        withLock { voice = loaded }
-        return loaded
+    public func prepareVoice() async throws {
+        try await startVoiceSession()
     }
 
     /// Load the language model in the background (round 11, section D): the
@@ -2729,29 +2743,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// closes - a replayed fixture can end before the 300 ms of silence the
     /// VAD waits for - and a fragment held from here on can no longer be
     /// joined (round 11b item 7).
-    public func endOfAudio() {
+    public func endOfAudio() async {
         withLock { audioEnded = true }
-        guard let voice = withLock({ voice }) else { return }
-        if let segment = voice.vad.flush() {
-            vadDebugLog("endOfAudio pop start=\(segment.start) count=\(segment.samples.count)")
-            let now = uptimeMs()
-            withLock {
-                timeline?.noteSegment(
-                    startSample: segment.start,
-                    endSample: segment.start + segment.samples.count
-                )
-                timeline?.noteEndpoint(at: timeline!.mark(now))
-            }
-            segmentQueue.async { [weak self] in
-                self?.processSegment(segment.samples)
-            }
+        if let feeder = withLock({ voiceFeeder }) {
+            await feeder.drain()
         }
+        await flushVoiceSession()
         // A held fragment with no more audio to join goes through as a
-        // request (round 10b item 1) - after the flushed segment above, which
-        // is queued on the same serial queue and may still join it.
-        segmentQueue.async { [weak self] in
-            self?.releaseHeldFragment(onlyIfQuiet: false)
-        }
+        // request (round 10b item 1) - after the flushed segment above.
+        releaseHeldFragment(onlyIfQuiet: false)
     }
 
     /// The last decision a short follow-up may refer back to (round 11).
@@ -2768,6 +2768,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     // not pay the model load.
     private var warmedModel: (any Model)?
     private var warmingModel = false
+    /// When non-nil, decoded finals are collected for `--real-check` instead
+    /// of being routed as requests.
+    private var voiceCheckFinals: [String]?
 
     /// The kept decision as a context with its age, for the cascade's
     /// follow-up rule. `nil` when the record is absent or stale.
@@ -2796,7 +2799,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// Clear the voice state between replayed files (bench): VAD buffers,
     /// pending speech, partials, and any unfinished timeline.
-    public func resetVoiceState() {
+    public func resetVoiceState() async {
         vadDebugLog("reset")
         withLock {
             pendingSpeech.removeAll()
@@ -2818,7 +2821,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             pendingAskLabel = nil
             followUpRecord = nil
         }
-        withLock({ voice })?.vad.reset()
+        await resetVoiceSession()
     }
 
     /// The completed utterance timelines, in order (bench / debug).
@@ -2884,27 +2887,22 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Feed one 16 kHz mono WAV through the voice stack without the mic and
     /// return the joined transcripts of its segments.
     public func voiceCheck(wav: URL) async throws -> String {
-        let engine = try await Task.detached(priority: .userInitiated) { [modelsRoot] in
-            try VoiceEngine(modelsRoot: modelsRoot)
-        }.value
-        let samples = try WavFile.read(wav).samples
-        var transcripts = [String]()
+        try await startVoiceSession()
+        let samples = try WavFile.readMono16k(wav).samples
+        withLock { voiceCheckFinals = [] }
         var offset = 0
         while offset < samples.count {
             let end = min(offset + 320, samples.count)
-            engine.vad.accept(Array(samples[offset..<end]))
-            if engine.vad.hasSegment, let segment = engine.vad.popSegment() {
-                let text = try engine.recognizer.transcribe(segment.samples)
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { transcripts.append(trimmed) }
-            }
+            injectAudio(samples: Array(samples[offset..<end]))
             offset = end
         }
-        if let tail = engine.vad.flush() {
-            let text = try engine.recognizer.transcribe(tail.samples)
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { transcripts.append(trimmed) }
+        await endOfAudio()
+        let joined = withLock { () -> String in
+            let text = (voiceCheckFinals ?? []).joined(separator: " ")
+            voiceCheckFinals = nil
+            return text
         }
-        return transcripts.joined(separator: " ")
+        await resetVoiceState()
+        return joined
     }
 }

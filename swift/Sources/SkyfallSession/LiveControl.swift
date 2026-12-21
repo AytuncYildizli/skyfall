@@ -22,10 +22,14 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
     public var target: String?
     public var app: String?
     public var result: String
+    /// The input event behind a pause or stop, when one triggered it
+    /// (e.g. "mouseMoved @ (812, 443) src=2"). Diagnostics only.
+    public var event: String?
 
     public init(
         timestamp: Date = Date(), request: String, action: String,
-        target: String? = nil, app: String? = nil, result: String
+        target: String? = nil, app: String? = nil, result: String,
+        event: String? = nil
     ) {
         self.timestamp = timestamp
         self.request = request
@@ -33,6 +37,7 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
         self.target = target
         self.app = app
         self.result = result
+        self.event = event
     }
 }
 

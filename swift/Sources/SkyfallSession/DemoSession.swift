@@ -52,6 +52,13 @@ public final class DemoSession: SessionDriver, @unchecked Sendable {
     /// A rendered miniature window (title bar with traffic lights over a
     /// file grid) for the demo's target thumbnail.
     public static func windowThumbnail() -> NSImage {
+        // NSImage drawing is main-thread-only; demo snapshots and tests can
+        // reach this off the main thread, so marshal the painting.
+        if Thread.isMainThread { return renderThumbnail() }
+        return DispatchQueue.main.sync { renderThumbnail() }
+    }
+
+    private static func renderThumbnail() -> NSImage {
         let size = NSSize(width: 92, height: 60)
         func paint(_ path: NSBezierPath, _ color: NSColor) {
             color.setFill()

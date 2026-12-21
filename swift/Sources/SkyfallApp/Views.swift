@@ -162,14 +162,6 @@ public struct SkyfallBarView: View {
 
             TargetChipView(target: snapshot.target, onReveal: onReveal)
 
-            // Elapsed timer: stops when the request ends.
-            if let elapsed = snapshot.elapsedSeconds() {
-                Text(Self.timerString(elapsed))
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .accessibilityLabel("Elapsed \(Int(elapsed)) seconds")
-            }
-
             HStack(spacing: 6) {
                 Button(action: onToggleMic) {
                     Image(systemName: snapshot.micEnabled ? "mic.fill" : "mic.slash.fill")
@@ -478,6 +470,22 @@ public struct SkyfallCardView: View {
                 .accessibilityValue(
                     snapshot.undoOffer.map { "\($0.label)" } ?? "Disabled: nothing to undo"
                 )
+
+                // Action time: the request's elapsed time in the action
+                // view's footer, labeled so a finished action's frozen value
+                // reads as its duration. The card only shows while the
+                // request is on screen, so the timer leaves with the card.
+                if let elapsed = snapshot.elapsedSeconds() {
+                    HStack(spacing: 4) {
+                        Text("Action time")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(SkyfallBarView.timerString(elapsed))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel("Action time \(Int(elapsed)) seconds")
+                }
 
                 Spacer()
 
@@ -959,24 +967,33 @@ public struct PointerPreviewView: View {
             ZStack(alignment: .topLeading) {
                 Color.clear
                 switch action.kind {
-                case .click:
+                case .click where action.point != nil:
                     clickOverlay(point: point)
-                case .key:
-                    keycapOverlay(point: point)
-                case .type:
+                case .type where action.point != nil:
                     LabelChipView(text: "type \"\(action.text ?? "")\"")
                         .offset(x: point.x + 14, y: point.y - 13)
-                case .scroll:
+                case .scroll where action.point != nil:
                     scrollOverlay(point: point)
-                case .open, .openURL:
-                    openOverlay(point: point)
-                case .point:
+                case .point where action.point != nil:
                     pointOverlay(point: point)
-                case .highlight:
+                case .highlight where action.point != nil:
                     highlightOverlay(point: point)
                 case .answer, .decline, .ask:
                     // The card carries these; the overlay stays clear.
                     EmptyView()
+                default:
+                    // No screen point (open, press, and any point-less
+                    // kind like a plain "scroll down"): present as a
+                    // Skyfall notification banner at the top of the screen
+                    // instead of an ambiguous overlay at the center, so it
+                    // is clear the preview comes from Skyfall.
+                    VStack {
+                        SkyfallNotificationBanner(action: action)
+                            .id(notificationIdentity)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 28)
                 }
             }
             .accessibilityElement()
@@ -1001,21 +1018,11 @@ public struct PointerPreviewView: View {
             .offset(x: point.x + 34, y: point.y - 13)
     }
 
-    @ViewBuilder
-    private func keycapOverlay(point: CGPoint) -> some View {
-        PanelFill()
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .frame(width: 76, height: 44)
-            .overlay {
-                Text(action.keys ?? "")
-                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-            }
-            .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
-            .position(x: point.x, y: point.y)
+    /// Identity for the notification banner: a new proposal re-creates the
+    /// banner so its entrance animation plays once per proposal, not on
+    /// every tick re-render.
+    private var notificationIdentity: String {
+        "\(action.kind)|\(action.label ?? "")|\(action.text ?? "")|\(action.keys ?? "")|\(action.app ?? "")"
     }
 
     @ViewBuilder
@@ -1027,28 +1034,6 @@ public struct PointerPreviewView: View {
 
         LabelChipView(text: "scroll \(action.direction?.rawValue ?? "")")
             .offset(x: point.x + 22, y: point.y - 11)
-    }
-
-    @ViewBuilder
-    private func openOverlay(point: CGPoint) -> some View {
-        Group {
-            if let icon = appIcon(named: action.app ?? "") {
-                Image(nsImage: icon)
-                    .resizable()
-                    .frame(width: 44, height: 44)
-                    .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
-            } else {
-                Image(systemName: "app.dashed")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .position(x: point.x, y: point.y)
-
-        LabelChipView(text: action.kind == .openURL
-            ? "Open \(action.label ?? action.text ?? "")"
-            : "Open \(action.app ?? action.label ?? "")")
-            .offset(x: point.x + 30, y: point.y - 11)
     }
 
     @ViewBuilder
@@ -1107,9 +1092,136 @@ public struct PointerPreviewView: View {
     }
 }
 
-/// The app icon for an `open` action: the running app's icon, or nil.
-private func appIcon(named name: String) -> NSImage? {
-    NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name })?.icon
+/// The app icon for an `open` action: the running app's icon, falling back to
+/// the installed bundle's icon when the app has not launched yet (or its icon
+/// is not loaded) — so the preview shows the real icon instead of a
+/// placeholder.
+private func appIcon(named name: String, bundleId: String? = nil) -> NSImage? {
+    if let running = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name }),
+       let icon = running.icon {
+        return icon
+    }
+    if let bundleId, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
+        return NSWorkspace.shared.icon(forFile: url.path)
+    }
+    return nil
+}
+
+/// A notification-style banner for previews that carry no screen point
+/// (open, open URL, press). It is headlined from Skyfall — orb and app name —
+/// so it never reads as part of the target app, and it slides in when a new
+/// proposal arrives (the pointer view re-creates it per proposal via `.id`).
+private struct SkyfallNotificationBanner: View {
+    let action: ProposedAction
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 12) {
+            // Skyfall attribution: the orb and the app name.
+            OrbWaveView(level: 0, muted: false)
+                .frame(width: 22, height: 22)
+            Text("Skyfall")
+                .font(.callout.weight(.semibold))
+            Divider()
+                .frame(height: 18)
+            actionContent
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 460)
+        .panelSurface()
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+        .opacity(appeared ? 1 : 0)
+        .offset(y: appeared ? 0 : -14)
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.75)) {
+                appeared = true
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Skyfall notification: \(summary)")
+    }
+
+    private var summary: String {
+        switch action.kind {
+        case .open: return "Open \(action.label ?? "")"
+        case .openURL: return "Open \(action.text ?? action.label ?? "")"
+        case .key: return "Press \(action.keys ?? "")"
+        case .scroll: return scrollText
+        case .type: return "Type \(action.text ?? "")"
+        default: return action.label ?? ""
+        }
+    }
+
+    private var scrollText: String {
+        let base = "Scroll \(action.direction?.rawValue ?? "")"
+        return (action.amount ?? 1) > 1 ? "\(base) ×\(action.amount ?? 1)" : base
+    }
+
+    @ViewBuilder
+    private var actionContent: some View {
+        switch action.kind {
+        case .open:
+            HStack(spacing: 8) {
+                if let icon = appIcon(named: action.app ?? "", bundleId: action.appBundleId) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 26, height: 26)
+                }
+                Text("Open \(action.label ?? "")")
+                    .font(.callout)
+            }
+        case .openURL:
+            HStack(spacing: 8) {
+                Image(systemName: "link")
+                    .font(.system(size: 15, weight: .medium))
+                Text("Open \(action.text ?? action.label ?? "")")
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        case .key:
+            HStack(spacing: 8) {
+                Text("Press")
+                    .font(.callout)
+                PanelFill()
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: 44, height: 26)
+                    .overlay {
+                        Text(action.keys ?? "")
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+                    }
+            }
+        case .scroll:
+            HStack(spacing: 8) {
+                Image(systemName: action.direction == .up ? "arrow.up" : "arrow.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(scrollText)
+                    .font(.callout)
+            }
+        case .type:
+            HStack(spacing: 8) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 15, weight: .medium))
+                Text("Type \"\(action.text ?? "")\"")
+                    .font(.callout)
+            }
+        default:
+            Text(action.label ?? "")
+                .font(.callout)
+        }
+    }
 }
 
 struct LabelChipView: View {

@@ -140,9 +140,26 @@ enum Snapshots {
             name: "scroll-pointer"
         )
 
+        // A plain "scroll down" carries no target element, so it has no
+        // screen point and renders as the Skyfall notification banner.
+        let scrollNoTargetAction = ProposedAction(
+            kind: .scroll, p: nil, needsConfirmation: false, stage: .rule,
+            direction: .down, amount: 1
+        )
+        try pointerSnapshot(
+            scrollNoTargetAction,
+            steps: [
+                Step(title: "Understand", status: .completed),
+                Step(title: "Find target", status: .completed, detail: "rule"),
+                Step(title: "Scroll down", status: .current),
+            ],
+            name: "scroll-banner"
+        )
+
         let openAction = ProposedAction(
             kind: .open, label: "Calculator", p: nil,
-            needsConfirmation: false, stage: .rule, app: "Calculator"
+            needsConfirmation: false, stage: .rule, app: "Calculator",
+            appBundleId: "com.apple.calculator"
         )
         try pointerSnapshot(
             openAction,

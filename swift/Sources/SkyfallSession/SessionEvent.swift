@@ -79,6 +79,9 @@ public struct ProposedAction: Sendable {
     public var text: String?
     /// The app name for `open`.
     public var app: String?
+    /// The app bundle id for `open`/`openURL`, so the preview can load the
+    /// icon from the installed bundle before the app is running.
+    public var appBundleId: String?
     /// The clarification question for `ask`.
     public var question: String?
     /// Scroll direction and amount for `scroll`.
@@ -92,6 +95,7 @@ public struct ProposedAction: Sendable {
         kind: ActionKind, label: String? = nil, point: CGPoint? = nil, p: Double?,
         needsConfirmation: Bool, stage: Stage, visionTarget: String? = nil,
         keys: String? = nil, text: String? = nil, app: String? = nil,
+        appBundleId: String? = nil,
         question: String? = nil, direction: Direction? = nil, amount: Int? = nil,
         width: Double? = nil, height: Double? = nil
     ) {
@@ -105,6 +109,7 @@ public struct ProposedAction: Sendable {
         self.keys = keys
         self.text = text
         self.app = app
+        self.appBundleId = appBundleId
         self.question = question
         self.direction = direction
         self.amount = amount
@@ -151,13 +156,14 @@ extension ProposedAction {
         case .open(let app):
             self.init(
                 kind: .open, label: app.name, p: p,
-                needsConfirmation: needsConfirmation, stage: stage, app: app.name
+                needsConfirmation: needsConfirmation, stage: stage, app: app.name,
+                appBundleId: app.bundleId
             )
         case .openURL(let url, let browser):
             self.init(
                 kind: .openURL, label: url, p: p,
                 needsConfirmation: needsConfirmation, stage: stage,
-                text: url, app: browser?.name
+                text: url, app: browser?.name, appBundleId: browser?.bundleId
             )
         case .point(_, let x, let y, let target):
             self.init(

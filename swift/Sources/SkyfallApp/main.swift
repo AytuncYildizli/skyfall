@@ -37,6 +37,7 @@ var allowCapture = false
 var darkAppearance = false
 var lightAppearance = false
 var onboardingAutopilot = false
+var axDumpPath: String? = nil
 
 var index = 0
 while index < arguments.count {
@@ -73,6 +74,11 @@ while index < arguments.count {
         }
     case "--onboarding-autopilot":
         onboardingAutopilot = true
+    case "--ax-dump":
+        index += 1
+        if index < arguments.count, !arguments[index].hasPrefix("--") {
+            axDumpPath = arguments[index]
+        }
     case "--real-check":
         index += 1
         if index < arguments.count { realCheckWav = arguments[index] }
@@ -141,6 +147,32 @@ if onboardingAutopilot {
         FileHandle.standardError.write(Data("autopilot setup failed: \(error)\n".utf8))
         exit(1)
     }
+}
+
+// --ax-dump <path>: debug-only. Write the frontmost app's accessibility
+// tree in the tree-file format (role|label|x|y|w|h, one element per line)
+// and exit, so a tree can be inspected or replayed through `skyfall act`.
+if let axDumpPath {
+    do {
+        _ = NSApplication.shared // AppKit for NSWorkspace's frontmost app.
+        let tree = try liveTree(excludePid: Int32(ProcessInfo.processInfo.processIdentifier))
+        var lines = [
+            "# ax-dump app=\(tree.app?.name ?? "?") pid=\(tree.app?.pid ?? 0) walkMs=\(Int(tree.walkMs)) elements=\(tree.elements.count)"
+        ]
+        for element in tree.elements {
+            lines.append(
+                "\(element.role)|\(element.label)|\(Int(element.x))|\(Int(element.y))|\(Int(element.width))|\(Int(element.height))"
+            )
+        }
+        try lines.joined(separator: "\n").write(
+            to: URL(fileURLWithPath: axDumpPath), atomically: true, encoding: .utf8
+        )
+        print("ax-dump: \(tree.elements.count) elements from \(tree.app?.name ?? "?") -> \(axDumpPath)")
+    } catch {
+        FileHandle.standardError.write(Data("ax-dump failed: \(error)\n".utf8))
+        exit(1)
+    }
+    exit(0)
 }
 
 let app = NSApplication.shared
