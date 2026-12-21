@@ -15,23 +15,26 @@ import SkyfallSession
 
 // MARK: - App Icon
 
-/// The app icon: an orb with waveform bars that follow the mic input level.
-/// Replaces both the wordmark and the separate waveform next to the mic.
+/// The app icon's mark, live: its sound ribbons follow the mic input level
+/// (SkyfallMarkView). Replaces both the wordmark and the separate waveform
+/// next to the mic.
 struct AppIconView: View {
     let liveMode: Bool
     let level: Double
     let muted: Bool
+    var working: Bool = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            OrbWaveView(level: level, muted: muted)
-                .frame(width: 28, height: 28)
+            SkyfallMarkView(activity: activity, rms: level)
+                .frame(width: 30, height: 30)
 
             if liveMode {
                 Circle()
                     .fill(Color.red)
                     .frame(width: 7, height: 7)
-                    .offset(x: 3, y: -3)
+                    .overlay { Circle().strokeBorder(.background, lineWidth: 1) }
+                    .offset(x: 2, y: -2)
                     .accessibilityLabel("Live mode on")
             }
         }
@@ -39,58 +42,16 @@ struct AppIconView: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
+    private var activity: SkyfallMarkView.Activity {
+        if working { return .working }
+        return muted ? .muted : .listening
+    }
+
     private var accessibilityLabel: String {
         var label = "Skyfall"
         if liveMode { label += ", Live mode on" }
         if muted { label += ", microphone muted" }
         return label
-    }
-}
-
-/// The orb with waveform bars inside, driven by the mic input level.
-private struct OrbWaveView: View {
-    let level: Double
-    let muted: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Deterministic per-bar weights (same idea as WaveformView).
-    private static let weights: [Double] = [
-        0.30, 0.55, 0.42, 0.80, 0.62,
-    ]
-
-    var body: some View {
-        ZStack {
-            HStack(spacing: 2) {
-                ForEach(0..<Self.weights.count, id: \.self) { index in
-                    Capsule()
-                        .fill(barColor)
-                        .frame(width: 2.5, height: barHeight(index))
-                }
-            }
-        }
-        .frame(width: 28, height: 28)
-        .clipShape(Circle())
-        .background {
-            Circle().fill(Color.primary.opacity(0.07))
-        }
-        .overlay {
-            Circle().strokeBorder(.separator, lineWidth: 0.5)
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: level)
-    }
-
-    private var barColor: Color {
-        muted
-            ? Color.secondary.opacity(0.55)
-            : Color.accentColor
-    }
-
-    private func barHeight(_ index: Int) -> CGFloat {
-        let weight = Self.weights[index]
-        let height = muted
-            ? 0.18
-            : 0.22 + weight * (0.30 + 0.68 * min(1, max(0, level)))
-        return CGFloat(max(0.12, min(1, height))) * 18 + 2
     }
 }
 
@@ -140,7 +101,8 @@ public struct SkyfallBarView: View {
             AppIconView(
                 liveMode: snapshot.liveMode,
                 level: snapshot.inputLevel,
-                muted: !snapshot.micEnabled
+                muted: !snapshot.micEnabled,
+                working: snapshot.state == .acting || snapshot.state == .stopping
             )
             .onTapGesture(count: 2, perform: onResetPosition)
             .help("Drag to move. Double-click to reset position.")
@@ -273,19 +235,12 @@ public struct SkyfallOrbView: View {
     }
 
     public var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.white.opacity(0.06))
-            Image(systemName: "sparkle")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.primary)
-        }
-        .frame(width: 44, height: 44)
-        .background(PanelFill().clipShape(Circle()))
-        .overlay {
-            Circle().strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+        // The app icon's mark, still: it is its own dark orb, so it needs
+        // no panel fill behind it.
+        SkyfallMarkView(activity: .idle)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         .accessibilityElement()
         .accessibilityLabel("Skyfall")
         .accessibilityValue(state == .listening ? "Listening" : "Idle")
@@ -1119,8 +1074,8 @@ private struct SkyfallNotificationBanner: View {
     var body: some View {
         HStack(spacing: 12) {
             // Skyfall attribution: the orb and the app name.
-            OrbWaveView(level: 0, muted: false)
-                .frame(width: 22, height: 22)
+            SkyfallMarkView(activity: .idle)
+                .frame(width: 24, height: 24)
             Text("Skyfall")
                 .font(.callout.weight(.semibold))
             Divider()
