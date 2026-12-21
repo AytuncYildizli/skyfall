@@ -315,6 +315,9 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
         if lowered.hasPrefix(prefix) {
             let rest = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
             guard !rest.isEmpty else { break }
+            // "show me the X" / "show the X" ask to display something on
+            // screen, not to open an app; "show me a map" still opens Maps.
+            if prefix == "show ", rest.hasPrefix("me the ") || rest.hasPrefix("the ") { break }
             if rest == "a new tab" || rest == "new tab" { return .newTab }
             let names = openNameTokens(rest)
             if names.count >= 1 { return .open(names: names) }

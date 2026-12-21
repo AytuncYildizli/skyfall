@@ -631,6 +631,11 @@ public func openVerbPrefix(_ task: String) -> (verb: String, rest: String)? {
     for prefix in OPEN_VERB_PREFIXES where lowered.hasPrefix(prefix) {
         let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
         guard !rest.isEmpty else { continue }
+        // "show me the X" / "show the X" ask to display something on
+        // screen, not to open an app, so the open route must not claim it
+        // ("show me a map" still opens Maps).
+        let restLowered = rest.lowercased()
+        if prefix == "show ", restLowered.hasPrefix("me the ") || restLowered.hasPrefix("the ") { continue }
         return (String(prefix.dropLast()), rest)
     }
     return nil

@@ -85,6 +85,16 @@ struct GrammarTests {
         #expect(parseRequest("") == nil)
     }
 
+    @Test func showMeTheIsNotAnAppOpen() {
+        // "show me the X" / "show the X" ask to display something on
+        // screen, not to open an app — they must not parse as an open list.
+        #expect(parseRequest("show me the apple menu") == nil)
+        #expect(parseRequest("show the apple menu") == nil)
+        // The indefinite form still opens the implied app ("a map" -> Maps).
+        #expect(parseRequest("show me a map") == .openList(names: ["me a map"]))
+        #expect(parseRequest("show safari") == .openList(names: ["safari"]))
+    }
+
     @Test func clipboardAndRepeatPhrases() {
         #expect(parseRequest("copy") == .single(.copy))
         #expect(parseRequest("paste that") == .single(.paste))

@@ -98,7 +98,7 @@ public func routerPrefixText(appName: String?, summary: String, useLetters: Bool
     text += "You route one request to the Skyfall action that fulfils it.\n"
     if let appName { text += "Frontmost app: \(appName)\n" }
     if !summary.isEmpty { text += "Screen: \(summary)\n" }
-    text += "Routes: click = point at an element on the screen; press = a keyboard key or shortcut (cmd+l focuses a browser's address or search field); type = write text into a field; scroll = scroll the page up or down; open = open an app, or switch to an app the request implies; answer = answer a question about what is on the screen; decline = the screen cannot fulfil it; ask = unclear, ask the user.\n"
+    text += "Routes: click = point at an element on the screen; press = a keyboard key or shortcut (cmd+l focuses a browser's address or search field); type = write text into a field; scroll = scroll the page up or down; open = open an app, or switch to an app the request implies (a 'show me the X' or 'show the X' request asks about something on the screen, not for an app); answer = answer a question about what is on the screen; decline = the screen cannot fulfil it; ask = unclear, ask the user.\n"
     if useLetters {
         // Letters carry the meaning in the list itself: a bare list of
         // letters gives the model nothing to map the request onto.

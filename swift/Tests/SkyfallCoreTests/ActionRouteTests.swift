@@ -271,6 +271,10 @@ final class RouteTestModel: Model, @unchecked Sendable {
         #expect(openVerbPrefix("launch safari")?.verb == "launch")
         #expect(openVerbPrefix("switch to my email")?.verb == "switch to")
         #expect(openVerbPrefix("show me a map")?.verb == "show")
+        // "show me the X" / "show the X" ask about something on screen,
+        // not for an app: the open route must not claim them.
+        #expect(openVerbPrefix("show me the apple menu") == nil)
+        #expect(openVerbPrefix("show the apple menu") == nil)
         #expect(openVerbPrefix("quit calculator") == nil)
         #expect(openVerbPrefix("exit mail") == nil)
         #expect(openVerbPrefix("close safari") == nil)
