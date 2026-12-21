@@ -526,6 +526,12 @@ final class SettingsController {
             settings.activation = holdToTalk ? .holdToTalk : .handsFree
         }
     }
+    var voiceEngine: VoiceEngineKind = VoiceSettings().engine {
+        didSet {
+            var settings = VoiceSettings()
+            settings.engine = voiceEngine
+        }
+    }
     var customWordsText: String = (try? String(contentsOf: CustomWords.fileURL(), encoding: .utf8)) ?? ""
     var lastActionMs: Double?
     var medianActionMs: Double?
@@ -596,6 +602,9 @@ final class SettingsController {
                 self.holdToTalk = $0
                 self.onHoldToTalkChange?($0)
             }),
+            voiceEngine: Binding(get: { self.voiceEngine }, set: {
+                self.voiceEngine = $0
+            }),
             customWordsText: Binding(get: { self.customWordsText }, set: {
                 self.customWordsText = $0
                 self.onCustomWordsChange?($0)
@@ -624,6 +633,7 @@ private struct SettingsView: View {
     @Binding var confirmRoutineActions: Bool
     @Binding var liveMode: Bool
     @Binding var holdToTalk: Bool
+    @Binding var voiceEngine: VoiceEngineKind
     @Binding var customWordsText: String
     let lastActionMs: Double?
     let medianActionMs: Double?
@@ -689,6 +699,15 @@ private struct SettingsView: View {
                 Divider()
                 sectionTitle("Voice")
                 Toggle("Voice input", isOn: $micEnabled)
+                Picker("Speech engine", selection: $voiceEngine) {
+                    ForEach(VoiceEngineKind.allCases, id: \.self) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .pickerStyle(.menu)
+                Text(voiceEngine.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("Hold ⌥Space to talk", isOn: $holdToTalk)
                 Text("Hands-free listening stays on unless this is enabled. Hold Option-Space while you speak.")
                     .font(.caption)
