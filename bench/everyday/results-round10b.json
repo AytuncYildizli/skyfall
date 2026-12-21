@@ -1,7 +1,7 @@
 {
   "args": {
     "backend": "ffi",
-    "cases": "/Users/kamilpyc/Developer/skyfall/bench/everyday/cases.json",
+    "cases": "bench/everyday/cases.json",
     "threshold": 0.9,
     "vision": "off (fixture trees only, one warm model, preview only)"
   },

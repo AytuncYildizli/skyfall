@@ -43,16 +43,25 @@ if [[ $# -gt 0 ]]; then
 	excludes+=("$@")
 fi
 
-git grep -i -n -E \
-	$(for p in "${patterns[@]}"; do printf -- '-e %q ' "$p"; done) \
+# An array, not a quoted string: word splitting keeps the backslashes that
+# printf %q adds, and an escaped pattern never matches.
+args=()
+out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
+for p in "${patterns[@]}"; do args+=(-e "$p"); done
+
+git grep -i -n -E "${args[@]}" \
 	--untracked \
-	-- "${excludes[@]}" .
+	-- "${excludes[@]}" . >"$out"
 status=$?
+if [[ $status -gt 1 ]]; then
+	exit "$status"
+fi
+# Not addresses: the docs' placeholder and the @2x icon file names.
+sed -E 's/you@example\.com//g; s/icon_[0-9x]+@2x\.png//g' "$out" |
+	grep -i -E "${args[@]}" && status=0 || status=1
 if [[ $status -eq 0 ]]; then
 	echo "lint_names: matches above" >&2
 	exit 1
-fi
-if [[ $status -gt 1 ]]; then
-	exit "$status"
 fi
 echo "lint_names: clean (${#patterns[@]} patterns, tree clean)"

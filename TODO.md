@@ -2,7 +2,7 @@
 
 Follow this in order. Do not start a fine-tune until the stock rebuild in Phase B loads in Skyfall and decode stays on the NPU. If Phase B succeeds, the next step is the actual training in Phase C.
 
-Repo: `/Users/kamilpyc/Developer/skyfall` on `main`.
+Run every command from the repository root.
 Do not commit unless asked. Leave `promo/` untracked.
 Do not overwrite the official model file.
 
@@ -35,11 +35,11 @@ If the stock rebuild fails, stop the ANE fine-tune path. A fine-tune can still r
 ## Machine facts, as of 20 Dec 2026
 
 - Mac: Apple M4 Pro, 48 GB, macOS 27.2.1, Xcode 27.3.
-- Official bundle: `/Users/kamilpyc/Developer/skyfall/models/gemma-4-E2B-it_coreai_4k.litertlm`
+- Official bundle: `models/gemma-4-E2B-it_coreai_4k.litertlm`
   - Size: 3,193,123,456 bytes
   - SHA-256: `b2fd0e7f8e1c13ff99b4046b1d6184595e8ad607c71ad8dba1b46f08c858293e`
 - Same file is also under `~/Library/Application Support/Skyfall/models/`.
-- LiteRT venv: `/Users/kamilpyc/Developer/skyfall/.venv-litert` (Python 3.13).
+- LiteRT venv: `.venv-litert` (Python 3.13).
 - Tools already present: `litert-lm`, `litert-lm-peek`, `litert-lm-builder`.
 - Dispatch library: `.venv-litert/lib/python3.13/site-packages/ai_edge_litert_sdk_apple_coreai/vendors/apple_coreai/dispatch`
 - Not installed yet: `litert-torch`, `ai-edge-litert` AOT compiler, `mlx-lm`, training stack.
@@ -72,8 +72,8 @@ Unpack with:
 
 ```sh
 mkdir -p /tmp/skyfall-coreai-official
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm unpack \
-  /Users/kamilpyc/Developer/skyfall/models/gemma-4-E2B-it_coreai_4k.litertlm \
+.venv-litert/bin/litert-lm unpack \
+  models/gemma-4-E2B-it_coreai_4k.litertlm \
   --output-dir /tmp/skyfall-coreai-official \
   --allow-overwrite
 ```
@@ -105,21 +105,21 @@ This is the baseline. If this fails, stop and fix the runtime before any rebuild
 - [ ] Confirm the official file hash:
 
 ```sh
-shasum -a 256 /Users/kamilpyc/Developer/skyfall/models/gemma-4-E2B-it_coreai_4k.litertlm
+shasum -a 256 models/gemma-4-E2B-it_coreai_4k.litertlm
 ```
 
 - [ ] Peek the 15 sections:
 
 ```sh
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm-peek \
-  --litertlm_file /Users/kamilpyc/Developer/skyfall/models/gemma-4-E2B-it_coreai_4k.litertlm
+.venv-litert/bin/litert-lm-peek \
+  --litertlm_file models/gemma-4-E2B-it_coreai_4k.litertlm
 ```
 
 - [ ] Run the official file on the NPU:
 
 ```sh
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm run \
-  /Users/kamilpyc/Developer/skyfall/models/gemma-4-E2B-it_coreai_4k.litertlm \
+.venv-litert/bin/litert-lm run \
+  models/gemma-4-E2B-it_coreai_4k.litertlm \
   --backend=npu --vision-backend=gpu --audio-backend=cpu \
   --prompt="What is the capital of France?"
 ```
@@ -127,7 +127,6 @@ shasum -a 256 /Users/kamilpyc/Developer/skyfall/models/gemma-4-E2B-it_coreai_4k.
 - [ ] Run one Skyfall CLI decision against the official file:
 
 ```sh
-cd /Users/kamilpyc/Developer/skyfall
 ./swift/.build/release/skyfall act "scroll down" --no-vision \
   --model models/gemma-4-E2B-it_coreai_4k.litertlm
 ```
@@ -139,7 +138,7 @@ If the release binary is missing, build it with `cd swift && swift build -c rele
 - [ ] Optional pack control: pack the unpacked official directory back to a new file, then repeat the NPU run. This proves pack/unpack itself does not break ANE load.
 
 ```sh
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm pack \
+.venv-litert/bin/litert-lm pack \
   /tmp/skyfall-coreai-official \
   --output "$SKYFALL_REBUILD/official/repacked-official.litertlm" \
   --allow-overwrite
@@ -193,7 +192,7 @@ If the exporter needs explicit multimodal flags, follow the current `export_hf` 
 - [ ] Confirm the export runs on CPU or GPU:
 
 ```sh
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm run \
+.venv-litert/bin/litert-lm run \
   "$SKYFALL_REBUILD/stock-export/model.litertlm" \
   --prompt="What is the capital of France?"
 ```
@@ -201,7 +200,7 @@ If the exporter needs explicit multimodal flags, follow the current `export_hf` 
 - [ ] Unpack the export and list its sections. Compare them with the official 15-section layout. Note missing MTP, vision, audio, or 4k executor metadata.
 
 ```sh
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm unpack \
+.venv-litert/bin/litert-lm unpack \
   "$SKYFALL_REBUILD/stock-export/model.litertlm" \
   --output-dir "$SKYFALL_REBUILD/stock-export/unpacked" \
   --allow-overwrite
@@ -259,7 +258,7 @@ Skyfall expects the official section set. The safest first pack is:
 - [ ] Pack:
 
 ```sh
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm pack \
+.venv-litert/bin/litert-lm pack \
   "$SKYFALL_REBUILD/stock-pack" \
   --output "$SKYFALL_REBUILD/stock-pack/gemma-4-E2B-it_coreai_4k.litertlm" \
   --allow-overwrite
@@ -274,7 +273,7 @@ If the stock export’s decoder cannot share the official embedders or metadata,
 - [ ] Run:
 
 ```sh
-/Users/kamilpyc/Developer/skyfall/.venv-litert/bin/litert-lm run \
+.venv-litert/bin/litert-lm run \
   "$SKYFALL_REBUILD/stock-pack/gemma-4-E2B-it_coreai_4k.litertlm" \
   --backend=npu --vision-backend=gpu --audio-backend=cpu \
   --prompt="What is the capital of France?"
@@ -285,7 +284,6 @@ First load should specialize for this Mac. Official 4k compile is about 27 secon
 - [ ] Run Skyfall against the rebuilt file:
 
 ```sh
-cd /Users/kamilpyc/Developer/skyfall
 ./swift/.build/release/skyfall act "What is 2+2?" --no-vision \
   --model "$SKYFALL_REBUILD/stock-pack/gemma-4-E2B-it_coreai_4k.litertlm"
 ```
@@ -319,11 +317,11 @@ Local Skyfall sets, already on disk:
 
 | Source | Path | Use |
 |---|---|---|
-| Everyday bench | `/Users/kamilpyc/Developer/skyfall/bench/everyday/` | 11 fixture cases. Train only if a case is not also the eval. |
-| Natural commands | `/Users/kamilpyc/Developer/skyfall/bench/natural/` | 62 spoken commands. `dev` may train. `test` stays eval only. |
-| Natural trees | `/Users/kamilpyc/Developer/skyfall/bench/natural/trees/` | Mail, Reminders, Calendar, Notes, Messages, Safari, Finder trees. |
-| Everyday trees | `/Users/kamilpyc/Developer/skyfall/bench/everyday/*_tree.txt` | Calculator, Finder, Safari, TextEdit. |
-| Fixture tree | `/Users/kamilpyc/Developer/skyfall/tests/fixtures/skyfall_fixture_tree.txt` | Receipt-style fixture used by live tests. |
+| Everyday bench | `bench/everyday/` | 11 fixture cases. Train only if a case is not also the eval. |
+| Natural commands | `bench/natural/` | 62 spoken commands. `dev` may train. `test` stays eval only. |
+| Natural trees | `bench/natural/trees/` | Mail, Reminders, Calendar, Notes, Messages, Safari, Finder trees. |
+| Everyday trees | `bench/everyday/*_tree.txt` | Calculator, Finder, Safari, TextEdit. |
+| Fixture tree | `tests/fixtures/skyfall_fixture_tree.txt` | Receipt-style fixture used by live tests. |
 | Promo commands | five requests, Finder in front | Eval only: receipts, invoice reply, Reminders, GitHub star, Do Not Disturb. |
 
 Public macOS sets to add:

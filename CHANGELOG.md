@@ -1,10 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — 2026-12-21
 
+First public release. Alpha software, built on nightly LiteRT-LM builds.
+
+- **Cascade:** instant layer (phrase grammar, per-app keymap, app index,
+  compound splitting) → eight-route model router → the route's turn, with two
+  safety checks (shuffled-tree consistency, target grounding) and vision
+  grounding for targets the AX tree does not contain. Preview is the default;
+  live mode is an explicit switch, and irreversible actions always ask first.
+- **Model backend:** in-process LiteRT-LM Core AI (Gemma 4 E2B, Apple Neural
+  Engine decode, GPU vision encoder) behind a dlopen'd C library, one
+  dedicated inference thread, persistent engine cache, Ctrl-C-safe shutdown.
+- **App:** menu-bar extra with non-activating status bar and answer card,
+  settings (threshold, microphone, global shortcuts), onboarding window that
+  downloads and verifies the model (`config/models.lock`), light and dark.
+- **Voice:** sherpa-onnx (Parakeet TDT 0.6B v3 int8, Silero VAD v5) behind a
+  VAD gate, benchmarked against Apple SpeechAnalyzer over 540 locally
+  synthesized fixtures (`bench/voice/`).
+- **Benchmarks:** `bench everyday` / `bench speed` over fixture trees,
+  `scripts/bench_compare.py` → `bench/results/RESULTS.md` against a
+  cloud-model desktop agent baseline; `scripts/eval_cascade.sh` 17-task
+  evaluation; `docs/parity-final.md` records the final acceptance run of the
+  Swift port against the Rust reference before the legacy code was removed.
+- **Release chain:** `config/app.env` identity, pinned runtime dylibs with
+  SHA-256 locks, Developer ID signing, notarization, DMG
+  (docs/RELEASING.md).
 - **Model:** Skyfall now uses its own fine-tune of Gemma 4 E2B,
-  `KamilPyc/gemma-4-E2B-skyfall-coreai` (Apache-2.0). Existing installs
-  download it once (~3.2 GB); the old model file is no longer used.
+  `KamilPyc/gemma-4-E2B-skyfall-coreai` (Apache-2.0), downloaded once
+  during onboarding (~3.2 GB).
 - **Live loop:** a planner that asks the model for the part of the request still open
   replaces re-running the cascade on a history prompt. Finished, stopped and
   no-effect outcomes are reported apart.
@@ -23,35 +47,6 @@
   clicked.
 - **Requests in steps:** "do this and then do that" decides the first part by
   itself and plans the rest from the screen.
-- **Requirements:** macOS 27 or later. The app declared 26, but the Neural
-  Engine runtime it ships needs 27.
+- **Requirements:** an Apple silicon Mac on macOS 27 or later.
 - **Fixes:** the tree cache is kept per app and no longer loses a change that
   arrives during a walk; `FfiModel` is safe for concurrent callers.
-
-## 0.1.0 — 2026-12-20
-
-First public release.
-
-- **Cascade:** instant layer (phrase grammar, per-app keymap, app index,
-  compound splitting) → eight-route model router → the route's turn, with two
-  safety checks (shuffled-tree consistency, target grounding) and vision
-  grounding for targets the AX tree does not contain. Preview-only: proposed
-  actions are shown, never injected; `needs_confirmation` on irreversible
-  words.
-- **Model backend:** in-process LiteRT-LM Core AI (Gemma 4 E2B, Apple Neural
-  Engine decode, GPU vision encoder) behind a dlopen'd C library, one
-  dedicated inference thread, persistent engine cache, Ctrl-C-safe shutdown.
-- **App:** menu-bar extra with non-activating status bar and answer card,
-  settings (threshold, microphone, global shortcuts), onboarding window that
-  downloads and verifies the model (`config/models.lock`), light and dark.
-- **Voice:** sherpa-onnx (Parakeet TDT 0.6B v3 int8, Silero VAD v5) behind a
-  VAD gate, benchmarked against Apple SpeechAnalyzer over 540 locally
-  synthesized fixtures (`bench/voice/`).
-- **Benchmarks:** `bench everyday` / `bench speed` over fixture trees,
-  `scripts/bench_compare.py` → `bench/results/RESULTS.md` against a
-  cloud-model desktop agent baseline; `scripts/eval_cascade.sh` 17-task
-  evaluation; `docs/parity-final.md` records the final acceptance run of the
-  Swift port against the Rust reference before the legacy code was removed.
-- **Release chain:** `config/app.env` identity, pinned runtime dylibs with
-  SHA-256 locks, Developer ID signing, notarization, DMG
-  (docs/RELEASING.md).
