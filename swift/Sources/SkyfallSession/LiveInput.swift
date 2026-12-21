@@ -203,6 +203,12 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
             scrollWheelEvent2Source: scrollSource, units: .pixel, wheelCount: 1,
             wheel1: wheel, wheel2: 0, wheel3: 0
         )
+        // The window server routes a scroll by the event's own location,
+        // which defaults to the cursor position at creation - before the
+        // mouse move just posted has landed. Without this, a scroll asked
+        // for while the pointer rests elsewhere (the usual case for a voice
+        // request) goes to whatever is under the old pointer position.
+        if let point { event?.location = point }
         tag(event)
         event?.post(tap: .cghidEventTap)
     }
