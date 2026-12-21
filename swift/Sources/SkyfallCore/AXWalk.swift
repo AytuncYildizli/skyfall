@@ -28,6 +28,26 @@ private struct RawElement {
     var size: (width: Double, height: Double)?
 }
 
+/// Deduplication key for walked elements. A Hashable struct is much cheaper
+/// than building a string for every element in large trees.
+private struct ElementKey: Hashable {
+    let role: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let label: String
+
+    init(from raw: RawElement) {
+        self.role = raw.role
+        self.x = raw.position?.x ?? 0
+        self.y = raw.position?.y ?? 0
+        self.width = raw.size?.width ?? 0
+        self.height = raw.size?.height ?? 0
+        self.label = raw.label
+    }
+}
+
 private let axMessagingTimeout: Float = 0.25
 
 private let axTimeoutOnce: Void = {
@@ -159,18 +179,36 @@ private func axElement(of value: CFTypeRef) -> AXUIElement? {
     return unsafeDowncast(value, to: AXUIElement.self)
 }
 
+/// Roles that are never actionable on their own — skip reading their
+/// attributes beyond the role to save round trips.
+private let nonActionableRoles: Set<String> = [
+    "AXStaticText", "AXImage", "AXGroup", "AXSplitter", "AXSeparator",
+    "AXUnknown", "AXLayoutArea", "AXLayoutItem",
+]
+
 /// Depth-first walk state, mirroring `ax::Walk`.
 private final class Walk {
     var elements: [Element] = []
-    var seen: Set<String> = []
+    var seen: Set<ElementKey> = []
     var budgetExpired = false
     var walkStartedMs: UInt64 = 0
 
     func walk(_ element: AXUIElement, _ depth: Int) {
         if budgetExpired || elements.count >= maxElements || depth > maxDepth { return }
 
+        // Quick role check before reading all attributes: some roles are
+        // never actionable, so we can skip the expensive attribute read.
+        let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
+        if roleCode == 0, let roleValue, let role = cfToString(roleValue) {
+            if nonActionableRoles.contains(role) {
+                // Still walk children of groups/containers.
+                walkChildren(element, depth: depth)
+                return
+            }
+        }
+
         if let raw = readElement(element) {
-            let key = "\(raw.role)|\(raw.position?.x ?? 0)|\(raw.position?.y ?? 0)|\(raw.size?.width ?? 0)|\(raw.size?.height ?? 0)|\(raw.label)"
+            let key = ElementKey(from: raw)
             if !seen.contains(key) {
                 seen.insert(key)
                 let id = elements.count < maxModelIds
@@ -190,6 +228,10 @@ private final class Walk {
             }
         }
 
+        walkChildren(element, depth: depth)
+    }
+
+    private func walkChildren(_ element: AXUIElement, depth: Int) {
         if DispatchTime.now().uptimeNanoseconds / 1_000_000 >= Int64(walkStartedMs) + Int64(walkBudgetMs) {
             budgetExpired = true
             return

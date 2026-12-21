@@ -35,6 +35,10 @@ public struct OnboardingRootView: View {
     @State private var prepareResult: ModelPreparer.Result?
     @State private var preparing = false
     @State private var tokenDraft = ""
+    /// Overall download progress across all selected artifacts.
+    @State private var overallProgress: Double?
+    /// Whether to auto-suggest the next step after downloads complete.
+    @State private var showNextStepSuggestion = false
 
     public init(
         state: OnboardingState, controller: OnboardingController,
@@ -61,6 +65,24 @@ public struct OnboardingRootView: View {
     private var downloadsVerified: Bool {
         !selectedArtifacts.isEmpty
             && selectedArtifacts.allSatisfy { state.downloadStatuses[$0.id] == .verified }
+    }
+
+    /// Overall download progress: weighted average across all selected
+    /// artifacts by their byte size.
+    private var overallDownloadProgress: Double? {
+        let artifacts = selectedArtifacts
+        guard !artifacts.isEmpty else { return nil }
+        let totalBytes = artifacts.reduce(Int64(0)) { $0 + $1.bytes }
+        guard totalBytes > 0 else { return nil }
+        var downloadedBytes: Int64 = 0
+        for artifact in artifacts {
+            if state.downloadStatuses[artifact.id] == .verified {
+                downloadedBytes += artifact.bytes
+            } else if let p = progress[artifact.id], let fraction = p.fraction {
+                downloadedBytes += Int64(fraction * Double(artifact.bytes))
+            }
+        }
+        return Double(downloadedBytes) / Double(totalBytes)
     }
 
     /// The Gemma terms are accepted whenever a model artifact is selected
@@ -183,16 +205,34 @@ public struct OnboardingRootView: View {
     }
 
     private var welcomeStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Skyfall reads your screen from a spoken request.")
-                .font(.system(size: 20, weight: .semibold))
-            Text("Speak a request; Skyfall walks the screen, understands it with models installed on this Mac, and shows the action it would take. Preview only for now: Skyfall shows what it would do and does not control the computer yet — live control comes in a later release.")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 32))
+                    .foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Welcome to Skyfall")
+                        .font(.system(size: 24, weight: .bold))
+                    Text("Your local-first computer-use agent")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("Skyfall reads your screen from a spoken or typed request. It walks the accessibility tree, understands what you want with models installed on this Mac, and shows you the action it would take — all before you confirm.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Label("Models and voice run on-device; nothing leaves the machine except the download.", systemImage: "lock.shield")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+            
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Private by default — everything stays on your Mac", systemImage: "lock.shield")
+                    .font(.system(size: 12))
+                Label("Review before action — preview mode is the default", systemImage: "eye")
+                    .font(.system(size: 12))
+                Label("Voice or text — choose how you ask", systemImage: "mic")
+                    .font(.system(size: 12))
+            }
+            .foregroundStyle(.secondary)
+            
             Spacer()
         }
     }
@@ -205,6 +245,25 @@ public struct OnboardingRootView: View {
                 Text("About \(controller.lock.model.first.map(\.sizeLabel) ?? "several GB") downloads from Hugging Face, verified with SHA-256 before it is used.")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
+
+                // Overall progress bar (shown while downloading)
+                if busy || overallDownloadProgress != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Overall progress")
+                                .font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            if let overall = overallDownloadProgress {
+                                Text(String(format: "%.0f%%", overall * 100))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                        ProgressView(value: overallDownloadProgress ?? 0)
+                    }
+                    .padding(.vertical, 4)
+                }
 
                 ForEach(controller.lock.model) { artifact in
                     artifactCard(artifact)
@@ -250,6 +309,32 @@ public struct OnboardingRootView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+
+                // Success message with next-step suggestion
+                if downloadsVerified && !busy {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("All models downloaded and verified!")
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        Button("Continue to Prepare →") {
+                            if canContinue {
+                                state.markComplete(current)
+                                if let next = OnboardingStep(rawValue: current.rawValue + 1) {
+                                    current = next
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.green.opacity(0.1))
+                    )
                 }
 
                 HStack(spacing: 10) {
@@ -393,28 +478,53 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Prepare the model")
                 .font(.system(size: 20, weight: .semibold))
-            Text("Loads the model once and runs a warm-up request, so the first real request starts fast. The compile cache is written next to the model.")
+            Text("Loads the model once and runs a warm-up request, so the first real request starts fast. The compile cache is written next to the model. This takes about 25 seconds the first time.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if prepareReady {
-                Label("Ready", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.green)
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Model is ready!")
+                        .font(.system(size: 13, weight: .medium))
+                }
                 if let prepareResult {
                     Text(String(format: "load %.1f s · warm-up %.0f ms", prepareResult.loadMs / 1000, prepareResult.decideMs))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
-            } else {
-                Button(preparing ? "Preparing…" : "Run prepare") {
-                    runPrepare()
+                // Suggest continuing
+                Button("Continue to Permissions →") {
+                    if canContinue {
+                        state.markComplete(current)
+                        if let next = OnboardingStep(rawValue: current.rawValue + 1) {
+                            current = next
+                        }
+                    }
                 }
-                .disabled(preparing)
-                if let prepareStatus {
-                    Text(prepareStatus)
-                        .font(.system(size: 12))
+                .buttonStyle(.borderedProminent)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    Button(preparing ? "Preparing…" : "Run prepare now") {
+                        runPrepare()
+                    }
+                    .disabled(preparing)
+                    .buttonStyle(.borderedProminent)
+                    if let prepareStatus {
+                        HStack(spacing: 6) {
+                            if preparing {
+                                ProgressView()
+                                    .scaleEffect(0.7)
+                            }
+                            Text(prepareStatus)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("You can skip this step — the model will prepare on first use.")
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -426,10 +536,22 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Grant access")
                 .font(.system(size: 20, weight: .semibold))
-            Text("Skyfall needs Accessibility and Screen Recording. The microphone is optional — voice requests work without it.")
+            Text("Skyfall needs Accessibility and Screen Recording to read your screen. The microphone is optional — you can use typed requests instead.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            // Progress indicator
+            let grantedCount = [permissions.accessibility, permissions.screenRecording].filter { $0 }.count
+            HStack(spacing: 8) {
+                Text("Required permissions: \(grantedCount)/2 granted")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                if grantedCount == 2 {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
+            }
 
             permissionRow(
                 title: "Accessibility",
@@ -461,7 +583,48 @@ public struct OnboardingRootView: View {
             // offer the relaunch once it has been requested and is still not
             // visible to this one.
             if screenRecordingRequested && !permissions.screenRecording {
-                Button("Relaunch Skyfall now") { controller.permissions.relaunch() }
+                HStack {
+                    Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(.orange)
+                    Text("Screen Recording requires a relaunch to take effect.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Relaunch now") { controller.permissions.relaunch() }
+                        .buttonStyle(.bordered)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.orange.opacity(0.1))
+                )
+            }
+
+            // Success state
+            if permissions.isSatisfied {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("All required permissions granted!")
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Button("Continue →") {
+                        if canContinue {
+                            state.markComplete(current)
+                            if let next = OnboardingStep(rawValue: current.rawValue + 1) {
+                                current = next
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.green.opacity(0.1))
+                )
             }
             Spacer()
         }
@@ -503,18 +666,52 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Try it")
                 .font(.system(size: 20, weight: .semibold))
-            Text("Skyfall proposes one action for a practice request and previews it above the Dock. Watch the bar, then continue.")
+            Text("Let's try one practice request. Skyfall will propose an action and show it in a preview above the Dock — nothing will be executed.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(tryItReady ? "Done" : "Try it") {
-                if !tryItReady { controller.beginPractice() }
-            }
-            .disabled(tryItReady)
-            if tryItReady {
-                Label("You saw it work", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.green)
+            
+            if !tryItReady {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Practice request:")
+                        .font(.system(size: 12, weight: .medium))
+                    Text("\"show me the Apple menu\"")
+                        .font(.system(size: 13, design: .monospaced))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                }
+                
+                Button("Run practice request") {
+                    controller.beginPractice()
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("You saw it work!")
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Button("Finish →") {
+                        if canContinue {
+                            state.markComplete(current)
+                            if let next = OnboardingStep(rawValue: current.rawValue + 1) {
+                                current = next
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.green.opacity(0.1))
+                )
             }
             Spacer()
         }
@@ -617,12 +814,17 @@ public struct OnboardingRootView: View {
         busy = true
         downloadError = nil
         runningArtifact = selectedArtifacts.first?.id
+        overallProgress = 0
         let selected = selectedArtifacts
         let token = selected.contains(where: \.gated)
             ? (tokenDraft.isEmpty ? HFTokenStore.read() : tokenDraft)
             : nil
         controller.manager.onProgress = { value in
-            Task { @MainActor in progress[value.artifactID] = value }
+            Task { @MainActor in
+                progress[value.artifactID] = value
+                // Update overall progress
+                overallProgress = overallDownloadProgress
+            }
         }
         controller.manager.onPhase = { value in
             Task { @MainActor in phase = value }
@@ -634,7 +836,14 @@ public struct OnboardingRootView: View {
             if let error = result.error { downloadError = describe(error) }
             runningArtifact = nil
             busy = false
-            if downloadsVerified { state.markComplete(.download) }
+            overallProgress = nil
+            if downloadsVerified {
+                state.markComplete(.download)
+                // Auto-suggest next step
+                withAnimation {
+                    showNextStepSuggestion = true
+                }
+            }
         }
     }
 

@@ -9,8 +9,12 @@ import Foundation
 // full AX walk per request.
 // ---------------------------------------------------------------------------
 public final class TreeFreshness: @unchecked Sendable {
-    /// A cached walk older than this is re-walked anyway.
-    public static let maxAgeMs: Double = 2000
+    /// A cached walk older than this is re-walked anyway when no AX
+    /// notifications have been observed recently. When the app is actively
+    /// changing (notifications arriving), we trust the observer and use a
+    /// longer TTL — the observer will mark the cache stale on the next change.
+    public static let maxAgeMsIdle: Double = 2000
+    public static let maxAgeMsActive: Double = 10000
 
     private let lock = NSLock()
     private let observeLock = NSLock()
@@ -23,6 +27,22 @@ public final class TreeFreshness: @unchecked Sendable {
     private var lastNotificationAtMs: Double?
 
     public init() {}
+
+    /// The effective max age: longer when AX notifications are arriving
+    /// (the observer keeps the cache fresh), shorter when idle.
+    private var effectiveMaxAgeMs: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        if let lastNotif = lastNotificationAtMs {
+            let sinceNotif = Self.uptimeMs() - lastNotif
+            // If a notification arrived within the last second, the app is
+            // active — trust the observer with a longer TTL.
+            if sinceNotif < 1000 {
+                return Self.maxAgeMsActive
+            }
+        }
+        return Self.maxAgeMsIdle
+    }
 
     /// How many AX notifications have arrived (used to detect screen settle
     /// after a live step).
@@ -71,8 +91,9 @@ public final class TreeFreshness: @unchecked Sendable {
         frontPid: pid_t, excludePid: Int32?
     ) throws -> (tree: LiveTree, walkMs: Double, cached: Bool) {
         let now = Self.uptimeMs()
+        let maxAge = effectiveMaxAgeMs
         lock.lock()
-        let fresh = cachedTree != nil && !stale && now - cachedAtMs < TreeFreshness.maxAgeMs
+        let fresh = cachedTree != nil && !stale && now - cachedAtMs < maxAge
         let cached = fresh ? cachedTree : nil
         lock.unlock()
         if let cached {
