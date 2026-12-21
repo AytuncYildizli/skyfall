@@ -1,6 +1,7 @@
 import Foundation
 import ServiceManagement
 import SkyfallCore
+import SkyfallSession
 
 // ---------------------------------------------------------------------------
 // OnboardingState — which steps are done, the user's download choices, and
@@ -58,6 +59,7 @@ public final class OnboardingState: ObservableObject {
         static let completed = "skyfall.onboarding.completed"
         static let terms = "skyfall.onboarding.terms"
         static let voice = "skyfall.onboarding.voice"
+        static let voiceEngine = "skyfall.onboarding.voiceEngine"
         static let startAtLogin = "skyfall.onboarding.startAtLogin"
         static let tryIt = "skyfall.onboarding.tryIt"
         static let statuses = "skyfall.onboarding.statuses"
@@ -69,6 +71,7 @@ public final class OnboardingState: ObservableObject {
     @Published public private(set) var completed: Set<Int> = []
     @Published public var acceptedTerms = false
     @Published public var includeVoice = false
+    @Published public var voiceEngine: VoiceEngineKind = .parakeet
     @Published public var startAtLogin = false
     @Published public var tryItCompleted = false
     @Published public var downloadStatuses: [String: DownloadArtifactStatus] = [:]
@@ -80,6 +83,7 @@ public final class OnboardingState: ObservableObject {
             completed = Set(defaults.array(forKey: Keys.completed)?.compactMap { $0 as? Int } ?? [])
             acceptedTerms = defaults.bool(forKey: Keys.terms)
             includeVoice = defaults.bool(forKey: Keys.voice)
+            voiceEngine = VoiceEngineKind(rawValue: defaults.string(forKey: Keys.voiceEngine) ?? "") ?? .parakeet
             startAtLogin = defaults.bool(forKey: Keys.startAtLogin)
             tryItCompleted = defaults.bool(forKey: Keys.tryIt)
             prepareDone = defaults.bool(forKey: Keys.prepare)
@@ -135,6 +139,11 @@ public final class OnboardingState: ObservableObject {
         defaults.set(value, forKey: Keys.voice)
     }
 
+    public func setVoiceEngine(_ value: VoiceEngineKind) {
+        voiceEngine = value
+        defaults.set(value.rawValue, forKey: Keys.voiceEngine)
+    }
+
     public func setStartAtLogin(_ value: Bool) {
         startAtLogin = value
         defaults.set(value, forKey: Keys.startAtLogin)
@@ -149,7 +158,7 @@ public final class OnboardingState: ObservableObject {
 
     /// Wipe the record (all steps re-run; choices return to defaults).
     public static func reset(defaults: UserDefaults = .standard) {
-        for key in [Keys.schema, Keys.completed, Keys.terms, Keys.voice, Keys.startAtLogin, Keys.tryIt, Keys.statuses, Keys.prepare] {
+        for key in [Keys.schema, Keys.completed, Keys.terms, Keys.voice, Keys.voiceEngine, Keys.startAtLogin, Keys.tryIt, Keys.statuses, Keys.prepare] {
             defaults.removeObject(forKey: key)
         }
     }

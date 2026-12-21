@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import SkyfallCore
+import SkyfallSession
 
 // ---------------------------------------------------------------------------
 // The onboarding window: a six-step rail on the left, the step's content on
@@ -59,7 +60,7 @@ public struct OnboardingRootView: View {
     // MARK: Step gating
 
     private var selectedArtifacts: [ModelArtifact] {
-        controller.artifacts(includeVoice: state.includeVoice)
+        controller.artifacts(includeVoice: state.includeVoice, engine: state.voiceEngine)
     }
 
     private var downloadsVerified: Bool {
@@ -278,8 +279,19 @@ public struct OnboardingRootView: View {
                     voiceChoice(
                         title: "Parakeet TDT 0.6B int8",
                         detail: "Recommended · best result in Skyfall’s voice benchmark · about \(voiceDownloadSize)",
-                        selected: state.includeVoice
-                    ) { state.setIncludeVoice(true) }
+                        selected: state.includeVoice && state.voiceEngine == .parakeet
+                    ) {
+                        state.setIncludeVoice(true)
+                        state.setVoiceEngine(.parakeet)
+                    }
+                    voiceChoice(
+                        title: "Apple SpeechAnalyzer",
+                        detail: "On-device Apple speech recognition · no model download needed",
+                        selected: state.includeVoice && state.voiceEngine == .appleSpeechAnalyzer
+                    ) {
+                        state.setIncludeVoice(true)
+                        state.setVoiceEngine(.appleSpeechAnalyzer)
+                    }
                     voiceChoice(
                         title: "Skip voice for now",
                         detail: "Use typed requests. Add voice recognition later from Settings.",
@@ -287,7 +299,7 @@ public struct OnboardingRootView: View {
                     ) { state.setIncludeVoice(false) }
                 }
 
-                if state.includeVoice {
+                if state.includeVoice && state.voiceEngine == .parakeet {
                     ForEach(controller.lock.voice) { artifact in
                         artifactCard(artifact)
                     }

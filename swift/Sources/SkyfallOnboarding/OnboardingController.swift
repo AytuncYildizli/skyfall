@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SkyfallCore
+import SkyfallSession
 import SwiftUI
 
 // ---------------------------------------------------------------------------
@@ -76,8 +77,13 @@ public final class OnboardingController {
     public var modelsRoot: URL { SkyfallCore.modelRoot() }
 
     /// The artifacts the user selected: the model always, voice optionally.
-    public func artifacts(includeVoice: Bool) -> [ModelArtifact] {
-        lock.model + (includeVoice ? lock.voice : [])
+    /// Apple SpeechAnalyzer needs no downloads; Parakeet needs the voice artifacts.
+    public func artifacts(includeVoice: Bool, engine: VoiceEngineKind = .parakeet) -> [ModelArtifact] {
+        var result = lock.model
+        if includeVoice && engine == .parakeet {
+            result += lock.voice
+        }
+        return result
     }
 
     // MARK: Window
