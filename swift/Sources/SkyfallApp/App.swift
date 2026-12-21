@@ -1662,7 +1662,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let state = OnboardingState()
         guard let controller = try? OnboardingController(state: state) else { return }
         onboarding = controller
-        controller.practiceSubmit = { [weak self] text in self?.submitRequest(text) }
+        // Preview-only: the onboarding window is frontmost, so there is no
+        // real app to act in, and the Try-it step promises nothing runs.
+        controller.practiceSubmit = { [weak self] text in
+            (self?.driver as? RealSession)?.submitRequest(text, previewOnly: true)
+        }
         controller.openSettings = { [weak self] in self?.openSettings() }
         settings.onRerunOnboarding = { [weak self] in
             self?.onboarding?.show(startingAt: .download)
