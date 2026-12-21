@@ -22,6 +22,7 @@
 
 <p align="center">
   <a href="#building-and-running">Build it</a> ·
+  <a href="#how-it-works">How it works</a> ·
   <a href="#the-app">See the app</a> ·
   <a href="#local-models">Local models</a> ·
   <a href="#benchmarks">Benchmarks</a>
@@ -57,6 +58,44 @@ uses Parakeet TDT with Silero VAD, or Apple's SpeechAnalyzer.
 
 Model downloads may use the internet. Once downloaded, inference is local, and
 Skyfall itself never sends model inputs to a hosted service.
+
+## How it works
+
+Everything below runs on your Mac. Each request is turned into one proposed
+action at a time; rules answer what they can before the model is asked:
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320, "nodeSpacing": 30, "rankSpacing": 38}}}%%
+flowchart TD
+    request(["Request, typed or spoken<br/>Silero VAD + Parakeet"])
+    request --> screen["Read the screen: accessibility tree"]
+    screen --> rules["Instant rules, no model"]
+    rules -->|no match| router["Gemma router: what kind of step?<br/>Neural Engine"]
+    router -->|click| pick["Gemma picks the element<br/>Neural Engine"]
+    pick -->|not in the tree| vision["Gemma looks at a screenshot<br/>GPU vision encoder"]
+    rules -->|match| action(["Proposed action"])
+    router -->|press, type, scroll, open| action
+    pick -->|found and checked| action
+    vision --> action
+    router -->|answer, decline, ask| reply(["Reply to you"])
+```
+
+In preview mode it ends there. In live mode Skyfall performs the action, looks
+at the screen again and plans the next step until the request is finished:
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 220, "nodeSpacing": 30, "rankSpacing": 40}}}%%
+flowchart LR
+    action(["Proposed action"]) -->|"preview (default)"| shown(["Shown only"])
+    action -->|live| check["Check the target again,<br/>confirm if irreversible"]
+    check --> act["Click, type<br/>or press"]
+    act --> settle["Wait until the<br/>screen settles"]
+    settle -->|"something left:<br/>plan the next step"| action
+    settle -->|nothing left| done(["Done, or stopped<br/>with the reason"])
+```
+
+The details are in [Decision cascade](#decision-cascade) and
+[Model backend](#model-backend-in-process-litert-lm).
 
 ## The app
 
