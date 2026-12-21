@@ -1470,7 +1470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateMenuState(snapshot: store.snapshot)
     }
 
-    @objc private func toggleMute() {
+    @objc func toggleMute() {
         setMicEnabled(!store.snapshot.micEnabled)
     }
 
@@ -1543,11 +1543,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setMicEnabled(_ enabled: Bool) {
         settings.micEnabled = enabled
-        // Update the store snapshot directly so the UI and menu reflect
-        // the change immediately. The session's setMicEnabled updates its
-        // own snapshot but events don't carry micEnabled, so the store
-        // would otherwise stay stale.
-        store.snapshot.micEnabled = enabled
+        // Reassign the entire snapshot so @Published fires. The session's
+        // setMicEnabled updates its own snapshot but events don't carry
+        // micEnabled, so the store would otherwise stay stale.
+        var snapshot = store.snapshot
+        snapshot.micEnabled = enabled
+        store.snapshot = snapshot
+        updateMenuState(snapshot: snapshot)
         if let session {
             session.setMicEnabled(enabled)
         } else if let real = driver as? RealSession {
