@@ -1331,10 +1331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         eventTask = Task { [weak self] in
             for await event in newSession.events {
                 self?.store.snapshot.apply(event)
-                if case .proposedAction(let proposed) = event,
-                   proposed.kind == .answer, let text = proposed.text,
-                   VoiceSettings().speakReplies {
-                    self?.replySpeaker.speak(text)
+                if VoiceSettings().speakReplies {
+                    self?.speakEvent(event)
                 }
                 if checkVoice, let self {
                     // Missing voice models / a silent microphone: say so on
@@ -1364,6 +1362,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         Task { await newSession.start() }
+    }
+
+    /// Spoken replies: conversational proposals (answers, questions,
+    /// decline reasons) are spoken as they arrive, and a completed action
+    /// request gets a short spoken confirmation so enabling the setting is
+    /// audible for action requests too.
+    private func speakEvent(_ event: SessionEvent) {
+        switch event {
+        case .proposedAction(let proposed):
+            switch proposed.kind {
+            case .answer:
+                if let text = proposed.text { replySpeaker.speak(text) }
+            case .ask:
+                if let question = proposed.question { replySpeaker.speak(question) }
+            case .decline:
+                if let reason = proposed.text { replySpeaker.speak(reason) }
+            default:
+                break
+            }
+        case .responseDone(let status):
+            guard status == .completed,
+                  let action = store.snapshot.proposedAction,
+                  !Self.isConversational(action.kind)
+            else { return }
+            replySpeaker.speak("Done — \(Self.actionConfirmation(for: action))")
+        default:
+            break
+        }
+    }
+
+    private static func isConversational(_ kind: ActionKind) -> Bool {
+        kind == .answer || kind == .ask || kind == .decline
+    }
+
+    /// A short spoken summary of a performed action. Never reads typed
+    /// text or URLs aloud — those can be secrets.
+    private static func actionConfirmation(for action: ProposedAction) -> String {
+        switch action.kind {
+        case .click: return "clicked \(action.label ?? "the item")"
+        case .type: return "typed into the field"
+        case .scroll: return "scrolled \(action.direction?.rawValue ?? "down")"
+        case .key: return "pressed \(action.keys ?? "the keys")"
+        case .open: return "opened \(action.app ?? action.label ?? "the app")"
+        case .openURL: return "opened the link"
+        case .point: return "pointed at \(action.label ?? "it")"
+        case .highlight: return "highlighted the text"
+        default: return "done"
+        }
     }
 
     private func submitRequest(_ text: String) {
