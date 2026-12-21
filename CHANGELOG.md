@@ -19,6 +19,10 @@
   bounded search through the rest.
 - **Vision:** an explicit "click the …" the router declines still looks at the
   screen, and a point found that way always needs a confirmation.
+- **Lists:** rows of standard Mac lists are read by their text, so they can be
+  clicked.
+- **Requests in steps:** "do this and then do that" decides the first part by
+  itself and plans the rest from the screen.
 - **Fixes:** the tree cache is kept per app and no longer loses a change that
   arrives during a walk; `FfiModel` is safe for concurrent callers.
 

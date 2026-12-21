@@ -57,6 +57,8 @@ private let kindWords: Set<String> = [
     "repository", "repo", "link", "button", "item", "list", "file", "folder", "view", "screen",
     "website", "site", "one", "menu",
 ]
+/// Verbs that name a control outright: only a click on it finishes the part.
+private let clickVerbs: Set<String> = ["click", "tap", "press", "hit", "push", "select", "run"]
 
 private func mentions(_ goal: String, _ cues: [String]) -> Bool {
     let padded = " " + words(goal).joined(separator: " ") + " "
@@ -67,6 +69,15 @@ private func sameWord(_ a: String, _ b: String) -> Bool {
     if a == b { return true }
     // "receipts" / "receipt", "reminder" / "reminders"
     return min(a.count, b.count) >= 4 && (a.hasPrefix(b) || b.hasPrefix(a))
+}
+
+/// The app whose name has this very word. The index also matches loosely,
+/// where "folder" finds a system helper called FolderActionsDispatcher.
+private func appNamed(_ word: String) -> AppRef? {
+    guard let app = AppIndex.shared.resolve(word).singleApp,
+        words(app.name).contains(where: { $0 == word || $0 == word + "s" })
+    else { return nil }
+    return app
 }
 
 /// The goal's words no finished step accounts for.
@@ -93,8 +104,40 @@ func isCovered(goal: String, done: [String], appName: String?) -> Bool {
         .allSatisfy { word in
             // "notes" is a kind of thing, and an app still to be opened.
             kindWords.contains { sameWord($0, word) }
-                && AppIndex.shared.resolve(word).singleApp == nil
+                && appNamed(word) == nil
         }
+}
+
+/// True when the part of the request that carries the text to type also asks
+/// to submit it ("search for red shoes"). A "search" in another part does not
+/// count: "type red shoes and click search" names a button.
+private func submits(_ part: String, payload: String) -> Bool {
+    mentions(part.replacingOccurrences(of: payload, with: " "), submitCues)
+}
+
+/// True when the steps done finish this part of the request.
+func isFinished(part: String, payload: String?, done: [String], appName: String?) -> Bool {
+    if let payload, part.contains(payload) {
+        guard let typed = done.lastIndex(where: { $0.hasPrefix("type ") }) else { return false }
+        return !submits(part, payload: payload)
+            || done[typed...].contains { $0.hasPrefix("press ") }
+    }
+    let partWords = words(part)
+    if let verb = partWords.first, clickVerbs.contains(verb) {
+        let named = partWords.dropFirst().filter { !rankingStopWords.contains($0) && !kindWords.contains($0) }
+        if !named.isEmpty {
+            return done.contains { step in
+                step.hasPrefix("click ") && words(step).dropFirst().contains { word in
+                    named.contains { sameWord($0, word) }
+                }
+            }
+        }
+    }
+    // An app named in passing ("open mail") is done once it is in front.
+    let front = words(appName ?? "")
+    return (partWords.contains { front.contains($0) }
+        && uncoveredWords(goal: part, done: done, appName: appName).isEmpty)
+        || isCovered(goal: part, done: done, appName: appName)
 }
 
 /// The control that creates what the goal wants to add ("Add Reminder" for
@@ -138,16 +181,19 @@ func payloadPrompt(_ goal: String) -> String {
 
 /// The text the goal wants typed; nil when it names none. The model only
 /// points at it: text that is not in the request is dropped, not typed.
-func goalPayload(_ goal: String, model: any Model) throws -> String? {
-    guard mentions(goal, textCues) else { return nil }
+func goalPayload(_ goal: String, done: [String] = [], model: any Model) throws -> String? {
+    // "Click search" names a button, and "add one" was the button's label
+    // when a click on it is already done: neither carries text.
+    let typing = goalParts(goal, payload: nil).first { part in
+        let partWords = words(part)
+        return mentions(part, textCues) && !clickVerbs.contains(partWords.first ?? "")
+            && !done.contains { $0.hasPrefix("click ") && Set(partWords).isSubset(of: words($0)) }
+    }
+    guard let typing else { return nil }
     if let quoted = quotedString(goal) { return quoted }
     // Ask only from the part that types on: "open the issues and find the
     // login bug" types "login bug".
-    var asked = goal
-    if let part = goalParts(goal, payload: nil).first(where: { mentions($0, textCues) }),
-        let start = goal.range(of: part)?.lowerBound {
-        asked = String(goal[start...])
-    }
+    let asked = goal.range(of: typing).map { String(goal[$0.lowerBound...]) } ?? goal
     let reply = try model.generate(payloadPrompt(asked), maxTokens: 32)
     let line = (reply.split(whereSeparator: \.isNewline).first.map(String.init) ?? "")
         .trimmingCharacters(in: CharacterSet(charactersIn: "\"\u{201C}\u{201D}'. "))
@@ -186,12 +232,25 @@ func goalParts(_ goal: String, payload: String?) -> [String] {
     .filter { !$0.isEmpty }
 }
 
+/// The first part of "do this and then do that", nil when the request is not
+/// put that way. Only an explicit "then" splits here: a bare "and" may join
+/// one step's words.
+public func leadingPart(_ request: String) -> String? {
+    guard quotedString(request) == nil, words(request).first != "if" else { return nil }
+    let cut = [" and then ", ", then ", " then "]
+        .compactMap { request.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
+    guard let cut else { return nil }
+    let part = String(request[..<cut])
+    return words(part).count >= 2 ? part : nil
+}
+
 /// The app a part asks to go to: "open notes", "go to calculator".
 private func appToOpen(_ part: String, appName: String?, done: [String]) -> AppRef? {
     let partWords = words(part)
     for (before, word) in zip(partWords, partWords.dropFirst())
     where ["open", "launch", "start", "to"].contains(before) {
-        if let app = AppIndex.shared.resolve(word).singleApp, app.name != appName,
+        let found = before == "to" ? appNamed(word) : AppIndex.shared.resolve(word).singleApp
+        if let app = found, app.name != appName,
             !done.contains("open \(app.name)") {
             return app
         }
@@ -216,26 +275,19 @@ private func phrasings(of part: String, done: [String], appName: String?) -> [St
 public func planNextStep(
     goal: String, done: [String], elements: [Element], appName: String?, model: any Model
 ) throws -> PlannedStep {
-    let typed = done.contains { $0.hasPrefix("type ") }
-    if done.last?.hasPrefix("type ") == true, mentions(goal, submitCues) {
-        return PlannedStep(step: .press(KeyCombo(modifiers: [], key: "return")))
-    }
     // Text already typed is in the history; no need to ask for it again.
     let payload = try done.last { $0.hasPrefix("type ") }.map(quotedString)
-        ?? goalPayload(goal, model: model)
-    if payload == nil || typed, isCovered(goal: goal, done: done, appName: appName) {
-        return PlannedStep(step: .complete)
+        ?? goalPayload(goal, done: done, model: model)
+    let parts = goalParts(goal, payload: payload)
+    if done.last?.hasPrefix("type ") == true, let payload,
+        parts.contains(where: { $0.contains(payload) && submits($0, payload: payload) }) {
+        return PlannedStep(step: .press(KeyCombo(modifiers: [], key: "return")))
     }
+    let open = parts.filter { !isFinished(part: $0, payload: payload, done: done, appName: appName) }
+    if open.isEmpty, !done.isEmpty { return PlannedStep(step: .complete) }
 
     // What was just clicked is not offered again.
     let usable = elements.filter { $0.enabled && !done.contains("click \($0.label)") }
-    let open = goalParts(goal, payload: payload).filter { part in
-        if let payload, part.contains(payload) { return !typed }
-        // An app named in passing ("open mail") is done once it is in front.
-        return !(words(part).contains { words(appName ?? "").contains($0) }
-            && uncoveredWords(goal: part, done: done, appName: appName).isEmpty)
-            && !isCovered(goal: part, done: done, appName: appName)
-    }
     var weakest: Double?
     for part in open {
         if let app = appToOpen(part, appName: appName, done: done) {

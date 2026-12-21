@@ -171,6 +171,35 @@ private func readElement(_ element: AXUIElement) -> RawElement? {
     )
 }
 
+/// A list row's own text. AppKit rows and their cells carry no label, only
+/// the static texts inside do, and those are not actionable by themselves:
+/// without this a standard list has no clickable rows. The first two texts
+/// name the row; the few reads allowed keep a long list inside the budget.
+private func rowElement(_ row: AXUIElement) -> RawElement? {
+    let frame = axCopyAttributes(row, ["AXPosition", "AXSize"])
+    guard let position = axPoint(frame["AXPosition"]), let size = axSize(frame["AXSize"]),
+        size.0 > 0, size.1 > 0
+    else { return nil }
+    var texts: [String] = []
+    var pending = [row]
+    var reads = 0
+    while !pending.isEmpty, texts.count < 2, reads < 8 {
+        let element = pending.removeFirst()
+        reads += 1
+        let attrs = axCopyAttributes(element, ["AXRole", "AXValue", "AXChildren"])
+        if cfToString(attrs["AXRole"]) == "AXStaticText" {
+            if let text = firstLabel(attrs, ["AXValue"]) { texts.append(text) }
+        } else if let children = attrs["AXChildren"] {
+            pending += cfArrayElements(children).compactMap(axElement(of:))
+        }
+    }
+    guard !texts.isEmpty else { return nil }
+    return RawElement(
+        role: "AXRow", subrole: nil, label: String(cleanLabel(texts.joined(separator: ", ")).prefix(80)),
+        enabled: true, position: position, size: size
+    )
+}
+
 /// The elements of a CFArray as CFTypeRefs (empty when not an array).
 private func cfArrayElements(_ value: CFTypeRef) -> [CFTypeRef] {
     guard CFGetTypeID(value) == CFArrayGetTypeID() else { return [] }
@@ -232,7 +261,7 @@ private final class Walk {
             return
         }
 
-        if let raw = readElement(element) {
+        if let raw = readElement(element) ?? (role == "AXRow" ? rowElement(element) : nil) {
             let key = ElementKey(from: raw)
             if !seen.contains(key) {
                 seen.insert(key)
@@ -321,7 +350,8 @@ private func frontmostApp() -> (name: String, pid: Int32)? {
 /// pid, so Skyfall never walks its own panels). When the frontmost app is the
 /// excluded one — Skyfall's own window is frontmost, as during the onboarding
 /// practice request — the walk falls back to `frontPid`, the target the
-/// request's chip resolved, instead of failing.
+/// request's chip resolved, instead of failing. A given `frontPid` is always
+/// the app that is walked: whoever is in front by now is not what was asked.
 public func liveTree(excludePid: Int32? = nil, frontPid: pid_t? = nil) throws -> LiveTree {
     _ = axTimeoutOnce
     let started = DispatchTime.now().uptimeNanoseconds
@@ -331,6 +361,10 @@ public func liveTree(excludePid: Int32? = nil, frontPid: pid_t? = nil) throws ->
     // NSWorkspace names the frontmost app without the system-wide element;
     // the system-wide focused application is the fallback.
     var front = frontmostApp()
+    if let frontPid, frontPid > 0, frontPid != excludePid, frontPid != front?.pid,
+        let app = NSRunningApplication(processIdentifier: frontPid) {
+        front = (app.localizedName ?? "unknown", Int32(frontPid))
+    }
     var frontExcluded = false
     if let excludePid, front?.pid == excludePid { front = nil; frontExcluded = true }
     let appRef: AXUIElement

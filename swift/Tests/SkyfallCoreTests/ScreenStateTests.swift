@@ -21,6 +21,7 @@ private final class LabelModel: Model, @unchecked Sendable {
     var agrees = true
     private(set) var calls: [String] = []
     private(set) var tasks: [String] = []
+    private(set) var generated = 0
     init(_ wanted: String) { self.wanted = wanted }
 
     var name: String { "label" }
@@ -40,7 +41,7 @@ private final class LabelModel: Model, @unchecked Sendable {
     func prepareRouter(appName: String?, summary: String) throws -> Double { 0 }
     var routed: Route = .click
     func route(_ task: String) throws -> RouteDecision { RouteDecision(route: routed, p: 0.95) }
-    func generate(_ prompt: String, maxTokens: Int) throws -> String { "not on this screen" }
+    func generate(_ prompt: String, maxTokens: Int) throws -> String { generated += 1; return "not on this screen" }
     func verify(label: String, role: String, task: String) throws -> VerifyResult {
         VerifyResult(text: "yes", pYes: 0.95, firstTokenMs: 0, totalMs: 0)
     }
@@ -240,6 +241,7 @@ private final class LabelModel: Model, @unchecked Sendable {
     @Test("A request is finished only when its own words are accounted for")
     func coverage() {
         #expect(covered("Show me my drafts", ["click Drafts"], "Mail"))
+        #expect(covered("Show my documents folder", ["click Documents"], "Finder"))
         #expect(covered("Star this repository", ["click Star"], "Safari"))
         #expect(!covered("Forward the shipping confirmation", ["click Shipping confirmation"], "Mail"))
         #expect(!covered("Copy the newest receipts into a folder", ["click Receipt 1"], "Finder"))
@@ -268,6 +270,42 @@ private final class LabelModel: Model, @unchecked Sendable {
         guard case .click(let element) = step else { Issue.record("no click"); return }
         #expect(element.label == "Reply")
         #expect(model.tasks == ["reply to the invoice"])
+    }
+
+    @Test("A named button is not finished by typing or by another click")
+    func namedButton() throws {
+        let goal = "Type red shoes into the name field and then click search"
+        let model = LabelModel("Search")
+        func step(_ done: [String]) throws -> NextStep {
+            try planNextStep(goal: goal, done: done, elements: [item("Search")], appName: "Test", model: model).step
+        }
+        // Found live: this pressed Return and reported success.
+        guard case .click(let element) = try step(["type \"red shoes\" into Name Field"])
+        else { Issue.record("search was not clicked"); return }
+        #expect(element.label == "Search")
+        guard case .complete = try step(["type \"red shoes\" into Name Field", "click Search"])
+        else { Issue.record("not finished"); return }
+    }
+
+    @Test("A button already clicked is not read as text to type")
+    func clickedIsNotText() throws {
+        // LabelModel's `generate` answer would be no payload; asking at all
+        // is the mistake, so count on the click that has to come instead.
+        let model = LabelModel("Search")
+        let step = try planNextStep(
+            goal: "Add one and then click search", done: ["click Add One"],
+            elements: [item("Add One"), item("Search")], appName: "Test", model: model
+        ).step
+        guard case .click(let element) = step else { Issue.record("no click"); return }
+        #expect(element.label == "Search")
+        #expect(model.generated == 0)
+    }
+
+    @Test("Only an explicit then splits off the first part")
+    func leading() {
+        #expect(leadingPart("Select receipt 2 and then move it to the trash") == "Select receipt 2")
+        #expect(leadingPart("Add milk and eggs") == nil)
+        #expect(leadingPart("Type \"now and then\"") == nil)
     }
 
     @Test("A typed search is submitted, a typed note is not")

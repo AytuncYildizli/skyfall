@@ -114,6 +114,8 @@ public struct Decision: Sendable {
     /// The cascade would have looked at the screen but `noVision` was set (a
     /// speculative decide): the result must not stand in for a full decide.
     public var visionSkipped: Bool = false
+    /// Decided for the first part of "do this and then do that" only.
+    public var isFirstPart: Bool = false
 
     public init(
         task: String = "", stage: Stage = .rule, element: Element? = nil,

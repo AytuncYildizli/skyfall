@@ -1097,6 +1097,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             publish?(decision)
             return decision
         }
+        // "Do this and then do that": the model decides one step, so it gets
+        // the first part; the live loop plans the rest from the full request.
+        if let part = leadingPart(task) {
+            var first = try await decide(
+                part, elements: elements, frontApp: frontApp, noVision: noVision,
+                followUp: followUp, timings: &timings
+            )
+            first.isFirstPart = true
+            publish?(first)
+            return first
+        }
         var model = await readyModel()
         return try modelWork.withLock {
             let decision = try cascadeDecide(
@@ -1704,7 +1715,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.actionCount = 0
                 $0.currentTaskText = active.info.text
                 $0.continuationText = continuationRemainder(decision)
-                $0.screenFollowUp = decision.stage != .rule
+                $0.screenFollowUp = decision.stage != .rule || decision.isFirstPart
                 $0.performedSummaries = []
                 $0.lastActionSignature = nil
                 $0.lastAction = nil
