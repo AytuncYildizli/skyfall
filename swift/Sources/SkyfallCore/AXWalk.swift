@@ -155,7 +155,12 @@ private func readElement(_ element: AXUIElement) -> RawElement? {
     let enabled = cfToBool(attrs["AXEnabled"])
     let position = axPoint(attrs["AXPosition"])
     let size = axSize(attrs["AXSize"])
-    guard position != nil, size != nil else { return nil }
+    guard position != nil, let size else { return nil }
+    // A zero-sized element is not on screen — the items of a closed menu
+    // report 0×0 at the screen's bottom-left corner. As a target it would
+    // compete with real controls on label alone, and clicking its center
+    // clicks the screen corner.
+    guard size.0 > 0, size.1 > 0 else { return nil }
 
     return RawElement(
         role: role, subrole: subrole, label: cleanLabel(label),
@@ -180,12 +185,26 @@ private func axElement(of value: CFTypeRef) -> AXUIElement? {
     return unsafeDowncast(value, to: AXUIElement.self)
 }
 
-/// Roles that are never actionable on their own — skip reading their
-/// attributes beyond the role to save round trips.
+/// Roles that are usually not actionable on their own — skip reading their
+/// attributes beyond the role to save round trips, unless the element
+/// supports AXPress (`pressableCheckRoles`).
 private let nonActionableRoles: Set<String> = [
     "AXStaticText", "AXImage", "AXGroup", "AXSplitter", "AXSeparator",
     "AXUnknown", "AXLayoutArea", "AXLayoutItem",
 ]
+
+/// Usually-inert roles some apps make pressable: Calendar's events are
+/// AXStaticText with AXPress. One action-name read per element decides.
+private let pressableCheckRoles: Set<String> = ["AXStaticText", "AXImage", "AXGroup"]
+
+/// True when the element lists AXPress among its actions.
+private func supportsPress(_ element: AXUIElement) -> Bool {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(element, &names) == .success,
+        let actions = names as? [String]
+    else { return false }
+    return actions.contains("AXPress")
+}
 
 /// Depth-first walk state, mirroring `ax::Walk`.
 private final class Walk {
@@ -201,7 +220,8 @@ private final class Walk {
         // never actionable, so we can skip the expensive attribute read.
         let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
         if roleCode == 0, let roleValue, let role = cfToString(roleValue) {
-            if nonActionableRoles.contains(role) {
+            if nonActionableRoles.contains(role),
+                !(pressableCheckRoles.contains(role) && supportsPress(element)) {
                 // Still walk children of groups/containers.
                 walkChildren(element, depth: depth)
                 return
