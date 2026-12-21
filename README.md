@@ -54,7 +54,8 @@ Skyfall itself never sends model inputs to a hosted service.
 
 `scripts/build_app.sh --release` assembles and signs `build/Skyfall.app`: a
 menu-bar extra with two non-activating panels (a status bar above the Dock, an
-answer card above it), a settings window, and an onboarding window that walks
+answer card above it; drag either panel to move the pair, double-click the
+wordmark to snap back), a settings window, and an onboarding window that walks
 a first-time user through:
 
 1. **Welcome** — what the agent is and what stays on the Mac.

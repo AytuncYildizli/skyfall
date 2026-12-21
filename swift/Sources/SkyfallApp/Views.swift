@@ -26,17 +26,20 @@ public struct SkyfallBarView: View {
     public var onResume: () -> Void = {}
     /// Undo the latest live action where the platform allows it.
     public var onUndo: () -> Void = {}
+    /// Double-click on the wordmark or idle orb restores the default HUD spot.
+    public var onResetPosition: () -> Void = {}
 
     public init(
         snapshot: SessionSnapshot, onStop: @escaping () -> Void = {},
         onReveal: @escaping () -> Void = {}, onResume: @escaping () -> Void = {},
-        onUndo: @escaping () -> Void = {}
+        onUndo: @escaping () -> Void = {}, onResetPosition: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
         self.onStop = onStop
         self.onReveal = onReveal
         self.onResume = onResume
         self.onUndo = onUndo
+        self.onResetPosition = onResetPosition
     }
 
     public var body: some View {
@@ -44,6 +47,8 @@ public struct SkyfallBarView: View {
             bar
         } else {
             SkyfallOrbView(state: snapshot.state)
+                .onTapGesture(count: 2, perform: onResetPosition)
+                .help("Drag to move. Double-click to reset position.")
         }
     }
 
@@ -60,6 +65,8 @@ public struct SkyfallBarView: View {
             }
             .accessibilityElement()
             .accessibilityLabel("Skyfall")
+            .onTapGesture(count: 2, perform: onResetPosition)
+            .help("Drag to move. Double-click to reset position.")
 
             if snapshot.liveMode {
                 Text("Live")

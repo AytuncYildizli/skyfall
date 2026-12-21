@@ -19,7 +19,8 @@ import SkyfallSession
 //   frontmost app frontmost. Only the typed-request field may become key,
 //   and only while the user is typing (Esc closes it and returns focus).
 // - Bar centred above the Dock/visible frame bottom of the target screen;
-//   card centred above the bar; re-layout on screen changes.
+//   card centred above the bar; re-layout on screen changes. Dragging either
+//   panel moves the pair; the offset from that default is remembered.
 // ---------------------------------------------------------------------------
 
 // MARK: - State
@@ -93,7 +94,8 @@ final class RequestFieldPanel: NSPanel {
 
 /// Positions the panels and keeps them positioned: the bar centred above the
 /// Dock/visible frame bottom of the target screen, the card centred above the
-/// bar, the pointer preview filling the target screen.
+/// bar, the pointer preview filling the target screen. A saved drag offset
+/// shifts that default; both panels stay inside the visible frame.
 @MainActor
 final class PanelController {
     let barPanel: OverlayPanel
@@ -107,6 +109,21 @@ final class PanelController {
 
     /// Target pid (for the screen choice), updated with each snapshot.
     private var targetPid: Int32 = 0
+    /// Offset from the default bar position, in screen points. Nil = default.
+    private var hudOffset: NSPoint?
+    /// Called after the HUD is laid out or dragged, so the typed-request
+    /// field can stay attached to the bar.
+    var onLayout: (() -> Void)?
+    /// Local mouse monitor: a drag on the bar or card moves the pair, while
+    /// clicks still reach SwiftUI controls.
+    private var dragMonitor: Any?
+    private var dragStart: NSPoint?
+    private var dragLast: NSPoint?
+    private var draggingHUD = false
+    private let dragThreshold: CGFloat = 4
+
+    private static let offsetXKey = "skyfall.hudOffsetX"
+    private static let offsetYKey = "skyfall.hudOffsetY"
 
     init(allowCapture: Bool = false) {
         let barView = SkyfallBarView(
@@ -114,7 +131,8 @@ final class PanelController {
             onStop: { PanelController.stopRequested?() },
             onReveal: { PanelController.revealRequested?() },
             onResume: { PanelController.resumeRequested?() },
-            onUndo: { PanelController.undoRequested?() }
+            onUndo: { PanelController.undoRequested?() },
+            onResetPosition: { PanelController.resetPositionRequested?() }
         )
         let cardView = SkyfallCardView(
             snapshot: SessionSnapshot(),
@@ -132,6 +150,14 @@ final class PanelController {
         pointerPanel = OverlayPanel(content: pointerHost, allowCapture: allowCapture)
         pointerPanel.ignoresMouseEvents = true
         fieldPanel = RequestFieldPanel(content: NSView(frame: .zero), allowCapture: allowCapture)
+        hudOffset = Self.loadOffset()
+
+        dragMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        ) { [weak self] event in
+            guard let self else { return event }
+            return self.handleHUDDrag(event)
+        }
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -149,6 +175,7 @@ final class PanelController {
     static var cancelRequested: (() -> Void)?
     static var resumeRequested: (() -> Void)?
     static var undoRequested: (() -> Void)?
+    static var resetPositionRequested: (() -> Void)?
 
     func update(
         bar: SkyfallBarView, card: SkyfallCardView, pointer: PointerPreviewView?,
@@ -173,27 +200,163 @@ final class PanelController {
         let frame = screen.frame
         let visible = screen.visibleFrame
 
-        // Bar: centred, just above the Dock.
         let barSize = barHost.fittingSize
-        let barX = frame.midX - barSize.width / 2
-        let barY = visible.minY + 14
-        barPanel.setFrame(NSRect(x: barX, y: barY, width: barSize.width, height: barSize.height), display: true)
+        let cardSize = cardHost.fittingSize
+        let defaultOrigin = NSPoint(
+            x: frame.midX - barSize.width / 2,
+            y: visible.minY + 14
+        )
+        var barOrigin = defaultOrigin
+        if let hudOffset {
+            barOrigin.x += hudOffset.x
+            barOrigin.y += hudOffset.y
+        }
+        barOrigin = Self.clampedBarOrigin(
+            barSize: barSize, cardSize: cardSize, cardVisible: cardPanel.isVisible,
+            proposedBarOrigin: barOrigin, visible: visible
+        )
+        barPanel.setFrame(NSRect(origin: barOrigin, size: barSize), display: true)
 
         // Card: centred above the bar (the arrow points down at it).
-        let cardSize = cardHost.fittingSize
-        let cardX = frame.midX - cardSize.width / 2
-        let cardY = barY + barSize.height + 16
+        let cardX = barPanel.frame.midX - cardSize.width / 2
+        let cardY = barPanel.frame.maxY + 16
         cardPanel.setFrame(NSRect(x: cardX, y: cardY, width: cardSize.width, height: cardSize.height), display: true)
 
         // Pointer preview: the whole target screen, click-through.
         if hasPointer ?? (pointerPanel.isVisible) {
             pointerPanel.setFrame(frame, display: true)
         }
+        onLayout?()
+    }
+
+    var hasCustomHUDPosition: Bool { hudOffset != nil }
+
+    func resetHUDPosition() {
+        hudOffset = nil
+        UserDefaults.standard.removeObject(forKey: Self.offsetXKey)
+        UserDefaults.standard.removeObject(forKey: Self.offsetYKey)
+        relayout()
+    }
+
+    private func dragHUD(by delta: NSSize) {
+        let visible = targetScreen.visibleFrame
+        let proposed = NSPoint(
+            x: barPanel.frame.origin.x + delta.width,
+            y: barPanel.frame.origin.y + delta.height
+        )
+        let origin = Self.clampedBarOrigin(
+            barSize: barPanel.frame.size, cardSize: cardPanel.frame.size,
+            cardVisible: cardPanel.isVisible, proposedBarOrigin: proposed, visible: visible
+        )
+        barPanel.setFrameOrigin(origin)
+        cardPanel.setFrameOrigin(NSPoint(
+            x: barPanel.frame.midX - cardPanel.frame.width / 2,
+            y: barPanel.frame.maxY + 16
+        ))
+        let barSize = barPanel.frame.size
+        let defaultOrigin = NSPoint(
+            x: targetScreen.frame.midX - barSize.width / 2,
+            y: visible.minY + 14
+        )
+        hudOffset = NSPoint(x: origin.x - defaultOrigin.x, y: origin.y - defaultOrigin.y)
+        onLayout?()
+    }
+
+    private func persistOffset() {
+        guard let hudOffset else { return }
+        UserDefaults.standard.set(Double(hudOffset.x), forKey: Self.offsetXKey)
+        UserDefaults.standard.set(Double(hudOffset.y), forKey: Self.offsetYKey)
+    }
+
+    /// Track a drag that starts on the bar or card. Clicks stay with SwiftUI;
+    /// once the pointer moves past the threshold the pair follows the cursor
+    /// and the mouse-up is swallowed so a button does not also fire.
+    private func handleHUDDrag(_ event: NSEvent) -> NSEvent? {
+        let onHUD = event.window === barPanel || event.window === cardPanel
+        switch event.type {
+        case .leftMouseDown:
+            if onHUD {
+                dragStart = NSEvent.mouseLocation
+                dragLast = dragStart
+                draggingHUD = false
+            } else {
+                dragStart = nil
+                draggingHUD = false
+            }
+            return event
+        case .leftMouseDragged:
+            guard dragStart != nil, let last = dragLast else { return event }
+            let now = NSEvent.mouseLocation
+            if !draggingHUD {
+                let start = dragStart ?? now
+                if hypot(now.x - start.x, now.y - start.y) < dragThreshold {
+                    return event
+                }
+                draggingHUD = true
+            }
+            dragHUD(by: NSSize(width: now.x - last.x, height: now.y - last.y))
+            dragLast = now
+            return nil
+        case .leftMouseUp:
+            let dragged = draggingHUD
+            dragStart = nil
+            dragLast = nil
+            draggingHUD = false
+            if dragged {
+                persistOffset()
+                return nil
+            }
+            return event
+        default:
+            return event
+        }
+    }
+
+    private static func loadOffset() -> NSPoint? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: offsetXKey) != nil,
+              defaults.object(forKey: offsetYKey) != nil else { return nil }
+        return NSPoint(x: defaults.double(forKey: offsetXKey), y: defaults.double(forKey: offsetYKey))
+    }
+
+    /// Keep the bar, and the card above it, inside the visible frame.
+    static func clampedBarOrigin(
+        barSize: NSSize, cardSize: NSSize, cardVisible: Bool,
+        proposedBarOrigin: NSPoint, visible: NSRect, margin: CGFloat = 8
+    ) -> NSPoint {
+        let bar = NSRect(origin: proposedBarOrigin, size: barSize)
+        let card = NSRect(
+            x: bar.midX - cardSize.width / 2,
+            y: bar.maxY + 16,
+            width: cardSize.width, height: cardSize.height
+        )
+        var cluster = cardVisible ? bar.union(card) : bar
+        let bounds = visible.insetBy(dx: margin, dy: margin)
+        var dx: CGFloat = 0
+        var dy: CGFloat = 0
+        if cluster.width <= bounds.width {
+            if cluster.minX < bounds.minX { dx = bounds.minX - cluster.minX }
+            if cluster.maxX + dx > bounds.maxX { dx += bounds.maxX - (cluster.maxX + dx) }
+        } else {
+            dx = bounds.midX - cluster.midX
+        }
+        if cluster.height <= bounds.height {
+            if cluster.minY < bounds.minY { dy = bounds.minY - cluster.minY }
+            if cluster.maxY + dy > bounds.maxY { dy += bounds.maxY - (cluster.maxY + dy) }
+        } else {
+            dy = bounds.minY - cluster.minY
+        }
+        cluster.origin.x += dx
+        cluster.origin.y += dy
+        return NSPoint(x: proposedBarOrigin.x + dx, y: proposedBarOrigin.y + dy)
     }
 
     func showBar() { barPanel.orderFrontRegardless() }
     func hideBar() { barPanel.orderOut(nil) }
-    func showCard() { cardPanel.orderFrontRegardless() }
+    func showCard() {
+        cardPanel.orderFrontRegardless()
+        relayout()
+    }
     func hideCard() { cardPanel.orderOut(nil) }
     func showPointer() { pointerPanel.orderFrontRegardless() }
     func hidePointer() { pointerPanel.orderOut(nil) }
@@ -260,13 +423,7 @@ final class RequestFieldController {
 
     func open(above panelController: PanelController) {
         previousFrontmost = NSWorkspace.shared.frontmostApplication
-        let size = NSSize(width: 400, height: 48)
-        let barFrame = panelController.barPanel.frame
-        panel.setFrame(NSRect(
-            x: barFrame.midX - size.width / 2,
-            y: barFrame.maxY + 10,
-            width: size.width, height: size.height
-        ), display: true)
+        place(above: panelController)
         // A non-activating panel can become key without activating the app:
         // the field takes key status, Finder stays frontmost.
         panel.orderFrontRegardless()
@@ -295,6 +452,22 @@ final class RequestFieldController {
         }
         previousFrontmost?.activate()
         previousFrontmost = nil
+    }
+
+    /// Keep the field glued to the bar while the HUD is dragged.
+    func follow(above panelController: PanelController) {
+        guard panel.isVisible else { return }
+        place(above: panelController)
+    }
+
+    private func place(above panelController: PanelController) {
+        let size = NSSize(width: 400, height: 48)
+        let barFrame = panelController.barPanel.frame
+        panel.setFrame(NSRect(
+            x: barFrame.midX - size.width / 2,
+            y: barFrame.maxY + 10,
+            width: size.width, height: size.height
+        ), display: true)
     }
 
     @objc private func submitPressed() {
@@ -729,6 +902,7 @@ final class FocusTest {
         finder?.activate()
         try? await Task.sleep(nanoseconds: 800_000_000)
         checkFrontmost(phase: "before show", expect: finder?.localizedName ?? "Finder")
+        delegate.resetHUDPositionForTest()
 
         // Poll the frontmost app for the whole run (NSWorkspace.frontmost-
         // Application is computed, not KVO-compliant).
@@ -886,6 +1060,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }
         PanelController.resumeRequested = { [weak self] in self?.resumeAction() }
         PanelController.undoRequested = { [weak self] in self?.undoAction() }
+        PanelController.resetPositionRequested = { [weak self] in self?.panels.resetHUDPosition() }
+        panels.onLayout = { [weak self] in
+            guard let self else { return }
+            self.field.follow(above: self.panels)
+            self.updateMenuState(snapshot: self.store.snapshot)
+        }
 
         field.submit = { [weak self] text in self?.submitRequest(text) }
         settings.onThresholdChange = { [weak self] value in
@@ -1058,7 +1238,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onStop: { [weak self] in self?.stopRequest() },
             onReveal: { [weak self] in self?.revealTarget() },
             onResume: { [weak self] in self?.resumeAction() },
-            onUndo: { [weak self] in self?.undoAction() }
+            onUndo: { [weak self] in self?.undoAction() },
+            onResetPosition: { [weak self] in self?.panels.resetHUDPosition() }
         )
         let card = SkyfallCardView(
             snapshot: snapshot,
@@ -1132,6 +1313,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panels.showBar()
         panels.showCard()
         renderPanels(snapshot: store.snapshot)
+    }
+
+    func resetHUDPositionForTest() {
+        panels.resetHUDPosition()
     }
 
     func testClickStop() {
@@ -1223,6 +1408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Skyfall")
         let menu = NSMenu()
         menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Mute microphone", action: #selector(toggleMute), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Live mode", action: #selector(toggleLiveMode), keyEquivalent: "").target = self
@@ -1259,10 +1445,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let stopItem = menu.items.first(where: { $0.title == "Stop" }) {
             stopItem.isEnabled = snapshot.request != nil || snapshot.paused
         }
+        if let resetItem = menu.items.first(where: { $0.title == "Reset HUD position" }) {
+            resetItem.isEnabled = panels.hasCustomHUDPosition
+        }
     }
 
     @objc private func toggleBar() {
         if panels.barPanel.isVisible { panels.hideBar() } else { panels.showBar() }
+    }
+
+    @objc private func resetHUDPosition() {
+        panels.resetHUDPosition()
+        updateMenuState(snapshot: store.snapshot)
     }
 
     @objc private func toggleMute() {
