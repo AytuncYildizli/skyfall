@@ -27,7 +27,16 @@ public enum TargetReader {
     public static func read(excludePid: Int32? = nil) async -> TargetInfo {
         var app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication
         if let excludePid, app?.processIdentifier == excludePid {
-            app = fallbackApp(excluding: excludePid)
+            // Skyfall can be frontmost only transiently: the request field's
+            // focus hand-off re-activates the previous app asynchronously
+            // after the field closes. Wait for the frontmost app to settle
+            // before falling back — pinning the request to an arbitrary
+            // running app would fail live verification with "the front app
+            // changed" as soon as the real app is frontmost again.
+            app = await settledFrontmost(excluding: excludePid)
+            if app?.processIdentifier == excludePid {
+                app = fallbackApp(excluding: excludePid)
+            }
         }
         guard let app else {
             return TargetInfo(appName: "unknown", pid: 0)
@@ -57,6 +66,18 @@ public enum TargetReader {
                 once.resume(continuation, nil)
             }
         }
+    }
+
+    /// Poll the frontmost application briefly while Skyfall's own pid is
+    /// frontmost, returning as soon as another app takes over (the request
+    /// field's focus hand-off) or the wait elapses.
+    private static func settledFrontmost(excluding pid: Int32) async -> NSRunningApplication? {
+        for _ in 0..<10 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            let current = NSWorkspace.shared.frontmostApplication
+            if current?.processIdentifier != pid { return current }
+        }
+        return NSWorkspace.shared.frontmostApplication
     }
 
     /// A regular, non-terminal app other than the excluded one, for when the
