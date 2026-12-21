@@ -263,8 +263,11 @@ private func frontmostApp() -> (name: String, pid: Int32)? {
 /// Walk the frontmost application's focused window (falling back to its first
 /// window) plus the menu bar's top-level items. `excludePid` skips the walk
 /// when the resolved frontmost application is that pid (the GUI overlay's own
-/// pid, so Skyfall never walks its own panels).
-public func liveTree(excludePid: Int32? = nil) throws -> LiveTree {
+/// pid, so Skyfall never walks its own panels). When the frontmost app is the
+/// excluded one — Skyfall's own window is frontmost, as during the onboarding
+/// practice request — the walk falls back to `frontPid`, the target the
+/// request's chip resolved, instead of failing.
+public func liveTree(excludePid: Int32? = nil, frontPid: pid_t? = nil) throws -> LiveTree {
     _ = axTimeoutOnce
     let started = DispatchTime.now().uptimeNanoseconds
     guard AXIsProcessTrusted() else {
@@ -273,10 +276,17 @@ public func liveTree(excludePid: Int32? = nil) throws -> LiveTree {
     // NSWorkspace names the frontmost app without the system-wide element;
     // the system-wide focused application is the fallback.
     var front = frontmostApp()
-    if let excludePid, front?.pid == excludePid { front = nil }
+    var frontExcluded = false
+    if let excludePid, front?.pid == excludePid { front = nil; frontExcluded = true }
     let appRef: AXUIElement
+    var appName = front
     if let front {
         appRef = AXUIElementCreateApplication(front.pid)
+    } else if frontExcluded, let frontPid, frontPid != excludePid {
+        appRef = AXUIElementCreateApplication(frontPid)
+        appName = NSRunningApplication(processIdentifier: frontPid).map {
+            ($0.localizedName ?? "unknown", Int32(frontPid))
+        }
     } else {
         let systemWide = AXUIElementCreateSystemWide()
         let (focusedValue, focusedCode) = axCopyAttribute(systemWide, "AXFocusedApplication")
@@ -330,5 +340,5 @@ public func liveTree(excludePid: Int32? = nil) throws -> LiveTree {
     }
 
     let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-    return LiveTree(app: front, elements: walk.elements, walkMs: elapsed)
+    return LiveTree(app: appName, elements: walk.elements, walkMs: elapsed)
 }

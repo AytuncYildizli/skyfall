@@ -70,7 +70,7 @@ public final class TreeFreshness: @unchecked Sendable {
         lock.unlock()
         observe(frontPid)
         let started = DispatchTime.now()
-        let tree = try SkyfallCore.liveTree(excludePid: excludePid)
+        let tree = try SkyfallCore.liveTree(excludePid: excludePid, frontPid: frontPid)
         let walkMs =
             Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
         lock.lock()
@@ -103,7 +103,7 @@ public final class TreeFreshness: @unchecked Sendable {
         }
         observe(frontPid)
         let started = DispatchTime.now()
-        let tree = try SkyfallCore.liveTree(excludePid: excludePid)
+        let tree = try SkyfallCore.liveTree(excludePid: excludePid, frontPid: frontPid)
         let walkMs =
             Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
         lock.lock()
