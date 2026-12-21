@@ -92,6 +92,13 @@ final class RequestFieldPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
+/// An NSHostingView that accepts first mouse in non-activating panels.
+/// Without this override, AppKit swallows the first click on a non-activating
+/// panel and SwiftUI controls never receive it.
+final class EventForwardingHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Positions the panels and keeps them positioned: the bar centred above the
 /// Dock/visible frame bottom of the target screen, the card centred above the
 /// bar, the pointer preview filling the target screen. A saved drag offset
@@ -103,9 +110,9 @@ final class PanelController {
     let pointerPanel: OverlayPanel
     let fieldPanel: RequestFieldPanel
 
-    private let barHost: NSHostingView<SkyfallBarView>
-    private let cardHost: NSHostingView<SkyfallCardView>
-    private let pointerHost: NSHostingView<PointerPreviewView>
+    private let barHost: EventForwardingHostingView<SkyfallBarView>
+    private let cardHost: EventForwardingHostingView<SkyfallCardView>
+    private let pointerHost: EventForwardingHostingView<PointerPreviewView>
 
     /// Target pid (for the screen choice), updated with each snapshot.
     private var targetPid: Int32 = 0
@@ -140,9 +147,9 @@ final class PanelController {
             cancel: { PanelController.cancelRequested?() },
             undo: { PanelController.undoRequested?() }
         )
-        barHost = NSHostingView(rootView: barView)
-        cardHost = NSHostingView(rootView: cardView)
-        pointerHost = NSHostingView(rootView: PointerPreviewView(
+        barHost = EventForwardingHostingView(rootView: barView)
+        cardHost = EventForwardingHostingView(rootView: cardView)
+        pointerHost = EventForwardingHostingView(rootView: PointerPreviewView(
             action: ProposedAction(kind: .click, label: nil, point: .zero, p: nil, needsConfirmation: false, stage: .rule)
         ))
         barPanel = OverlayPanel(content: barHost, allowCapture: allowCapture)
