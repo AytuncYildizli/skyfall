@@ -1178,8 +1178,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             startSession(demo: demo || focusTest)
         }
-        installMenuBar()
+        // Onboarding first: the status menu offers "Run onboarding again…"
+        // and "Manage downloads…" only when the controller exists.
         installOnboarding()
+        installMenuBar()
 
         // --onboarding-autopilot: walk the onboarding steps without a user
         // and exit at the Permissions step.
