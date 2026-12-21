@@ -19,6 +19,7 @@ extension SpeechDetector: @retroactive SpeechModule, @unchecked @retroactive Sen
 //   - analyzer.analyzeSequence(inputSequence) for the audio pipeline
 //   - analyzer.finalizeAndFinish(through:) for completion
 //
+// Thread-safe via NSLock (not @MainActor) so it can be used from any context.
 // Requires macOS 26.0+.
 // ---------------------------------------------------------------------------
 
@@ -46,13 +47,11 @@ public enum AppleSpeechEngineError: Error {
 }
 
 /// The Apple SpeechAnalyzer-based voice engine with native VAD.
-///
-/// Uses `@MainActor` for simplified concurrency, following AuralKit's pattern.
-@MainActor
-public final class AppleSpeechEngine {
+public final class AppleSpeechEngine: @unchecked Sendable {
     public let name = "apple-speech-analyzer"
 
     private let locale = Locale(identifier: "en_US")
+    private let lock = NSLock()
     private var transcriber: SpeechTranscriber?
     private var speechDetector: SpeechDetector?
     private var analyzer: SpeechAnalyzer?
@@ -64,17 +63,25 @@ public final class AppleSpeechEngine {
     private var vadTask: Task<Void, Never>?
     private var vadContinuation: AsyncThrowingStream<AppleVoiceActivity, Error>.Continuation?
 
+    /// Lock-guarded access. NSLock's lock/unlock are unavailable from async
+    /// contexts, so every critical section goes through this helper.
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
     /// Stream of transcription results (partial and final).
     public var results: AsyncThrowingStream<AppleTranscriptionResult, Error> {
         AsyncThrowingStream { continuation in
-            self.resultsContinuation = continuation
+            withLock { self.resultsContinuation = continuation }
         }
     }
 
     /// Stream of voice activity results (speech / non-speech).
     public var voiceActivity: AsyncThrowingStream<AppleVoiceActivity, Error> {
         AsyncThrowingStream { continuation in
-            self.vadContinuation = continuation
+            withLock { self.vadContinuation = continuation }
         }
     }
 
@@ -88,110 +95,146 @@ public final class AppleSpeechEngine {
             try await request.downloadAndInstall()
         }
         _ = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
-        self.transcriber = transcriber
-        self.speechDetector = SpeechDetector(
-            detectionOptions: .init(sensitivityLevel: .medium),
-            reportResults: true
-        )
+        withLock {
+            self.transcriber = transcriber
+            self.speechDetector = SpeechDetector(
+                detectionOptions: .init(sensitivityLevel: .medium),
+                reportResults: true
+            )
+        }
         return Date().timeIntervalSince(started)
     }
 
     /// Start the analyzer. Call `analyze(_:)` to feed audio buffers.
     public func start() async throws {
-        if transcriber == nil {
+        if withLock({ transcriber }) == nil {
             try await prepareAssets()
         }
-        guard let transcriber, let speechDetector else {
+        guard let transcriber = withLock({ self.transcriber }),
+              let speechDetector = withLock({ self.speechDetector }) else {
             throw AppleSpeechEngineError.notAvailable("Speech modules could not be created")
         }
 
         // Both modules share one analyzer session.
         let modules: [any SpeechModule] = [speechDetector, transcriber]
-        analyzer = SpeechAnalyzer(modules: modules)
+        let analyzer = SpeechAnalyzer(modules: modules)
+        withLock { self.analyzer = analyzer }
 
         // Create the input stream the analyzer consumes.
-        (inputSequence, inputBuilder) = AsyncStream<AnalyzerInput>.makeStream()
-        guard let inputSequence else {
+        let (sequence, builder) = AsyncStream<AnalyzerInput>.makeStream()
+        withLock {
+            self.inputSequence = sequence
+            self.inputBuilder = builder
+        }
+        guard let sequence = withLock({ self.inputSequence }) else {
             throw AppleSpeechEngineError.notAvailable("Could not create input stream")
         }
 
         // Consume transcription results.
-        resultsTask = Task { [weak self] in
+        let resultsTask = Task { [weak self] in
             guard let self else { return }
             do {
                 for try await result in transcriber.results {
                     let text = String(result.text.characters)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { continue }
-                    self.resultsContinuation?.yield(
+                    withLock { self.resultsContinuation }?.yield(
                         AppleTranscriptionResult(text: text, isFinal: result.isFinal)
                     )
                 }
-                self.resultsContinuation?.finish()
+                withLock { self.resultsContinuation }?.finish()
             } catch {
-                self.resultsContinuation?.finish(throwing: error)
+                withLock { self.resultsContinuation }?.finish(throwing: error)
             }
         }
+        withLock { self.resultsTask = resultsTask }
 
         // Consume voice activity results.
-        vadTask = Task { [weak self] in
+        let vadTask = Task { [weak self] in
             guard let self else { return }
             do {
                 for try await result in speechDetector.results {
                     let activity: AppleVoiceActivity = result.speechDetected ? .speech : .nonSpeech
-                    self.vadContinuation?.yield(activity)
+                    withLock { self.vadContinuation }?.yield(activity)
                 }
-                self.vadContinuation?.finish()
+                withLock { self.vadContinuation }?.finish()
             } catch {
-                self.vadContinuation?.finish(throwing: error)
+                withLock { self.vadContinuation }?.finish(throwing: error)
             }
         }
+        withLock { self.vadTask = vadTask }
 
-        // Start the analyzer (blocking async call, adapted from AuralKit).
-        analyzerTask = Task {
+        // Start the analyzer (blocking async call).
+        let analyzerTask = Task {
             do {
-                return try await analyzer?.analyzeSequence(inputSequence)
+                return try await analyzer.analyzeSequence(sequence)
             } catch {
                 throw error
             }
         }
+        withLock { self.analyzerTask = analyzerTask }
     }
 
     /// Feed an audio buffer to the analyzer.
     public func analyze(_ buffer: AVAudioPCMBuffer) {
-        inputBuilder?.yield(AnalyzerInput(buffer: buffer, bufferStartTime: .zero))
+        guard let builder = withLock({ self.inputBuilder }) else { return }
+        builder.yield(AnalyzerInput(buffer: buffer, bufferStartTime: .zero))
     }
 
     /// Finish feeding input and wait for the analyzer to complete.
     public func finish() async {
-        inputBuilder?.finish()
+        let (builder, analyzer, analyzerTask) = withLock { () -> (
+            AsyncStream<AnalyzerInput>.Continuation?,
+            SpeechAnalyzer?,
+            Task<CMTime?, Error>?
+        ) in
+            let result = (self.inputBuilder, self.analyzer, self.analyzerTask)
+            self.inputBuilder = nil
+            self.analyzerTask = nil
+            return result
+        }
+        builder?.finish()
         if let analyzer, let analyzerTask {
             if let endTime = try? await analyzerTask.value {
                 _ = try? await analyzer.finalizeAndFinish(through: endTime)
             }
         }
         analyzerTask?.cancel()
-        analyzerTask = nil
     }
 
     /// Stop the analyzer immediately.
     public func stop() {
-        inputBuilder?.finish()
+        let (builder, analyzerTask, resultsTask, vadTask, resultsCont, vadCont) = withLock { () -> (
+            AsyncStream<AnalyzerInput>.Continuation?,
+            Task<CMTime?, Error>?,
+            Task<Void, Never>?,
+            Task<Void, Never>?,
+            AsyncThrowingStream<AppleTranscriptionResult, Error>.Continuation?,
+            AsyncThrowingStream<AppleVoiceActivity, Error>.Continuation?
+        ) in
+            let result = (
+                self.inputBuilder, self.analyzerTask,
+                self.resultsTask, self.vadTask,
+                self.resultsContinuation, self.vadContinuation
+            )
+            self.inputBuilder = nil
+            self.analyzerTask = nil
+            self.resultsTask = nil
+            self.vadTask = nil
+            self.resultsContinuation = nil
+            self.vadContinuation = nil
+            self.analyzer = nil
+            self.transcriber = nil
+            self.speechDetector = nil
+            self.inputSequence = nil
+            return result
+        }
+        builder?.finish()
         analyzerTask?.cancel()
-        analyzerTask = nil
         resultsTask?.cancel()
-        resultsTask = nil
         vadTask?.cancel()
-        vadTask = nil
-        resultsContinuation?.finish()
-        resultsContinuation = nil
-        vadContinuation?.finish()
-        vadContinuation = nil
-        analyzer = nil
-        transcriber = nil
-        speechDetector = nil
-        inputSequence = nil
-        inputBuilder = nil
+        resultsCont?.finish()
+        vadCont?.finish()
     }
 
     deinit {
