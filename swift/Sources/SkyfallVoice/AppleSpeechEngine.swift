@@ -6,9 +6,14 @@ import Speech
 // AppleSpeechEngine — on-device speech recognition via Apple's SpeechAnalyzer
 // and SpeechTranscriber.
 //
-// NOTE: This engine uses Apple's Speech framework directly. The analyzer
-// consumes an AsyncStream of AnalyzerInput; results arrive via
-// transcriber.results. Audio format conversion is handled by the system.
+// The SpeechAnalyzer API is stream-based: create an AsyncStream of
+// AnalyzerInput, start the analyzer with that stream, yield audio inputs,
+// then finalize. Results arrive via transcriber.results.
+//
+// NOTE: VAD is not yet integrated. The SpeechDetector module's results API
+// differs from the documentation in the current SDK. Transcription works
+// but speech segmentation must be handled externally (e.g., by the caller
+// buffering audio until silence is detected).
 // ---------------------------------------------------------------------------
 
 /// A speech recognition result from the Apple engine.
@@ -75,7 +80,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         if withLock({ transcriber }) == nil {
             try await prepareAssets()
         }
-        guard let transcriber = withLock({ transcriber }) else {
+        guard let transcriber = withLock({ self.transcriber }) else {
             throw AppleSpeechEngineError.notAvailable("SpeechTranscriber could not be created")
         }
 
