@@ -613,26 +613,34 @@ final class SettingsController {
             micEnabled: Binding(get: { self.micEnabled }, set: {
                 self.micEnabled = $0
                 self.onMicToggle?($0)
+                self.refresh()
             }),
             speakReplies: Binding(get: { self.speakReplies }, set: {
                 self.speakReplies = $0
+                // The controller is a plain class: without an explicit
+                // refresh the switch would not repaint and would snap back.
+                self.refresh()
             }),
             confirmAppLaunches: Binding(get: { self.confirmAppLaunches }, set: {
                 self.confirmAppLaunches = $0
                 self.onConfirmationPreferencesChange?($0, self.confirmRoutineActions)
+                self.refresh()
             }),
             confirmRoutineActions: Binding(get: { self.confirmRoutineActions }, set: {
                 self.confirmRoutineActions = $0
                 self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
+                self.refresh()
             }),
             liveMode: Binding(get: { self.liveMode }, set: { self.onLiveModeToggle?($0) }),
             holdToTalk: Binding(get: { self.holdToTalk }, set: {
                 self.holdToTalk = $0
                 self.onHoldToTalkChange?($0)
+                self.refresh()
             }),
             voiceEngine: Binding(get: { self.voiceEngine }, set: {
                 self.voiceEngine = $0
                 self.onVoiceEngineChange?($0)
+                self.refresh()
             }),
             customWordsText: Binding(get: { self.customWordsText }, set: {
                 self.customWordsText = $0
