@@ -116,6 +116,7 @@ cp "$sherpa_dylib" "$app/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
 cp "$onnxruntime_dylib" "$app/Contents/Frameworks/libonnxruntime.dylib"
 cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 cp "$root/config/models.lock" "$app/Contents/Resources/models.lock"
+cp "$root/keymap.json" "$app/Contents/Resources/keymap.json"
 
 # SwiftPM resource bundles (e.g. skyfall_SkyfallOnboarding.bundle, which
 # holds the onboarding welcome-screen icon mark). Bundle.module resolves

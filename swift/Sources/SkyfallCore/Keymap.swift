@@ -13,7 +13,7 @@ import Foundation
 // element labels.
 // ---------------------------------------------------------------------------
 
-/// The keymap loaded from `keymap.json` at the repo root.
+/// The keymap loaded from `keymap.json` (see `defaultURL`).
 public struct Keymap {
     /// Browser bundle ids: they all share one browser command block.
     public var browsers: Set<String>
@@ -43,9 +43,21 @@ public struct Keymap {
             .deletingLastPathComponent() // repo root
     }
 
+    /// The copy inside the packaged app when there is one, else the file at
+    /// the repo root (the CLI and tests run from a checkout). `#filePath` names
+    /// a folder that exists only on the Mac that built the app.
+    static func defaultURL(resources: URL? = Bundle.main.resourceURL) -> URL {
+        if let bundled = resources?.appendingPathComponent("keymap.json"),
+           FileManager.default.fileExists(atPath: bundled.path)
+        {
+            return bundled
+        }
+        return repoRoot.appendingPathComponent("keymap.json")
+    }
+
     /// Load `keymap.json`; `url` overrides the default location (tests).
     public static func load(url: URL? = nil) throws -> Keymap {
-        let path = url ?? repoRoot.appendingPathComponent("keymap.json")
+        let path = url ?? defaultURL()
         let text = try String(contentsOf: path, encoding: .utf8)
         guard let json = JSON.parseOptional(text) else {
             throw SkyfallError("keymap.json: bad JSON in \(path.path)")
