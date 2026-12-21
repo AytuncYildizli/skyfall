@@ -1303,6 +1303,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard shouldFinish else { return }
         vadDebugLog("finish \(status): \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         send(.responseDone(status))
+        // Leave `.acting`: otherwise the bar keeps its spinner and the card
+        // its Stop button after the request is over.
+        let listening = withLock { micEnabled && mic != nil }
+        send(.state(listening ? .listening : .micMuted))
     }
 
     private func fail(_ active: ActiveRequest, _ message: String) {
