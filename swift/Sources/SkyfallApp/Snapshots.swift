@@ -351,7 +351,9 @@ enum Snapshots {
                 case .tryIt: stepName = "try-it"
                 case .done: stepName = "done"
                 }
-                let suite = "skyfall.onboarding.snapshot.\(step.rawValue)"
+                // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+                // even after its domain is removed.
+                let suite = NSTemporaryDirectory() + "skyfall.onboarding.snapshot.\(step.rawValue)"
                 let defaults = UserDefaults(suiteName: suite)!
                 defaults.removePersistentDomain(forName: suite)
                 let state = OnboardingState(defaults: defaults)

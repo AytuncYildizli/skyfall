@@ -146,7 +146,9 @@ final class LiveHarness: @unchecked Sendable {
         model: FakeModel? = nil
     ) {
         _ = NSApplication.shared
-        defaultsSuite = "skyfall.live.tests.\(UUID().uuidString)"
+        // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+        // even after its domain is removed.
+        defaultsSuite = NSTemporaryDirectory() + "skyfall.live.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: defaultsSuite)!
         defaults.removePersistentDomain(forName: defaultsSuite)
         let logDir = FileManager.default.temporaryDirectory
@@ -220,7 +222,9 @@ final class LiveHarness: @unchecked Sendable {
 
     @Test("Live mode is off by default")
     func liveModeOffByDefault() throws {
-        let suite = "skyfall.live.default.\(UUID().uuidString)"
+        // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+        // even after its domain is removed.
+        let suite = NSTemporaryDirectory() + "skyfall.live.default.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         let settings = LiveSettings(defaults: defaults)

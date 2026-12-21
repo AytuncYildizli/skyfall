@@ -91,7 +91,9 @@ final class FakeModel: Model, @unchecked Sendable {
 
     private func makeSession(model: FakeModel? = nil) -> (SkyfallSession, RealSession) {
         initializeCoreGraphics()
-        let suiteName = "skyfall.session.tests.\(UUID().uuidString)"
+        // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+        // even after its domain is removed.
+        let suiteName = NSTemporaryDirectory() + "skyfall.session.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
         let logDir = FileManager.default.temporaryDirectory

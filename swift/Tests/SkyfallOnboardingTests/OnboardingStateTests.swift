@@ -14,7 +14,9 @@ final class OnboardingStateTests: XCTestCase {
     private var suite: String!
 
     override func setUp() async throws {
-        suite = "skyfall.onboarding.tests.\(UUID().uuidString)"
+        // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+        // even after its domain is removed.
+        suite = NSTemporaryDirectory() + "skyfall.onboarding.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
     }
 

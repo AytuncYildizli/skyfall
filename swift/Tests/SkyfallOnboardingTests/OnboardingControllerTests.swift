@@ -25,7 +25,9 @@ final class OnboardingControllerTests: XCTestCase {
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         modelsRoot = tmp.appendingPathComponent("models")
         try FileManager.default.createDirectory(at: modelsRoot, withIntermediateDirectories: true)
-        suiteName = "skyfall.onboarding.tests.\(UUID().uuidString)"
+        // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+        // even after its domain is removed.
+        suiteName = NSTemporaryDirectory() + "skyfall.onboarding.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
         // The controller's model root is SkyfallCore.modelRoot(); point it
         // at the sandbox so the scan and removal see the test's files.

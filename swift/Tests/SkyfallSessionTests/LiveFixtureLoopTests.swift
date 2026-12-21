@@ -122,8 +122,11 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
             try #require(fixture.isFront, "the fixture is not in front; nothing was posted")
 
             let suite = "skyfall.live.fixture.\(UUID().uuidString)"
-            let defaults = try #require(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
+            // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+            // even after its domain is removed.
+            let settingsPath = NSTemporaryDirectory() + suite
+            let defaults = try #require(UserDefaults(suiteName: settingsPath))
+            defer { defaults.removePersistentDomain(forName: settingsPath) }
             let driver = RealSession(
                 micEnabled: false, liveSettings: LiveSettings(defaults: defaults),
                 actionLog: ActionLog(directory: FileManager.default.temporaryDirectory
