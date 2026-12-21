@@ -23,6 +23,8 @@
   clicked.
 - **Requests in steps:** "do this and then do that" decides the first part by
   itself and plans the rest from the screen.
+- **Requirements:** macOS 27 or later. The app declared 26, but the Neural
+  Engine runtime it ships needs 27.
 - **Fixes:** the tree cache is kept per app and no longer loses a change that
   arrives during a walk; `FfiModel` is safe for concurrent callers.
 

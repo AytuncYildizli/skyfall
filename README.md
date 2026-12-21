@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%2026+-111827?style=flat-square" alt="macOS 26 and later">
+  <img src="https://img.shields.io/badge/platform-macOS%2027+-111827?style=flat-square" alt="macOS 27 and later">
   <img src="https://img.shields.io/badge/language-Swift%206-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6">
   <img src="https://img.shields.io/badge/inference-on--device-16875b?style=flat-square" alt="On-device inference">
   <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-52606d?style=flat-square" alt="MIT or Apache 2.0 license">
@@ -26,6 +26,14 @@
   <a href="#local-models">Local models</a> ·
   <a href="#benchmarks">Benchmarks</a>
 </p>
+
+> [!WARNING]
+> **Skyfall is alpha software.** It runs on nightly builds of
+> [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) and its Apple Core AI
+> support, not on a stable release. Expect bugs, wrong actions and breaking
+> changes. Live mode clicks and types for real, so stay in preview mode for
+> anything you can't afford to lose. The exact versions are pinned in
+> [`config/runtime.lock`](config/runtime.lock).
 
 Skyfall lives in the menu bar. Choose a window or page, speak or type a
 request, then review the proposed action. Planning and screen understanding
@@ -117,7 +125,8 @@ warm engine the model loads in ~2–3 s from the persistent cache under
 
 ## Building and running
 
-Requirements: macOS 26, a Swift 6.x toolchain (Xcode 26+), **Accessibility**
+Requirements: an Apple silicon Mac on macOS 27 or later (the Neural Engine
+runtime needs it), a Swift 6.x toolchain (Xcode 26+), **Accessibility**
 permission for your terminal (live tree walk) and **Screen Recording** for
 capture. `swift-argument-parser` is the only third-party package dependency.
 

@@ -31,7 +31,7 @@ and `bench/voice/ASSETS.md`.
 
 ## System components (not distributed)
 
-- macOS 26 frameworks: ScreenCaptureKit, ApplicationServices (AX), Speech /
+- macOS frameworks: ScreenCaptureKit, ApplicationServices (AX), Speech /
   SpeechAnalyzer, AVFoundation, AppKit, Combine.
 - The `say`(1) system voices (Samantha, Daniel, Sandy) used to synthesize the
   540 voice fixtures in `bench/voice/` — regenerated locally by
