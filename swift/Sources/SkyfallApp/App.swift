@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import CoreGraphics
 import SwiftUI
@@ -108,11 +109,14 @@ final class PanelController {
     let barPanel: OverlayPanel
     let cardPanel: OverlayPanel
     let pointerPanel: OverlayPanel
+    let ripplePanel: OverlayPanel
     let fieldPanel: RequestFieldPanel
 
     private let barHost: EventForwardingHostingView<SkyfallBarView>
     private let cardHost: EventForwardingHostingView<SkyfallCardView>
     private let pointerHost: EventForwardingHostingView<PointerPreviewView>
+    private let rippleHost: EventForwardingHostingView<RippleOverlayView>
+    let rippleStore = RippleStore()
 
     /// Target pid (for the screen choice), updated with each snapshot.
     private var targetPid: Int32 = 0
@@ -153,10 +157,13 @@ final class PanelController {
         pointerHost = EventForwardingHostingView(rootView: PointerPreviewView(
             action: ProposedAction(kind: .click, label: nil, point: .zero, p: nil, needsConfirmation: false, stage: .rule)
         ))
+        rippleHost = EventForwardingHostingView(rootView: RippleOverlayView(store: rippleStore))
         barPanel = OverlayPanel(content: barHost, allowCapture: allowCapture)
         cardPanel = OverlayPanel(content: cardHost, allowCapture: allowCapture)
         pointerPanel = OverlayPanel(content: pointerHost, allowCapture: allowCapture)
         pointerPanel.ignoresMouseEvents = true
+        ripplePanel = OverlayPanel(content: rippleHost, allowCapture: allowCapture)
+        ripplePanel.ignoresMouseEvents = true
         fieldPanel = RequestFieldPanel(content: NSView(frame: .zero), allowCapture: allowCapture)
         hudOffset = Self.loadOffset()
 
@@ -235,7 +242,17 @@ final class PanelController {
         if hasPointer ?? (pointerPanel.isVisible) {
             pointerPanel.setFrame(frame, display: true)
         }
+        // Ripples share the pointer preview's screen and coordinate space.
+        ripplePanel.setFrame(frame, display: true)
         onLayout?()
+    }
+
+    /// Drop a click ripple at `point` (the pointer preview's coordinate
+    /// space) on the click-through overlay.
+    func ripple(at point: CGPoint) {
+        ripplePanel.setFrame(targetScreen.frame, display: true)
+        ripplePanel.orderFrontRegardless()
+        rippleStore.addRipple(at: point)
     }
 
     var hasCustomHUDPosition: Bool { hudOffset != nil }
@@ -513,6 +530,12 @@ final class SettingsController {
         didSet { UserDefaults.standard.set(threshold, forKey: "skyfall.confidenceThreshold") }
     }
     var micEnabled: Bool = true
+    var speakReplies: Bool = VoiceSettings().speakReplies {
+        didSet {
+            var settings = VoiceSettings()
+            settings.speakReplies = speakReplies
+        }
+    }
     var confirmAppLaunches = UserDefaults.standard.bool(forKey: "skyfall.confirmAppLaunches") {
         didSet { UserDefaults.standard.set(confirmAppLaunches, forKey: "skyfall.confirmAppLaunches") }
     }
@@ -591,6 +614,9 @@ final class SettingsController {
                 self.micEnabled = $0
                 self.onMicToggle?($0)
             }),
+            speakReplies: Binding(get: { self.speakReplies }, set: {
+                self.speakReplies = $0
+            }),
             confirmAppLaunches: Binding(get: { self.confirmAppLaunches }, set: {
                 self.confirmAppLaunches = $0
                 self.onConfirmationPreferencesChange?($0, self.confirmRoutineActions)
@@ -643,6 +669,7 @@ private struct DemoAppEntry: Identifiable {
 private struct SettingsView: View {
     @Binding var threshold: Double
     @Binding var micEnabled: Bool
+    @Binding var speakReplies: Bool
     @Binding var confirmAppLaunches: Bool
     @Binding var confirmRoutineActions: Bool
     @Binding var liveMode: Bool
@@ -746,6 +773,10 @@ private struct SettingsView: View {
                 Divider()
                 sectionTitle("Voice")
                 Toggle("Voice input", isOn: $micEnabled)
+                Toggle("Speak replies", isOn: $speakReplies)
+                Text("Skyfall reads its answers out loud with the system voice.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Picker("Speech engine", selection: $voiceEngine) {
                     ForEach(VoiceEngineKind.allCases, id: \.self) { kind in
                         Text(kind.displayName).tag(kind)
@@ -1064,12 +1095,32 @@ final class FocusTest {
     }
 }
 
+// MARK: - Spoken replies
+
+/// Speaks the agent's answers out loud with the system voice. Opt-in via
+/// Settings → Voice → "Speak replies"; the app speaks only when the setting
+/// is on, and a new answer interrupts the previous one.
+@MainActor
+final class ReplySpeaker {
+    private let synthesizer = AVSpeechSynthesizer()
+
+    func speak(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        synthesizer.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: trimmed)
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.95
+        synthesizer.speak(utterance)
+    }
+}
+
 // MARK: - Delegate
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let demo: Bool
     private let voiceHealth = VoiceHealth()
+    private let replySpeaker = ReplySpeaker()
     private let focusTest: Bool
     private let logEvents: Bool
     /// Debug-only (live capture for the design review): leaves the panels'
@@ -1249,6 +1300,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.confirmAppLaunches = settings.confirmAppLaunches
             real.confirmRoutineActions = settings.confirmRoutineActions
             real.setVoiceActivation(settings.holdToTalk ? .holdToTalk : .handsFree)
+            // Click ripples: the live loop calls this off the main actor.
+            real.clickFeedback = { [weak self] point in
+                Task { @MainActor in
+                    self?.panels.ripple(at: point)
+                }
+            }
             newDriver = real
         }
         let newSession = SkyfallSession(driver: newDriver)
@@ -1264,6 +1321,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         eventTask = Task { [weak self] in
             for await event in newSession.events {
                 self?.store.snapshot.apply(event)
+                if case .proposedAction(let proposed) = event,
+                   proposed.kind == .answer, let text = proposed.text,
+                   VoiceSettings().speakReplies {
+                    self?.replySpeaker.speak(text)
+                }
                 if checkVoice, let self {
                     // Missing voice models / a silent microphone: say so on
                     // the bar, with the fix.

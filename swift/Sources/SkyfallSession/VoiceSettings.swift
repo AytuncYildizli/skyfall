@@ -35,6 +35,7 @@ public struct VoiceSettings {
     public static let activationKey = "skyfall.voiceActivation"
     public static let customWordsKey = "skyfall.customWords"
     public static let engineKey = "skyfall.voiceEngine"
+    public static let speakRepliesKey = "skyfall.speakReplies"
 
     private let defaults: UserDefaults
 
@@ -56,5 +57,11 @@ public struct VoiceSettings {
             VoiceEngineKind(rawValue: defaults.string(forKey: Self.engineKey) ?? "") ?? .parakeet
         }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Self.engineKey) }
+    }
+
+    /// Speak the agent's answers out loud with the system voice (opt-in).
+    public var speakReplies: Bool {
+        get { defaults.bool(forKey: Self.speakRepliesKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.speakRepliesKey) }
     }
 }

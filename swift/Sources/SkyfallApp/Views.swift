@@ -945,6 +945,67 @@ struct LocalModelBadgeView: View {
     }
 }
 
+// MARK: - Click ripples
+
+/// The ripple feedback store: each performed click drops an expanding,
+/// fading ring at its point on the click-through overlay. Points use the
+/// same screen coordinate space as the pointer preview.
+@MainActor
+final class RippleStore: ObservableObject {
+    struct Mark: Identifiable {
+        let id = UUID()
+        let point: CGPoint
+    }
+
+    @Published var marks: [Mark] = []
+    @Published var expanded: Set<UUID> = []
+
+    func addRipple(at point: CGPoint, reduceMotion: Bool = false) {
+        let mark = Mark(point: point)
+        marks.append(mark)
+        if reduceMotion {
+            // No expansion: a plain ring that fades out where it landed.
+            withAnimation(.easeIn(duration: 0.4)) {
+                expanded.insert(mark.id)
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.45)) {
+                expanded.insert(mark.id)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            self.marks.removeAll { $0.id == mark.id }
+            self.expanded.remove(mark.id)
+        }
+    }
+}
+
+/// The click-through ripple overlay: expanding rings where Skyfall clicked.
+/// Purely visual — the panel ignores mouse events, so input passes through.
+struct RippleOverlayView: View {
+    @ObservedObject var store: RippleStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                ForEach(store.marks) { mark in
+                    let grew = store.expanded.contains(mark.id)
+                    Circle()
+                        .strokeBorder(Color.accentColor, lineWidth: 2.5)
+                        .frame(width: 26, height: 26)
+                        .scaleEffect(reduceMotion ? 1 : (grew ? 2.4 : 1))
+                        .opacity(grew ? 0 : 0.9)
+                        .position(mark.point)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 // MARK: - Pointer preview
 
 /// The click-through pointer preview: a ring at the proposed point, labelled

@@ -276,6 +276,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var liveAppOpener: (@Sendable (AppRef) async -> LiveOpenedApp)?
     /// Tests: called right after one action posts, before settle waiting.
     public var liveEventPostedHook: (@Sendable (PlannedAction, Int, Int) -> Void)?
+    /// App: called with the point whenever a click or vision-grounded click
+    /// is about to be performed, so the UI can show a click ripple there.
+    /// Invoked on the live loop's task — hop to the main actor in the UI.
+    public var clickFeedback: ((CGPoint) -> Void)?
     /// Tests: fixed target chip instead of reading the frontmost app.
     public var targetOverride: TargetInfo?
     /// Tests: a scripted decision for a continuation request ("add 2 and 2").
@@ -2301,16 +2305,28 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let liveAX = screenProbeOverride == nil && pid > 0
         switch action {
         case .click(let element, let x, let y):
-            if liveAX, AXActions.press(at: CGPoint(x: x, y: y), pid: pid_t(pid), label: element.label) {
-                return LivePostResult(ok: true, message: "pressed")
+            let point = CGPoint(x: x, y: y)
+            clickFeedback?(point)
+            if liveAX {
+                // Glide the cursor there first so the AX press (which does
+                // not move the pointer) still shows where the click lands.
+                liveInput().easeMouseTo(point)
+                if AXActions.press(at: point, pid: pid_t(pid), label: element.label) {
+                    return LivePostResult(ok: true, message: "pressed")
+                }
             }
-            input.click(at: CGPoint(x: x, y: y))
+            input.click(at: point)
             return LivePostResult(ok: true, message: "clicked")
         case .clickPoint(let x, let y, let target):
-            if liveAX, AXActions.press(at: CGPoint(x: x, y: y), pid: pid_t(pid), label: target) {
-                return LivePostResult(ok: true, message: "pressed")
+            let point = CGPoint(x: x, y: y)
+            clickFeedback?(point)
+            if liveAX {
+                liveInput().easeMouseTo(point)
+                if AXActions.press(at: point, pid: pid_t(pid), label: target) {
+                    return LivePostResult(ok: true, message: "pressed")
+                }
             }
-            input.click(at: CGPoint(x: x, y: y))
+            input.click(at: point)
             return LivePostResult(ok: true, message: "clicked")
         case .press(let combo):
             input.press(combo)

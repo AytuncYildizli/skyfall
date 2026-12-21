@@ -531,8 +531,34 @@ public final class LiveInputController: @unchecked Sendable {
         if wasHeld { poster.mouseUp(at: point) }
     }
 
+    /// Glide the cursor to `point` in short steps so the movement is
+    /// visible, instead of teleporting. With a fake poster (tests) this is
+    /// the same single instant move as before.
+    public func easeMouseTo(_ point: CGPoint) {
+        guard poster is CGEventPoster else {
+            poster.mouseMove(to: point)
+            return
+        }
+        let from = lock.withLock { lastMousePoint }
+        let distance = hypot(point.x - from.x, point.y - from.y)
+        guard distance > 4 else {
+            lock.withLock { lastMousePoint = point }
+            return
+        }
+        let steps = 5
+        for step in 1...steps {
+            let t = CGFloat(step) / CGFloat(steps)
+            poster.mouseMove(to: CGPoint(
+                x: from.x + (point.x - from.x) * t,
+                y: from.y + (point.y - from.y) * t
+            ))
+            if step < steps { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        lock.withLock { lastMousePoint = point }
+    }
+
     public func click(at point: CGPoint) {
-        poster.mouseMove(to: point)
+        easeMouseTo(point)
         mouseDown(at: point)
         mouseUp(at: point)
     }
