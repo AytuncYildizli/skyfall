@@ -32,7 +32,9 @@ jobs:
 
       - name: Test
         working-directory: swift
-        run: swift test
+        # One at a time: the latency tests measure real time, and a small
+        # runner misses their limits when every test competes for it.
+        run: swift test --no-parallel
 
       - name: Name lint
         env:
