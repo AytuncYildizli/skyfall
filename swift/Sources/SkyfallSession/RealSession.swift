@@ -1076,11 +1076,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.transcriptFinal(display))
         let spoken = trimmed.lowercased().trimmingCharacters(in: .punctuationCharacters)
         if let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) {
-            if ["yes", "confirm", "do it", "go ahead"].contains(spoken) {
+            // Affirmative confirmations: single words from the answer set,
+            // plus common multi-word phrases.
+            let affirmativePhrases: Set<String> = ["do it", "go ahead", "go for it", "sounds good", "looks good"]
+            let toks = RequestGate.tokens(spoken)
+            let isAffirmative = (!toks.isEmpty && toks.allSatisfy { RequestGate.answerWords.contains($0) })
+                || affirmativePhrases.contains(spoken)
+            if isAffirmative {
                 _ = confirmPendingRequestByVoice()
                 return
             }
-            if ["no", "cancel", "don't", "dont", "never mind"].contains(spoken) {
+            let negativePhrases: Set<String> = ["cancel", "don't", "dont", "never mind", "no thanks", "not now"]
+            let isNegative = toks.contains("no") || negativePhrases.contains(spoken)
+            if isNegative {
                 cancelCurrentRequest()
                 return
             }
@@ -1252,7 +1260,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let asked = withLock { pendingAsk != nil }
         guard confirming || asked else { return false }
         vadDebugLog("answer: \(text)")
-        let negative = RequestGate.tokens(text).contains("no")
+        let negativeWords: Set<String> = ["no", "nope", "nah"]
+        let negative = RequestGate.tokens(text).contains { negativeWords.contains($0) }
         if confirming {
             // A spoken yes goes through the voice path: it confirms
             // reversible actions only (round 12), never the hardware one.

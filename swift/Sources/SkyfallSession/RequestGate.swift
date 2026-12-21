@@ -27,7 +27,13 @@ enum RequestGate {
     ].map { tokens($0.joined(separator: " ")) }
 
     /// A yes/no answer to a pending confirmation or ask.
-    static let answerWords: Set<String> = ["yes", "yeah", "no"]
+    /// Single-word affirmations and negations only — multi-word phrases like
+    /// "go ahead" are handled separately in the confirmation path.
+    static let answerWords: Set<String> = [
+        "yes", "yeah", "yep", "yup", "no", "nope", "nah",
+        "ok", "okay", "sure", "confirm", "confirmed", "approve", "approved",
+        "correct",
+    ]
 
     /// Words a final can end on and still be mid-phrase ("Show me", "And
     /// then", "Open the"). Particles that can legitimately end a request
