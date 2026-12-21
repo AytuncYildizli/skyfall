@@ -139,7 +139,8 @@ final class PanelController {
             onReveal: { PanelController.revealRequested?() },
             onResume: { PanelController.resumeRequested?() },
             onUndo: { PanelController.undoRequested?() },
-            onResetPosition: { PanelController.resetPositionRequested?() }
+            onResetPosition: { PanelController.resetPositionRequested?() },
+            onToggleMic: { PanelController.toggleMicRequested?() }
         )
         let cardView = SkyfallCardView(
             snapshot: SessionSnapshot(),
@@ -183,6 +184,7 @@ final class PanelController {
     static var resumeRequested: (() -> Void)?
     static var undoRequested: (() -> Void)?
     static var resetPositionRequested: (() -> Void)?
+    static var toggleMicRequested: (() -> Void)?
 
     func update(
         bar: SkyfallBarView, card: SkyfallCardView, pointer: PointerPreviewView?,
@@ -1068,6 +1070,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.resumeRequested = { [weak self] in self?.resumeAction() }
         PanelController.undoRequested = { [weak self] in self?.undoAction() }
         PanelController.resetPositionRequested = { [weak self] in self?.panels.resetHUDPosition() }
+        PanelController.toggleMicRequested = { [weak self] in self?.toggleMute() }
         panels.onLayout = { [weak self] in
             guard let self else { return }
             self.field.follow(above: self.panels)
@@ -1246,7 +1249,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onReveal: { [weak self] in self?.revealTarget() },
             onResume: { [weak self] in self?.resumeAction() },
             onUndo: { [weak self] in self?.undoAction() },
-            onResetPosition: { [weak self] in self?.panels.resetHUDPosition() }
+            onResetPosition: { [weak self] in self?.panels.resetHUDPosition() },
+            onToggleMic: { [weak self] in self?.toggleMute() }
         )
         let card = SkyfallCardView(
             snapshot: snapshot,

@@ -28,11 +28,14 @@ public struct SkyfallBarView: View {
     public var onUndo: () -> Void = {}
     /// Double-click on the wordmark or idle orb restores the default HUD spot.
     public var onResetPosition: () -> Void = {}
+    /// Toggle microphone mute/unmute.
+    public var onToggleMic: () -> Void = {}
 
     public init(
         snapshot: SessionSnapshot, onStop: @escaping () -> Void = {},
         onReveal: @escaping () -> Void = {}, onResume: @escaping () -> Void = {},
-        onUndo: @escaping () -> Void = {}, onResetPosition: @escaping () -> Void = {}
+        onUndo: @escaping () -> Void = {}, onResetPosition: @escaping () -> Void = {},
+        onToggleMic: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
         self.onStop = onStop
@@ -40,6 +43,7 @@ public struct SkyfallBarView: View {
         self.onResume = onResume
         self.onUndo = onUndo
         self.onResetPosition = onResetPosition
+        self.onToggleMic = onToggleMic
     }
 
     public var body: some View {
@@ -101,8 +105,23 @@ public struct SkyfallBarView: View {
                     .accessibilityLabel("Elapsed \(Int(elapsed)) seconds")
             }
 
-            WaveformView(level: snapshot.inputLevel, muted: !snapshot.micEnabled)
-                .frame(width: 62, height: 26)
+            HStack(spacing: 6) {
+                WaveformView(level: snapshot.inputLevel, muted: !snapshot.micEnabled)
+                    .frame(width: 62, height: 26)
+                Button(action: onToggleMic) {
+                    Image(systemName: snapshot.micEnabled ? "mic.fill" : "mic.slash.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(snapshot.micEnabled ? Color.accentColor : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(snapshot.micEnabled ? "Mute microphone" : "Unmute microphone")
+                .accessibilityLabel(snapshot.micEnabled ? "Mute microphone" : "Unmute microphone")
+            }
 
             if snapshot.paused {
                 Button(action: onResume) {
@@ -228,18 +247,25 @@ private struct StopButtonView: View {
 
     var body: some View {
         Button(action: onStop) {
-            Image(systemName: "stop.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.red.opacity(hovering ? 0.88 : 1.0))
-                )
+            HStack(spacing: 4) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Stop")
+                    .font(.callout.weight(.medium))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.red.opacity(hovering ? 0.88 : 1.0))
+            )
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .help("Stop the current request")
         .accessibilityLabel("Stop request")
+        .accessibilityHint("Cancels the active request. Does not mute the microphone.")
     }
 }
 
