@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/PycKamil/skyfall/releases/latest"><strong>Download for macOS</strong></a><br>
+  <sub>Alpha · Apple silicon · macOS 27 or later · downloads a 3.2 GB model during setup</sub>
+</p>
+
+<p align="center">
   <img src="docs/images/ui-demo.gif" alt="Skyfall reading a request, finding the files, and asking before creating the Finance folder" width="900">
 </p>
 
