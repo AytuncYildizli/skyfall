@@ -186,17 +186,17 @@ public final class DownloadManager: @unchecked Sendable {
             return
         }
 
-        let modelsDir = modelsRoot
         let staging = stagedURL(for: artifact, modelsRoot: modelsRoot)
-        try FileManager.default.createDirectory(
-            at: staging.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
+        let stagingDir = staging.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
         let partialSize = (try? FileManager.default.attributesOfItem(atPath: staging.path)[.size] as? Int64) ?? 0
         var startOffset = partialSize ?? 0
 
         emitPhase(.checkingSpace)
-        let free = try space.freeBytes(at: modelsDir)
+        // The staging folder, not the model root: on a first run the root does
+        // not exist until something is installed. Both are on one volume.
+        let free = try space.freeBytes(at: stagingDir)
         let required = requiredBytes(for: artifact)
         guard free >= required else {
             throw ManagerError.insufficientSpace(free: free, required: required)

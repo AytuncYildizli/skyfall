@@ -137,6 +137,24 @@ final class DownloadManagerTests: XCTestCase {
                        "a fresh download sends no Range header")
     }
 
+    /// A new user's Mac: no model folder yet, and the real free-space check.
+    func testFirstRunWithoutAModelFolder() async throws {
+        try FileManager.default.removeItem(at: tmp)
+        let body = Data("model".utf8)
+        let url = "http://127.0.0.1:1/first-run.bin"
+        StubDownloadProtocol.install(.init(url: url, body: body))
+        let subject = ModelArtifact(
+            id: "first", group: "model", name: "First", dest: "voice/first.bin",
+            archive: nil, url: url, sha256: Self.sha(body),
+            bytes: Int64(body.count), license: "MIT",
+            licenseURL: "https://example.com", gated: false
+        )
+        let manager = DownloadManager(session: stubbedSession())
+        try await manager.fetch(subject, modelsRoot: modelsRoot)
+        try manager.install(subject, modelsRoot: modelsRoot)
+        XCTAssertTrue(manager.isInstalled(subject, modelsRoot: modelsRoot))
+    }
+
     func testInstalledArtifactSkipsTheFetch() async throws {
         let body = Data((0..<200_000).map { _ in UInt8.random(in: 0...255) })
         let url = "http://127.0.0.1:1/model.bin"

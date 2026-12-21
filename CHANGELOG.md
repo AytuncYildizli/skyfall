@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 — 2026-12-21
+
+- **Fix:** the model download failed on a Mac that never had Skyfall ("The
+  file “models” couldn't be opened"). The free-space check looked at a folder
+  that did not exist yet.
+
 ## 0.1.0 — 2026-12-21
 
 First public release. Alpha software, built on nightly LiteRT-LM builds.
