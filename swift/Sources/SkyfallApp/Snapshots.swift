@@ -29,6 +29,10 @@ enum Snapshots {
         // Idle: the collapsed orb.
         try render(SkyfallOrbView(state: .micMuted).frame(width: 80, height: 80), to: dir, name: "idle-orb")
 
+        // The live mark: the voice meter at rising levels (large and at the
+        // bar's size), then the muted and idle states.
+        try render(markSheet(), to: dir, name: "mark-levels")
+
         // Listening: the mic is live, the bar is expanded, no request yet.
         var listening = SessionSnapshot()
         listening.state = .listening
@@ -245,6 +249,31 @@ enum Snapshots {
     /// Three deterministic beats from one request, rendered from the live
     /// SwiftUI panels with mock session data for the README animation.
     @MainActor
+    private static func markSheet() -> some View {
+        let levels = [0.0, 0.35, 0.65, 1.0]
+        func frame(_ level: Double) -> MarkFrame {
+            MarkFrame(level: level, phase: 0.9 + level * 1.3, amplitude: 0.11 + 0.36 * level)
+        }
+        return VStack(spacing: 16) {
+            HStack(spacing: 16) {
+                ForEach(levels, id: \.self) { level in
+                    Canvas { context, size in MarkRenderer.draw(frame(level), in: &context, size: size) }
+                        .frame(width: 120, height: 120)
+                }
+            }
+            HStack(spacing: 16) {
+                ForEach(levels, id: \.self) { level in
+                    Canvas { context, size in MarkRenderer.draw(frame(level), in: &context, size: size) }
+                        .frame(width: 30, height: 30)
+                }
+                SkyfallMarkView(activity: .muted).frame(width: 30, height: 30)
+                SkyfallMarkView(activity: .idle).frame(width: 30, height: 30)
+                SkyfallMarkView(activity: .idle).frame(width: 44, height: 44)
+            }
+        }
+        .padding(24)
+    }
+
     static func renderReadmeFrames(to dir: URL) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 

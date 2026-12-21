@@ -49,8 +49,13 @@ final class ActiveRequest: @unchecked Sendable {
     var executing = false
     var executionGeneration = 0
 
-    init(info: RequestInfo) {
+    /// A preview-only request (the onboarding practice request) shows the
+    /// proposed action and completes without executing it, even in live mode.
+    let previewOnly: Bool
+
+    init(info: RequestInfo, previewOnly: Bool = false) {
         self.info = info
+        self.previewOnly = previewOnly
         self.currentTaskText = info.text
     }
 
@@ -1241,14 +1246,21 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     // MARK: Requests
 
     /// Start a request from typed text or a final transcript.
-    public func submitRequest(_ text: String) {
+    /// `previewOnly`: show the proposed action and complete without
+    /// executing it or asking for confirmation (the onboarding practice
+    /// request — its window is frontmost, so there is no real target app to
+    /// act in, and the step promises nothing is executed).
+    public func submitRequest(_ text: String, previewOnly: Bool = false) {
         let trimmed = SkyfallCore.CustomWords.apply(
             text.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         guard !trimmed.isEmpty else { return }
         guard let (active, speculative) = withLock({ () -> (ActiveRequest, SpeculativeJob?)? in
             if request != nil { return nil }
-            let active = ActiveRequest(info: RequestInfo(id: UUID().uuidString, text: trimmed))
+            let active = ActiveRequest(
+                info: RequestInfo(id: UUID().uuidString, text: trimmed),
+                previewOnly: previewOnly
+            )
             request = active
             undoState = nil
             // A typed request has no mic timeline; the speech anchors stay
@@ -1295,6 +1307,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard shouldFinish else { return }
         vadDebugLog("finish \(status): \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         send(.responseDone(status))
+        // Leave `.acting`: otherwise the bar keeps its spinner and the card
+        // its Stop button after the request is over.
+        let listening = withLock { micEnabled && mic != nil }
+        send(.state(listening ? .listening : .micMuted))
     }
 
     private func fail(_ active: ActiveRequest, _ message: String) {
@@ -1581,7 +1597,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.progress(0.75))
         send(.statusText(actionSummary(first)))
 
-        if liveMode, let first = decision.actions.first, !isConversational(first) {
+        if liveMode, !active.previewOnly,
+           let first = decision.actions.first, !isConversational(first) {
             active.withLock {
                 $0.plan = decision.actions
                 $0.planIndex = 0
@@ -1622,7 +1639,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             await handleLiveOutcome(outcome, active: active)
             return
         }
-        if decision.needsConfirmation {
+        if decision.needsConfirmation, !active.previewOnly {
             active.withLock { $0.pendingConfirm = true }
             send(.confirmRequest)
             return
