@@ -39,12 +39,33 @@ public enum AXActions {
         let role = string(hit, kAXRoleAttribute as String) ?? ""
         let subrole = string(hit, kAXSubroleAttribute as String)
         _ = AXUIElementSetAttributeValue(hit, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        let secure = isSecureField(role: role, subrole: subrole)
         let inserted = AXUIElementSetAttributeValue(
             hit, kAXSelectedTextAttribute as CFString, text as CFTypeRef
         ) == .success
-        if inserted { return true }
-        if isSecureField(role: role, subrole: subrole) { return false }
-        return AXUIElementSetAttributeValue(hit, kAXValueAttribute as CFString, text as CFTypeRef) == .success
+        // A web page's field (Safari) reports success for both setters and
+        // keeps its old value. Trust a setter only when the field reads back
+        // with the text (or cannot be read back at all, e.g. a password);
+        // otherwise the caller clicks the field and types keystrokes.
+        if inserted, secure || landed(text, in: hit) { return true }
+        if secure { return false }
+        let set = AXUIElementSetAttributeValue(hit, kAXValueAttribute as CFString, text as CFTypeRef) == .success
+        return set && landed(text, in: hit)
+    }
+
+    /// True when the field's value contains `text`, or the value is not
+    /// readable as a string (nothing to check against). Polls briefly: some
+    /// apps apply the change on their next run-loop turn.
+    private static func landed(_ text: String, in field: AXUIElement) -> Bool {
+        for attempt in 0..<4 {
+            if attempt > 0 { usleep(40_000) }
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &value) == .success,
+                let current = value as? String
+            else { return true }
+            if current.contains(text) { return true }
+        }
+        return false
     }
 
     /// Wait until `pid` has an on-screen window, or `limit` seconds pass.
