@@ -530,7 +530,6 @@ func normalizeLabel(_ label: String) -> String {
         .lowercased()
 }
 
-/// Indices of enabled elements whose label equals the phrase exactly.
 /// The menu-bar item a display request names: "show me the Apple menu" ->
 /// the one enabled AXMenuBarItem labelled "Apple". `nil` when the request is
 /// not a display request for a menu, or no single item matches.
@@ -546,11 +545,57 @@ public func displayMenuMatch(_ elements: [Element], task: String) -> Int? {
     return matches.count == 1 ? matches[0].offset : nil
 }
 
+/// Lowercased words with punctuation dropped: "Google Event." -> "google event".
+func plainText(_ text: String) -> String {
+    String(text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " })
+        .split(separator: " ", omittingEmptySubsequences: true)
+        .joined(separator: " ")
+}
+
+/// A sentence-style label's leading segment, plain: Calendar names an event
+/// "Google Event. Starts on 28 December 2026 at 12:00 …" -> "google event".
+/// `nil` when the label has no such separator.
+func labelHead(_ label: String) -> String? {
+    for separator in [". ", ", ", " – ", " — ", ": "] {
+        if let range = label.range(of: separator) {
+            let head = plainText(String(label[..<range.lowerBound]))
+            return head.isEmpty ? nil : head
+        }
+    }
+    return nil
+}
+
+/// Indices of enabled elements whose label equals the phrase exactly; when
+/// none does, those whose label's leading segment does ("click Google
+/// Event" -> "Google Event. Starts on …").
 public func ruleMatches(_ elements: [Element], phrase: String) -> [Int] {
     if phrase.isEmpty { return [] }
-    return elements.enumerated().filter { _, element in
+    let exact = elements.enumerated().filter { _, element in
         element.enabled && normalizeLabel(element.label) == phrase
     }.map { $0.offset }
+    if !exact.isEmpty { return exact }
+    return elements.enumerated().filter { _, element in
+        element.enabled && labelHead(element.label) == phrase
+    }.map { $0.offset }
+}
+
+/// The on-screen element a display request names: "show me Google Event"
+/// -> the one enabled element labelled "Google Event" or whose label starts
+/// with it ("Google Event. Starts on …"). `nil` when the request is not a
+/// display request or no single element matches.
+public func displayElementMatch(_ elements: [Element], task: String) -> Int? {
+    guard let target = displayTarget(task) else { return nil }
+    let phrase = plainText(target)
+    guard !phrase.isEmpty else { return nil }
+    let exact = elements.enumerated().filter { _, element in
+        element.enabled && plainText(element.label) == phrase
+    }.map { $0.offset }
+    if exact.count == 1 { return exact[0] }
+    guard exact.isEmpty else { return nil }
+    let head = elements.enumerated().filter { _, element in
+        element.enabled && labelHead(element.label) == phrase
+    }.map { $0.offset }
+    return head.count == 1 ? head[0] : nil
 }
 
 // ---------------------------------------------------------------------------
@@ -644,14 +689,25 @@ let QUIT_VERB_PREFIXES = ["quit ", "exit ", "close "]
 /// These ask to display something on screen, not to open an app, so the
 /// open route must not claim them ("show me a map" still opens Maps).
 func displayTarget(_ task: String) -> String? {
-    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
-    let lowered = trimmed.lowercased()
+    // Voice transcripts punctuate freely ("Show me. Google Event."): drop
+    // punctuation at word edges, keep it inside words ("google.com").
+    let words = task.split(separator: " ").map {
+        $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:"))
+    }.filter { !$0.isEmpty }
+    let cleaned = words.joined(separator: " ")
+    let lowered = cleaned.lowercased()
     for prefix in ["show me the ", "show the "] where lowered.hasPrefix(prefix) {
-        var rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-        while rest.hasSuffix(".") {
-            rest = String(rest.dropLast()).trimmingCharacters(in: .whitespaces)
-        }
+        let rest = String(cleaned.dropFirst(prefix.count))
         if !rest.isEmpty { return rest }
+    }
+    // "show me X" displays X, unless X is an app ("show me Safari") or an
+    // app-ish phrase with an article ("show me a map" still opens Maps).
+    if lowered.hasPrefix("show me ") {
+        let rest = String(cleaned.dropFirst("show me ".count))
+        let restLowered = rest.lowercased()
+        for article in ["a ", "an ", "my ", "some "] where restLowered.hasPrefix(article) { return nil }
+        if rest.isEmpty || AppIndex.shared.resolve(rest).singleApp != nil { return nil }
+        return rest
     }
     return nil
 }
@@ -1132,19 +1188,29 @@ public func cascadeDecide(
     if matches.count > 1 {
         note = "rule match ambiguous (\(matches.count) elements labelled \(debugQuote(phrase)))"
     }
-    // Stage 1a: a display request naming a menu ("show me the Apple menu",
-    // "show the File menu") clicks the one menu-bar item with that title.
-    // The model and vision grounding are both unreliable on the menu bar;
-    // the AX tree already carries the exact item.
-    if matches.isEmpty, let index = displayMenuMatch(elements, task: args.task) {
+    // Stage 1a: a display request naming something on screen. "show me
+    // the Apple menu" clicks the one menu-bar item with that title (a menu
+    // is shown by opening it; the model and vision grounding are both
+    // unreliable on the menu bar). "show me Google Event" points at the one
+    // element labelled so, or whose label starts so (Calendar's "Google
+    // Event. Starts on …") - guidance, like "where is X", not a click.
+    let displayMenu = matches.isEmpty ? displayMenuMatch(elements, task: args.task) : nil
+    let displayIndex = displayMenu ?? (matches.isEmpty ? displayElementMatch(elements, task: args.task) : nil)
+    if let index = displayIndex {
         let element = elements[index]
         let (x, y) = element.center
         var decision = baseDecision(
             task: args.task, stage: .rule, element: element,
             click: Click(x: x, y: y), p: 1.0, timings: timings,
-            note: "rule: display request for the \(element.label) menu"
+            note: displayMenu != nil
+                ? "rule: display request for the \(element.label) menu"
+                : "rule: display request for \(debugQuote(element.label))"
         )
-        decision.actions = [.click(element: element, x: x, y: y)]
+        decision.actions = displayMenu != nil
+            ? [.click(element: element, x: x, y: y)]
+            // Labelled with the request's words: Calendar's AX label is a
+            // whole sentence ("Google Event. Starts on …").
+            : [.point(element: element, x: x, y: y, target: displayTarget(args.task) ?? element.label)]
         return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
     }
 

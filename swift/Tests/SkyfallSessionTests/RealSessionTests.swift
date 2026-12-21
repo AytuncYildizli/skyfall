@@ -631,8 +631,9 @@ final class FakeModel: Model, @unchecked Sendable {
         let collector = startCollecting(session)
 
         // The model routes to ask: the decision carries the question, the
-        // request completes, but the question stays pending.
-        driver.submitRequest("Show me the weather")
+        // request completes, but the question stays pending. (Nothing on
+        // screen is named "forecast", so the display rule stays out.)
+        driver.submitRequest("Show me the forecast")
         try await collector.waitUntil { $0.lastResponse() != nil }
         #expect(collector.all.lastResponse() == .completed)
 

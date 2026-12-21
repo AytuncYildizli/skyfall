@@ -313,6 +313,59 @@ final class RouteTestModel: Model, @unchecked Sendable {
         }
     }
 
+    @Test("Class 2: the display request's object tolerates dictation punctuation and 'show me X'")
+    func displayTargetShowMe() {
+        #expect(displayTarget("Show me Google Event") == "Google Event")
+        #expect(displayTarget("Show me. Google Event.") == "Google Event")
+        #expect(displayTarget("show me google.com") == "google.com")
+        // Apps and article phrases still open apps.
+        #expect(displayTarget("show me Safari") == nil)
+        #expect(displayTarget("show me my email") == nil)
+        #expect(displayTarget("show me an example") == nil)
+    }
+
+    @Test("Class 2: a sentence-style label's leading segment")
+    func labelHeadSegment() {
+        #expect(labelHead("Design Review. Starts on 28 December 2026 at 12:00 and ends at 13:00.") == "design review")
+        #expect(labelHead("Inbox - Mail (tab)") == nil)
+        #expect(labelHead("Search") == nil)
+    }
+
+    @Test("Class 2: 'show me <event>' in Calendar points at the event, no model turn")
+    func displayCalendarEvent() throws {
+        let calendar = FrontAppInfo(name: "Calendar", bundleId: "com.apple.iCal")
+        // The model would pick something else; the rule stage answers first.
+        let model = RouteTestModel()
+        model.routeDecision = RouteDecision(route: .open, p: 0.95)
+        model.decideResult = ModelDecision(index: 0, p: 0.99)
+        // "show me" is guidance: the event is pointed at, not clicked.
+        for task in ["Show me Design Review", "Show me. Design Review.", "show me the design review"] {
+            let decision = try run(task: task, tree: "calendar_week_tree.txt", front: calendar, model: model)
+            #expect(decision.stage == .rule, "\(task)")
+            guard case .point(let element?, _, _, _)? = decision.actions.first else {
+                Issue.record("expected a point for \(task), got \(decision.actions)")
+                continue
+            }
+            #expect(element.label.hasPrefix("Design Review."), "\(task)")
+            if case .point(_, _, _, let target)? = decision.actions.first {
+                #expect(target.lowercased() == "design review", "\(task)")
+            }
+        }
+        // "click" clicks it, through the label's leading segment.
+        let clicked = try run(task: "click Design Review", tree: "calendar_week_tree.txt", front: calendar, model: model)
+        #expect(clicked.stage == .rule)
+        if case .click(let element, _, _)? = clicked.actions.first {
+            #expect(element.label.hasPrefix("Design Review."))
+        } else {
+            Issue.record("expected a click, got \(clicked.actions)")
+        }
+        // Two events share the title: no rule pick, the model turn decides.
+        let elements = try parseTreeFile(tree("calendar_week_tree.txt"))
+        #expect(displayElementMatch(elements, task: "show me Team Sync") == nil)
+        #expect(ruleMatches(elements, phrase: "team sync").count == 2)
+        #expect(displayElementMatch(elements, task: "show me Lunch") == nil)
+    }
+
     @Test("Class 2: 'show me the Apple menu' clicks the menu-bar item, no model turn")
     func displayMenuRule() throws {
         // The model would pick wrongly here; the rule stage must answer first.

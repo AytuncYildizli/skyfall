@@ -1,0 +1,33 @@
+# Calendar week view on a 2560×1440 point screen (fixture for tests).
+# Events are AXStaticText with AXPress; the label is "Title. Starts on …".
+# One element per line: role|label|x|y|w|h. Ids (e0, e1, …) are assigned in order.
+
+# Menu bar
+AXMenuBarItem|Apple|10|0|34|30
+AXMenuBarItem|Calendar|44|0|80|30
+AXMenuBarItem|File|124|0|46|30
+AXMenuBarItem|Edit|170|0|48|30
+AXMenuBarItem|View|218|0|54|30
+AXMenuBarItem|Window|272|0|76|30
+AXMenuBarItem|Help|348|0|52|30
+
+# Window chrome and toolbar
+AXWindow|Calendar|416|359|1728|661
+AXButton|Add Event|664|359|40|52
+AXRadioButton|Day|1282|368|61|36
+AXRadioButton|Week|1343|368|60|36
+AXRadioButton|Month|1403|368|61|36
+AXRadioButton|Year|1464|368|60|36
+AXButton|Search|2099|366|38|38
+AXButton|previous week|2006|426|27|27
+AXButton|Today|2035|426|68|27
+AXButton|next week|2105|426|27|27
+
+# Day columns and events
+AXList|Monday|720|359|203|984
+AXStaticText|Team Sync. Starts on 28 December 2026 at 09:00 and ends at 09:30.|719|690|203|30
+AXStaticText|Design Review. Starts on 28 December 2026 at 12:00 and ends at 13:00.|719|851|203|40
+AXStaticText|Pay rent. Starts on 28 December 2026 at 17:00 and ends at 17:00.|719|1053|203|24
+AXList|Tuesday|923|359|204|984
+AXStaticText|Team Sync. Starts on 29 December 2026 at 09:00 and ends at 09:30.|922|690|204|30
+AXStaticText|Gym. Starts on 29 December 2026 at 18:00 and ends at 19:00.|922|980|204|40
