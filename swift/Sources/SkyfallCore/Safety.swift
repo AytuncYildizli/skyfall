@@ -87,6 +87,9 @@ public func requestNamesElement(task: String, element: Element) -> Bool {
 public let VISIBLE_TARGET_NOUNS: Set<String> = [
     "photo", "picture", "image", "icon", "banner", "video", "thumbnail",
     "avatar", "wallpaper", "logo", "screenshot", "chart", "graph", "button",
+    // Menu bar items often carry no AX label at all (the Apple menu), so
+    // vision grounding is the only way to click them.
+    "menu",
 ]
 
 /// True when the request's object is something only vision can see.

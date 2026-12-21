@@ -281,6 +281,38 @@ final class RouteTestModel: Model, @unchecked Sendable {
         #expect(openVerbPrefix("my email") == nil)
     }
 
+    @Test("Class 2: the display request's object")
+    func displayTargetObject() {
+        #expect(displayTarget("show me the apple menu") == "apple menu")
+        #expect(displayTarget("show the apple menu") == "apple menu")
+        #expect(displayTarget("Show me the Apple menu.") == "Apple menu")
+        #expect(displayTarget("show me a map") == nil)
+        #expect(displayTarget("open safari") == nil)
+    }
+
+    @Test("Class 2: a display request mis-routed to open becomes a screen action")
+    func displayMisroutedToOpen() throws {
+        // The router insists on the open route, but a display request has no
+        // open verb: it turns into the click route, never "which app?".
+        let model = RouteTestModel()
+        model.routeDecision = RouteDecision(route: .open, p: 0.95)
+        model.decideResult = ModelDecision(index: nil, p: 0)
+        let decision = try run(task: "show me the apple menu", tree: "safari_tree.txt", front: safari, model: model)
+        #expect(decision.route == "click")
+        if case .ask(let question)? = decision.actions.first {
+            #expect(!question.contains("Which app"))
+        }
+        // A confident element pick becomes a click on the screen.
+        let clicking = RouteTestModel()
+        clicking.routeDecision = RouteDecision(route: .open, p: 0.95)
+        clicking.decideResult = ModelDecision(index: try searchButtonIndex(), p: 0.95)
+        let clicked = try run(task: "show me the apple menu", tree: "safari_tree.txt", front: safari, model: clicking)
+        #expect(clicked.route == "click")
+        if case .click? = clicked.actions.first {} else {
+            Issue.record("expected a click, got \(clicked.actions)")
+        }
+    }
+
     @Test("Class 2: 'quit calculator' quits the named app, no model turn")
     func quitCalculator() throws {
         let decision = try run(task: "quit calculator", tree: "safari_tree.txt", front: safari, model: RouteTestModel())

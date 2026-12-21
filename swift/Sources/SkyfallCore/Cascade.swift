@@ -625,17 +625,29 @@ let QUIT_VERB_PREFIXES = ["quit ", "exit ", "close "]
 /// Split an open-style request into (verb, remainder) when the request
 /// carries an open-type verb; `nil` when the verb is missing or is a
 /// close/quit verb - the open route downgrades instead of emitting `open`.
+/// The display request's object: "show me the X" / "show the X" -> "X".
+/// These ask to display something on screen, not to open an app, so the
+/// open route must not claim them ("show me a map" still opens Maps).
+func displayTarget(_ task: String) -> String? {
+    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lowered = trimmed.lowercased()
+    for prefix in ["show me the ", "show the "] where lowered.hasPrefix(prefix) {
+        var rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        while rest.hasSuffix(".") {
+            rest = String(rest.dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        if !rest.isEmpty { return rest }
+    }
+    return nil
+}
+
 public func openVerbPrefix(_ task: String) -> (verb: String, rest: String)? {
     let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
     let lowered = trimmed.lowercased()
     for prefix in OPEN_VERB_PREFIXES where lowered.hasPrefix(prefix) {
         let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
         guard !rest.isEmpty else { continue }
-        // "show me the X" / "show the X" ask to display something on
-        // screen, not to open an app, so the open route must not claim it
-        // ("show me a map" still opens Maps).
-        let restLowered = rest.lowercased()
-        if prefix == "show ", restLowered.hasPrefix("me the ") || restLowered.hasPrefix("the ") { continue }
+        if prefix == "show ", displayTarget(task) != nil { continue }
         return (String(prefix.dropLast()), rest)
     }
     return nil
@@ -1419,6 +1431,18 @@ func routeTurn(
         // The open route may only produce `open` when the request has an
         // open-type verb; "close/quit/exit <app>" quits instead.
         guard let (verb, rest) = openVerbPrefix(args.task) else {
+            // A display request the router mis-routed to open ("show me the
+            // X"): turn it into a screen action — the click route, whose
+            // vision grounding can click targets AX cannot label such as the
+            // Apple menu — instead of asking which app was meant.
+            if let target = displayTarget(args.task) {
+                return try routeTurn(
+                    .click, model, args: args, elements: elements,
+                    modelElements: modelElements, phrase: normalizePhrase(target),
+                    summary: summary, note: note, timings: &timings,
+                    frontApp: frontApp, totalStarted: totalStarted
+                )
+            }
             for prefix in QUIT_VERB_PREFIXES where args.task.lowercased().hasPrefix(prefix) {
                 let name = String(args.task.dropFirst(prefix.count))
                 var result = baseDecision(
