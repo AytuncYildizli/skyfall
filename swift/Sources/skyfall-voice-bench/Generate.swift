@@ -32,9 +32,7 @@ struct BenchPaths {
     var commandsFile: URL { root.appendingPathComponent("bench/voice/commands.txt") }
     var wavDir: URL { root.appendingPathComponent("bench/voice/wavs") }
     var manifestFile: URL { root.appendingPathComponent("bench/voice/manifest.json") }
-    var resultsFile: URL { root.appendingPathComponent("bench/voice/results.json") }
     var voiceDir: URL { root.appendingPathComponent("models/voice") }
-    var sherpaDir: URL { root.appendingPathComponent("models/voice/sherpa-onnx") }
     var sileroModel: URL { voiceDir.appendingPathComponent("silero_vad_v5.onnx") }
     var repoRoot: URL { root }
 

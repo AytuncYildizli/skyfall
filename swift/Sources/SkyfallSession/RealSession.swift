@@ -383,7 +383,6 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     // Voice plumbing (audio thread in, serial queue out).
-    private let segmentQueue = DispatchQueue(label: "skyfall.session.voice.segments")
     private var pendingSpeech = [Float]()
     private var lastPartialMs: Double = 0
     /// The last time the VAD was inside speech: partials keep running for
@@ -2045,35 +2044,6 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return confirmRoutineActions
         case .point, .highlight, .answer, .decline, .ask:
             return false
-        }
-    }
-
-    private func liveConfirmationSummary(
-        _ action: PlannedAction, appName: String?
-    ) -> String {
-        let app = appName ?? "the front app"
-        switch action {
-        case .click(let element, _, _):
-            return "click \(element.label) in \(app)"
-        case .clickPoint(_, _, let target):
-            return "click \(target) in \(app)"
-        case .press(let combo):
-            return "press \(combo.display) in \(app)"
-        case .type(let text, let into):
-            if let into { return "type \"\(text)\" into \(into.label) in \(app)" }
-            return "type \"\(text)\" in \(app)"
-        case .scroll(let direction, let amount, _):
-            return "scroll \(direction.rawValue) \(amount) in \(app)"
-        case .open(let appRef):
-            return "open \(appRef.name)"
-        case .openURL(let url, _):
-            return "open \(url)"
-        case .point(_, _, _, let target):
-            return "point at \(target)"
-        case .highlight(let text, _, _, _, _):
-            return "highlight \(text)"
-        case .answer, .decline, .ask:
-            return "complete the request"
         }
     }
 

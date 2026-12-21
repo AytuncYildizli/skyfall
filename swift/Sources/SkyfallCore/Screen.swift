@@ -108,14 +108,3 @@ public func captureJPEG(
     }
     return (path, directory)
 }
-
-/// PNG screenshot with no downscale (doctor/plan capture path).
-public func captureScreenPNG(tempDir: URL? = nil) throws -> URL {
-    let directory = try tempDir ?? temporaryDirectory()
-    let png = directory.appendingPathComponent("screen.png")
-    let status = try runTool(screencapturePath, ["-x", "-t", "png", png.path])
-    guard status == 0 else {
-        throw SkyfallError("macOS screen capture failed; check Screen Recording permission for this terminal")
-    }
-    return png
-}

@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- macOS 27 or later, Xcode 26+ command line tools (Swift 6.x).
+- macOS 27 or later, Xcode 27+ command line tools (Swift 6.4+).
 - For the real-model tests and the benches: the fine-tuned Gemma 4 E2B Core AI model at
   `models/gemma-4-E2B-skyfall_coreai_4k.litertlm` and the runtime dylibs from
   `scripts/fetch_runtime.sh` (both gitignored).

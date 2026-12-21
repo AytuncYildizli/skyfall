@@ -77,11 +77,6 @@ public func wordErrorRate(reference: String, hypothesis: String) -> Double {
     return min(1.0, Double(previous[hyp.count]) / Double(ref.count))
 }
 
-/// Exact match after normalisation.
-public func exactMatch(reference: String, hypothesis: String) -> Bool {
-    normalizeText(reference) == normalizeText(hypothesis)
-}
-
 /// Word-overlap similarity in [0, 1] — the echo-mitigation measure.
 public func wordOverlap(_ left: String, _ right: String) -> Double {
     let a = Set(normalizeText(left).split(separator: " ").map(String.init))

@@ -26,7 +26,6 @@ import SkyfallSession
 
         snapshot.apply(.requestStarted(id: "r1", text: "Open the weather forecast"))
         #expect(snapshot.request?.text == "Open the weather forecast")
-        #expect(snapshot.lastTranscript == "open the weather")
         #expect(snapshot.isActive())
 
         snapshot.apply(.stepsUpdated(DemoSession.mockSteps))
@@ -59,7 +58,7 @@ import SkyfallSession
 
         snapshot.apply(.error("screen walk failed"))
         #expect(snapshot.statusIsError)
-        #expect(snapshot.errorMessage == "screen walk failed")
+        #expect(snapshot.statusText == "screen walk failed")
     }
 
     @Test("A new request resets the previous request's state")
@@ -78,7 +77,6 @@ import SkyfallSession
         #expect(snapshot.progress == nil)
         #expect(snapshot.statusText == nil)
         #expect(snapshot.statusIsError == false)
-        #expect(snapshot.errorMessage == nil)
         #expect(snapshot.response == nil)
         #expect(snapshot.responseDoneAt == nil)
     }

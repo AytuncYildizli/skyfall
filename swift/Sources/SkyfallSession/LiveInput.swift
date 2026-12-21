@@ -15,7 +15,6 @@ import SkyfallCore
 
 /// Fixed `eventSourceUserData` value carried by every event Skyfall posts.
 public let LIVE_MAX_ACTIONS_PER_REQUEST = 20
-public let LIVE_VERIFY_TOLERANCE_PT = 20.0
 public let SKYFALL_EVENT_TAG: Int64 = 0x534B5946
 
 /// The source-state id physical hardware events carry (`kCGEventSourceStateHIDSystemState`).
@@ -423,7 +422,6 @@ public final class InjectedEventTap: EventTapInstalling, @unchecked Sendable {
     public init() {}
 
     public var isInstalled: Bool { lock.withLock { installed } }
-    public var hasHandler: Bool { lock.withLock { handler != nil } }
 
     /// Simulate macOS refusing the tap (no Input Monitoring grant).
     public var refuseStart: Bool {
@@ -617,19 +615,5 @@ public struct LiveSettings {
     public var explanationSeen: Bool {
         get { defaults.bool(forKey: Self.explanationSeenKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.explanationSeenKey) }
-    }
-
-    /// Enable live mode, returning true when the one-time explanation sheet
-    /// should be shown first.
-    @discardableResult
-    public func enableLiveMode() -> Bool {
-        let showExplanation = !explanationSeen
-        explanationSeen = true
-        liveMode = true
-        return showExplanation
-    }
-
-    public func disableLiveMode() {
-        liveMode = false
     }
 }

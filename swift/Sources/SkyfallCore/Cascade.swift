@@ -771,12 +771,6 @@ public func openVerbPrefix(_ task: String) -> (verb: String, rest: String)? {
     return nil
 }
 
-/// The app names of an open-style request, verb stripped.
-func openNamesFromRequest(_ task: String) -> [String] {
-    guard let (_, rest) = openVerbPrefix(task) else { return openNameTokens(task) }
-    return openNameTokens(rest)
-}
-
 /// The steps a quit/close request produces: ⌘Q on the frontmost app when the
 /// request names it (or names nothing), otherwise the named app opened first
 /// and then ⌘Q - ⌘Q alone would hit whatever is frontmost. The plan carries

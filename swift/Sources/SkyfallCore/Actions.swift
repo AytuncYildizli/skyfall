@@ -272,24 +272,6 @@ public enum PlannedAction: Sendable {
         }
     }
 
-    /// The action's type name in the JSON schema.
-    public var typeName: String {
-        switch self {
-        case .click: return "click"
-        case .clickPoint: return "click_point"
-        case .press: return "press"
-        case .type: return "type"
-        case .scroll: return "scroll"
-        case .open: return "open"
-        case .openURL: return "open_url"
-        case .point: return "point"
-        case .highlight: return "highlight"
-        case .answer: return "answer"
-        case .decline: return "decline"
-        case .ask: return "ask"
-        }
-    }
-
     /// A one-line description for logs and the CLI.
     public var description: String {
         switch self {

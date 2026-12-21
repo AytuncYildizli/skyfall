@@ -38,8 +38,6 @@ public struct OnboardingRootView: View {
     @State private var tokenDraft = ""
     /// Overall download progress across all selected artifacts.
     @State private var overallProgress: Double?
-    /// Whether to auto-suggest the next step after downloads complete.
-    @State private var showNextStepSuggestion = false
 
     public init(
         state: OnboardingState, controller: OnboardingController,
@@ -870,10 +868,6 @@ public struct OnboardingRootView: View {
             overallProgress = nil
             if downloadsVerified {
                 state.markComplete(.download)
-                // Auto-suggest next step
-                withAnimation {
-                    showNextStepSuggestion = true
-                }
             }
         }
     }

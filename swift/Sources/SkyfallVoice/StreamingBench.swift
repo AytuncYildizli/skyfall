@@ -71,31 +71,6 @@ public struct CandidateFileResult {
     }
 }
 
-/// One candidate's whole bench pass.
-public struct CandidateRunResult {
-    public var name: String
-    public var loadMs: Double
-    public var peakRssMiB: Double
-    public var peakFootprintMiB: Double
-    /// Average CPU while listening to silence (percent of one core).
-    public var idleCpuPct: Double
-    /// Average CPU while transcribing the bench files (percent).
-    public var busyCpuPct: Double
-    public var files: [CandidateFileResult]
-
-    public var jsonValue: JSONValue {
-        .object([
-            ("candidate", .string(name)),
-            ("load_ms", .number(loadMs)),
-            ("peak_rss_mib", .number(peakRssMiB)),
-            ("peak_footprint_mib", .number(peakFootprintMiB)),
-            ("idle_cpu_pct", .number(idleCpuPct)),
-            ("busy_cpu_pct", .number(busyCpuPct)),
-            ("files", .array(files.map { $0.jsonValue })),
-        ])
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Statistics
 // ---------------------------------------------------------------------------
@@ -313,22 +288,10 @@ public final class AppleCandidate {
         )
 
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .unbounded)
-        // The analyzer consumes its own input format; on macOS 27+ the
-        // converter resamples our 16 kHz buffers into it (the direct
-        // AnalyzerInput(buffer:) init traps on a foreign format).
-        // AnalyzerInputConverter exists only in the macOS 27 SDK (Swift 6.4+
-        // toolchains); older SDKs build the direct path only.
-        let toInputs: (AVAudioPCMBuffer, CMTime) throws -> [AnalyzerInput]
-        #if compiler(>=6.4)
-        if #available(macOS 27, *) {
-            let converter = try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])
-            toInputs = { buffer, _ in try converter.convert(buffer, at: nil) }
-        } else {
-            toInputs = { buffer, time in [AnalyzerInput(buffer: buffer, bufferStartTime: time)] }
-        }
-        #else
-        toInputs = { buffer, time in [AnalyzerInput(buffer: buffer, bufferStartTime: time)] }
-        #endif
+        // The analyzer consumes its own input format; the converter resamples
+        // our 16 kHz buffers into it (the direct AnalyzerInput(buffer:) init
+        // traps on a foreign format).
+        let inputConverter = try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])
 
         // Result consumer: records every transcript update with its arrival
         // time; `isFinal` marks the settled version of a segment.
@@ -364,15 +327,15 @@ public final class AppleCandidate {
             // Until the first segment pops, chunks are held back; a file the
             // gate never marks (pure silence) flushes its hold at EOF, so the
             // analyzer never sees an empty stream (finalize hangs on one).
-            var held: [(offset: Int, samples: [Float])] = []
+            var held: [[Float]] = []
             var gatedAny = false
-            func feedChunk(_ at: Int, _ data: [Float]) throws {
+            func feedChunk(_ data: [Float]) throws {
                 let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count))!
                 buffer.frameLength = AVAudioFrameCount(data.count)
                 if let channel = buffer.floatChannelData?.pointee {
                     data.enumerated().forEach { channel[$0.offset] = $0.element }
                 }
-                for input in try toInputs(buffer, CMTime(value: CMTimeValue(at), timescale: 16000)) {
+                for input in try inputConverter.convert(buffer, at: nil) {
                     continuation.yield(input)
                 }
             }
@@ -390,7 +353,7 @@ public final class AppleCandidate {
                     while vad.hasSegment, let segment = vad.popSegment() {
                         if !gatedAny {
                             gatedAny = true
-                            for h in held { try feedChunk(h.offset, h.samples) }
+                            for h in held { try feedChunk(h) }
                             held = []
                         }
                         // Feed the segment plus 1.2 s of trailing silence so
@@ -404,11 +367,11 @@ public final class AppleCandidate {
                             offset < range.end && end > range.start
                         }
                     } else {
-                        held.append((offset, Array(samples[offset..<end])))
+                        held.append(Array(samples[offset..<end]))
                         shouldFeed = false
                     }
                 }
-                if shouldFeed { try feedChunk(offset, Array(samples[offset..<end])) }
+                if shouldFeed { try feedChunk(Array(samples[offset..<end])) }
                 offset = end
                 chunk += 1
                 if paced {
@@ -418,7 +381,7 @@ public final class AppleCandidate {
                 }
             }
             if self.options.vadGated, !gatedAny {
-                for h in held { try feedChunk(h.offset, h.samples) }
+                for h in held { try feedChunk(h) }
             }
             continuation.finish()
         }

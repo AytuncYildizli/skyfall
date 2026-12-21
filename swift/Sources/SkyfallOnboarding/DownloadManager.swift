@@ -396,15 +396,6 @@ private final class DownloadTaskDelegate: NSObject, URLSessionDataDelegate {
 
     func urlSession(
         _ session: URLSession, dataTask: URLSessionDataTask,
-        willTransitionTo state: URLSessionTask.State, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-    ) {
-        completionHandler(
-            state == .canceling ? .cancel : .allow
-        )
-    }
-
-    func urlSession(
-        _ session: URLSession, dataTask: URLSessionDataTask,
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {

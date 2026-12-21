@@ -15,8 +15,6 @@ public struct SessionSnapshot: Sendable {
     public var inputLevel: Double = 0
     /// Latest partial transcript (live speech).
     public var transcript: String = ""
-    /// Last final transcript.
-    public var lastTranscript: String = ""
 
     // Request lifecycle.
     /// The current (or just-finished) request; nil when nothing has run.
@@ -34,7 +32,6 @@ public struct SessionSnapshot: Sendable {
     public var confirmDetails: ConfirmationDetails?
     public var response: ResponseStatus?
     public var responseDoneAt: Date?
-    public var errorMessage: String?
 
     // Live control (round 12).
     /// True while live mode is on (the bar always shows the Live badge).
@@ -87,8 +84,7 @@ public struct SessionSnapshot: Sendable {
             inputLevel = level
         case let .transcriptPartial(text):
             transcript = text
-        case let .transcriptFinal(text):
-            lastTranscript = text
+        case .transcriptFinal:
             transcript = ""
         case let .requestStarted(id, text):
             request = RequestInfo(id: id, text: text)
@@ -101,7 +97,6 @@ public struct SessionSnapshot: Sendable {
             confirmDetails = nil
             response = nil
             responseDoneAt = nil
-            errorMessage = nil
             paused = false
             pausedReason = nil
             pauseLatencyMs = nil
@@ -133,7 +128,6 @@ public struct SessionSnapshot: Sendable {
             pausedReason = nil
             progress = nil
         case let .error(message):
-            errorMessage = message
             statusText = message
             statusIsError = true
         case let .liveMode(enabled):

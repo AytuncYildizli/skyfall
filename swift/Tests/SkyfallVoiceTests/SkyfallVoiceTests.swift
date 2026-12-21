@@ -25,12 +25,6 @@ final class SkyfallVoiceTests: XCTestCase {
         XCTAssertEqual(wordErrorRate(reference: "", hypothesis: ""), 0)
     }
 
-    func testExactMatch() {
-        XCTAssertTrue(exactMatch(reference: "Press seven", hypothesis: "press 7"))
-        XCTAssertTrue(exactMatch(reference: "Press seven", hypothesis: "PRESS seven."))
-        XCTAssertFalse(exactMatch(reference: "Press seven", hypothesis: "press eight"))
-    }
-
     func testWordOverlap() {
         XCTAssertEqual(wordOverlap("click the search button", "click the search button"), 1.0, accuracy: 0.001)
         XCTAssertEqual(wordOverlap("click the search button", "open notes"), 0)

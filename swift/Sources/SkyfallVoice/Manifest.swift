@@ -195,11 +195,3 @@ public func commandSpecs() -> [CommandSpec] {
     }
     return specs
 }
-
-/// Parse bench/voice/commands.txt and cross-check it against commandSpecs().
-public func loadCommands(_ url: URL) throws -> [String] {
-    let text = try String(contentsOf: url, encoding: .utf8)
-    return text.split(separator: "\n", omittingEmptySubsequences: true).map {
-        $0.trimmingCharacters(in: .whitespaces)
-    }
-}

@@ -67,7 +67,6 @@ public struct ModelsLock: Equatable, Sendable {
 
     public enum LockError: Error, Equatable {
         case missingKey(String)
-        case unknownArtifact(String)
     }
 
     public static func parse(_ text: String) throws -> ModelsLock {

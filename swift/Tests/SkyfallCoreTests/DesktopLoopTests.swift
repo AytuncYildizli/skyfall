@@ -55,8 +55,6 @@ struct DisplayTests {
         let display = DisplayGeometry(id: 1, x: 100, y: 50, width: 200, height: 100, captureIndex: 2)
         #expect(display.contains(x: 100, y: 50))
         #expect(!display.contains(x: 300, y: 50))
-        let mapped = gridToGlobalPoints(y: 0, x: 0, display: display)
-        #expect(mapped.x == 100 && mapped.y == 50)
     }
 }
 

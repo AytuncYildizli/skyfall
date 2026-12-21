@@ -33,7 +33,6 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
 
 public struct VoiceSettings {
     public static let activationKey = "skyfall.voiceActivation"
-    public static let customWordsKey = "skyfall.customWords"
     public static let engineKey = "skyfall.voiceEngine"
     public static let speakRepliesKey = "skyfall.speakReplies"
 

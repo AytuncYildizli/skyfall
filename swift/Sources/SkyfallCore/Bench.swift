@@ -102,12 +102,6 @@ public enum BenchAction: Equatable, Sendable {
         }
     }
 
-    /// The label a click would have to land on to count as equivalent.
-    public var clickLabel: String? {
-        if case .click(let label) = self { return label }
-        return nil
-    }
-
     /// Rust's `Display for Action`.
     public var description: String {
         switch self {
@@ -532,15 +526,6 @@ public struct SpeedRun {
             ("picked", .string(picked)),
         ])
     }
-}
-
-func unsupportedRun(_ run: Int) -> SpeedRun {
-    SpeedRun(
-        run: run, ok: false, state: "preview", actionMs: nil, pointerMs: nil, answerMs: nil,
-        doneMs: nil, acted: false, modelFrames: 0, modelCalls: 0, stage: "unsupported",
-        ruleMs: nil, prepareMs: nil, decideMs: nil, groundMs: nil, loadMs: nil, totalMs: 0.0,
-        picked: ""
-    )
 }
 
 struct ScenarioContext {

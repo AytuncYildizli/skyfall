@@ -3,13 +3,6 @@ import CoreMedia
 import Foundation
 import Speech
 
-// SpeechDetector gained native SpeechModule and Sendable conformances in
-// Xcode 26.2. Keep this shim for older SDKs while avoiding duplicate
-// conformances in newer SDKs (adapted from AuralKit).
-#if compiler(<6.3)
-extension SpeechDetector: @retroactive SpeechModule, @unchecked @retroactive Sendable {}
-#endif
-
 // ---------------------------------------------------------------------------
 // AppleSpeechEngine — on-device speech recognition via Apple's SpeechAnalyzer,
 // SpeechTranscriber, and SpeechDetector.
@@ -21,7 +14,7 @@ extension SpeechDetector: @retroactive SpeechModule, @unchecked @retroactive Sen
 //   - analyzer.finalizeAndFinish(through:) for completion
 //
 // Thread-safe via NSLock (not @MainActor) so it can be used from any context.
-// Requires macOS 26.0+.
+// Requires macOS 27.0+.
 // ---------------------------------------------------------------------------
 
 /// A speech recognition result from the Apple engine.
@@ -44,7 +37,6 @@ public enum AppleVoiceActivity: Sendable {
 /// Errors specific to the Apple speech engine.
 public enum AppleSpeechEngineError: Error {
     case notAvailable(String)
-    case installationFailed(String)
 }
 
 /// The Apple SpeechAnalyzer-based voice engine with native VAD.
@@ -65,12 +57,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
     private var vadContinuation: AsyncThrowingStream<AppleVoiceActivity, Error>.Continuation?
     private var resultsStream: AsyncThrowingStream<AppleTranscriptionResult, Error>?
     private var vadStream: AsyncThrowingStream<AppleVoiceActivity, Error>?
-    private var analyzerFormat: AVAudioFormat?
-    private var converter: AVAudioConverter?
-    private var samplesFed: Int64 = 0
-    /// `AnalyzerInputConverter` on macOS 27+; stored as `Any` so the class
-    /// can still deploy to macOS 26.
-    private var inputConverter: Any?
+    private var inputConverter: AnalyzerInputConverter?
 
     private let sourceFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
@@ -121,11 +108,9 @@ public final class AppleSpeechEngine: @unchecked Sendable {
             detectionOptions: .init(sensitivityLevel: .medium),
             reportResults: true
         )
-        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [detector, transcriber])
         withLock {
             self.transcriber = transcriber
             self.speechDetector = detector
-            self.analyzerFormat = format
         }
         return Date().timeIntervalSince(started)
     }
@@ -140,7 +125,6 @@ public final class AppleSpeechEngine: @unchecked Sendable {
             vadStream = nil
             resultsContinuation = nil
             vadContinuation = nil
-            samplesFed = 0
         }
         _ = results
         _ = voiceActivity
@@ -155,25 +139,9 @@ public final class AppleSpeechEngine: @unchecked Sendable {
 
         let modules: [any SpeechModule] = [speechDetector, transcriber]
         let analyzer = SpeechAnalyzer(modules: modules)
-        let format = withLock({ analyzerFormat })
-            ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
-        var converter: AVAudioConverter?
-        if format.sampleRate != sourceFormat.sampleRate
-            || format.channelCount != sourceFormat.channelCount
-            || format.commonFormat != sourceFormat.commonFormat
-        {
-            converter = AVAudioConverter(from: sourceFormat, to: format)
-        }
-        var inputConverter: Any?
-        #if compiler(>=6.4)
-        if #available(macOS 27, *) {
-            inputConverter = try await AnalyzerInputConverter.converter(compatibleWith: modules)
-        }
-        #endif
+        let inputConverter = try await AnalyzerInputConverter.converter(compatibleWith: modules)
         withLock {
             self.analyzer = analyzer
-            self.analyzerFormat = format
-            self.converter = converter
             self.inputConverter = inputConverter
         }
 
@@ -225,14 +193,8 @@ public final class AppleSpeechEngine: @unchecked Sendable {
     public func analyze(samples: [Float]) {
         guard !samples.isEmpty else { return }
         guard let source = makeSourceBuffer(samples) else { return }
-        let startSample = withLock { () -> Int64 in
-            let start = samplesFed
-            samplesFed += Int64(samples.count)
-            return start
-        }
-        let time = CMTime(value: startSample, timescale: 16000)
         do {
-            for input in try makeInputs(from: source, at: time) {
+            for input in try makeInputs(from: source) {
                 withLock { self.inputBuilder }?.yield(input)
             }
         } catch {
@@ -297,9 +259,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
             self.transcriber = nil
             self.speechDetector = nil
             self.inputSequence = nil
-            self.converter = nil
             self.inputConverter = nil
-            self.samplesFed = 0
             return result
         }
         builder?.finish()
@@ -331,36 +291,8 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         return buffer
     }
 
-    private func makeInputs(from buffer: AVAudioPCMBuffer, at time: CMTime) throws -> [AnalyzerInput] {
-        #if compiler(>=6.4)
-        if #available(macOS 27, *),
-           let inputConverter = withLock({ self.inputConverter }) as? AnalyzerInputConverter
-        {
-            return try inputConverter.convert(buffer, at: nil)
-        }
-        #endif
-        let converted = convertIfNeeded(buffer) ?? buffer
-        return [AnalyzerInput(buffer: converted, bufferStartTime: time)]
-    }
-
-    private func convertIfNeeded(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let converter = withLock({ self.converter }),
-              let format = withLock({ self.analyzerFormat }) else { return buffer }
-        let ratio = format.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
-        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
-            return buffer
-        }
-        var supplied = false
-        converter.convert(to: output, error: nil) { _, status in
-            guard !supplied else {
-                status.pointee = .noDataNow
-                return nil
-            }
-            supplied = true
-            status.pointee = .haveData
-            return buffer
-        }
-        return output
+    private func makeInputs(from buffer: AVAudioPCMBuffer) throws -> [AnalyzerInput] {
+        guard let inputConverter = withLock({ self.inputConverter }) else { return [] }
+        return try inputConverter.convert(buffer, at: nil)
     }
 }

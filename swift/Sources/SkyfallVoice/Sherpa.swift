@@ -23,8 +23,6 @@ import Foundation
 // same directory.
 // ---------------------------------------------------------------------------
 
-public typealias SherpaHandle = UnsafeMutableRawPointer
-
 /// Persistent C string for config fields (leaked for the process lifetime,
 /// like the other strdup'd pointers).
 fileprivate func cStr(_ text: String) -> UnsafePointer<CChar>? {

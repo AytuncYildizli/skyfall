@@ -170,7 +170,7 @@ warm engine the model loads in ~2–3 s from the persistent cache under
 ## Building and running
 
 Requirements: an Apple silicon Mac on macOS 27 or later (the Neural Engine
-runtime needs it), a Swift 6.x toolchain (Xcode 26+), **Accessibility**
+runtime needs it), a Swift 6.4+ toolchain (Xcode 27+), **Accessibility**
 permission for your terminal (live tree walk) and **Screen Recording** for
 capture. `swift-argument-parser` is the only third-party package dependency.
 

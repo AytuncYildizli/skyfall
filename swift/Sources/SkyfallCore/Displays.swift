@@ -111,11 +111,3 @@ public func frontWindowFrame(pid: pid_t) -> CGRect? {
     }
     return nil
 }
-
-/// Convert a 0-1000 grid point on `display` to global screen points.
-public func gridToGlobalPoints(
-    y: Int64, x: Int64, display: DisplayGeometry
-) -> (x: Double, y: Double) {
-    let local = gridToPoints(y: y, x: x, width: display.width, height: display.height)
-    return (display.x + local.x, display.y + local.y)
-}
