@@ -7,6 +7,7 @@ import SkyfallLiteRT
 
 /// The search scenario's task and the labels that count as its search field.
 let SEARCH_TASK = "Search the web for pizza"
+let SEARCH_QUERY = "pizza"
 let SEARCH_FIELD_LABELS = [
     "Search the web", "Search Google or enter address", "Smart Search Field",
 ]
@@ -21,8 +22,17 @@ let ANSWER_TASK = "what is on this page?"
 /// Fresh processes for the first-request-after-launch measurement.
 let FIRST_REQUESTS = 5
 
-/// The search scenario hits when the click route picks the search field or
-/// the type route types into it.
+/// Whether a URL is a web search results page for the search task's query.
+func searchResultsURLHit(_ url: String) -> Bool {
+    guard let parts = URLComponents(string: url), parts.scheme == "https",
+          parts.host == "www.google.com", parts.path == "/search"
+    else { return false }
+    return parts.queryItems?.first { $0.name == "q" }?.value?.lowercased() == SEARCH_QUERY
+}
+
+/// The search scenario hits when the first action opens the results page for
+/// the query, the click route picks the search field, or the type route
+/// types into it.
 func searchFieldHit(_ decision: Decision) -> Bool {
     if let element = decision.element, SEARCH_FIELD_LABELS.contains(element.label) {
         return true
@@ -30,6 +40,9 @@ func searchFieldHit(_ decision: Decision) -> Bool {
     if case .type(_, let into)? = decision.actions.first,
        let into, SEARCH_FIELD_LABELS.contains(into.label) {
         return true
+    }
+    if case .openURL(let url, _)? = decision.actions.first {
+        return searchResultsURLHit(url)
     }
     return false
 }
@@ -369,7 +382,7 @@ public func benchEveryday(_ args: EverydayArgs) throws {
     let payload: JSONValue = .object([
         ("args", .object([
             ("backend", .string("ffi")),
-            ("cases", .string(casesPath.path)),
+            ("cases", .string(repoRelative(casesPath, root: repoRoot()))),
             ("threshold", .number(args.threshold)),
             ("vision", .string("off (fixture trees only, one warm model, preview only)")),
         ])),
@@ -560,6 +573,8 @@ func speedRun(_ run: Int, _ decision: Decision, ok: Bool, pointer: Bool) -> Spee
         picked = String(format: "point (%.0f, %.0f)", click.x, click.y)
     } else if case .answer(let text)? = decision.actions.first {
         picked = text
+    } else if case .openURL(let url, _)? = decision.actions.first {
+        picked = url
     } else {
         picked = ""
     }
@@ -668,14 +683,14 @@ public func benchSpeed(_ args: SpeedArgs) throws {
         ("args", .object([
             ("backend", .string("ffi")),
             ("first_requests", .int(FIRST_REQUESTS)),
-            ("image", .string(args.image.path)),
+            ("image", .string(repoRelative(args.image, root: root))),
             ("label", .string(args.label)),
             ("runs", .int(args.runs)),
             ("seed", .int(Int(args.seed))),
             ("threshold", .number(args.threshold)),
             ("timings", .string("real (cascade), not simulated; preview only, nothing injected")),
-            ("tree", .string(tree.path)),
-            ("tree_no_search", .string(treeNoSearch.path)),
+            ("tree", .string(repoRelative(tree, root: root))),
+            ("tree_no_search", .string(repoRelative(treeNoSearch, root: root))),
             ("vision_cache", .bool(args.visionCache)),
         ])),
         ("date", .string(today())),
@@ -698,8 +713,8 @@ public func benchSpeed(_ args: SpeedArgs) throws {
     )
 }
 
-/// Five fresh processes: process start → first proposed action, engine load
-/// included. Each child runs `act --json`; stdout is exactly the JSON.
+/// Five fresh processes: process start → first proposed action. The engine
+/// loads only if the request needs the model. Each child runs `act --json`; stdout is exactly the JSON.
 func firstRequests(tree: URL, image: URL, threshold: Double) throws -> [JSONValue] {
     let executable = URL(fileURLWithPath: CommandLine.arguments[0])
     var out: [JSONValue] = []
@@ -736,10 +751,13 @@ func firstRequests(tree: URL, image: URL, threshold: Double) throws -> [JSONValu
             throw SkyfallError("first request stdout was not JSON")
         }
         let stage = value.get("stage")?.stringValue ?? "?"
-        // The search route may click the field or type into it.
+        // The search route may open the results page, click the field or
+        // type into it.
+        let url = value.get("actions")?.arrayValue?.first?.get("url")?.stringValue
         let picked = value.get("element")?.get("label")?.stringValue
-            ?? value.get("actions")?.arrayValue?.first?.get("into")?.get("label")?.stringValue ?? ""
-        let ok = (stage == "rule" || stage == "model") && SEARCH_FIELD_LABELS.contains(picked)
+            ?? value.get("actions")?.arrayValue?.first?.get("into")?.get("label")?.stringValue ?? url ?? ""
+        let ok = (stage == "rule" || stage == "model")
+            && (SEARCH_FIELD_LABELS.contains(picked) || searchResultsURLHit(picked))
         // `json!` macro value: sorted keys.
         out.append(
             .object([
@@ -778,11 +796,19 @@ func speedSummary(
     }
     let times = firstRequest.compactMap { $0.get("first_request_ms")?.doubleValue }
     outText += String(
-        format: "\nfirst request after launch (%d fresh processes, engine load included): %.0f / %.0f ms\n",
+        format: "\nfirst request after launch (%d fresh processes): %.0f / %.0f ms\n",
         firstRequest.count, pct(times, 0.5), pct(times, 0.95)
     )
     outText += "wrote \(out.path)\n"
     return outText
+}
+
+/// A path inside the repository without the repository prefix, so results can
+/// be committed; other paths keep only their file name.
+func repoRelative(_ url: URL, root: URL) -> String {
+    let path = url.standardizedFileURL.path
+    let prefix = root.standardizedFileURL.path + "/"
+    return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : url.lastPathComponent
 }
 
 /// Relative path → absolute against the current directory, absolute as-is.

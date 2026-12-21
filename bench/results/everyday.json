@@ -5,7 +5,7 @@
     "threshold": 0.9,
     "vision": "off (fixture trees only, one warm model, preview only)"
   },
-  "date": "2026-12-20",
+  "date": "2026-12-21",
   "machine": "Apple M4 Pro, macOS 27.2.1, Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
   "results": [
     {
@@ -31,7 +31,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 2537.729333,
+      "ms": 49.882,
       "note": null
     },
     {
@@ -57,7 +57,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 168.608417,
+      "ms": 0.590458,
       "note": null
     },
     {
@@ -83,7 +83,7 @@
       "p": null,
       "outcome": "NOT_MEASURABLE_IN_PREVIEW",
       "fails_instant_check": false,
-      "ms": 0.429834,
+      "ms": 0.5455,
       "note": null
     },
     {
@@ -109,7 +109,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 173.159917,
+      "ms": 0.707542,
       "note": "continues: add 2 and 2"
     },
     {
@@ -139,7 +139,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 0.48925,
+      "ms": 0.634292,
       "note": null
     },
     {
@@ -165,7 +165,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 0.40525,
+      "ms": 0.540875,
       "note": null
     },
     {
@@ -189,7 +189,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 180.464833,
+      "ms": 0.485041,
       "note": null
     },
     {
@@ -215,7 +215,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 176.784,
+      "ms": 0.500708,
       "note": null
     },
     {
@@ -241,7 +241,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 0.634792,
+      "ms": 0.471666,
       "note": null
     },
     {
@@ -267,7 +267,7 @@
       "p": null,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 132.653417,
+      "ms": 0.525417,
       "note": null
     },
     {
@@ -293,7 +293,7 @@
       "p": 1.0,
       "outcome": "CORRECT_INSTANT",
       "fails_instant_check": false,
-      "ms": 128.014333,
+      "ms": 0.655583,
       "note": null
     }
   ]

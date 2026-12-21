@@ -303,6 +303,18 @@ and points to "Manage downloads…" or Sound settings.
 
 ## Benchmarks
 
+<p align="center">
+  <img src="docs/images/speed-comparison.png" alt="Bar chart of median time to first action, Skyfall versus a leading open-source cloud agent: searching under 1 vs 1,194 ms, clicking 1,154 vs 1,660 ms, opening the find bar under 1 vs 1,170 ms, scrolling under 1 vs 6 ms" width="900">
+</p>
+
+The cloud agent's numbers come from its own published benchmark, which uses a
+simulated app and replayed model delays on a different Mac, so read this as an
+indication, not a head-to-head race. It shows the first text of a written
+answer after 1.2 s; Skyfall's full answer takes 2.0 s. The clocks and scenarios
+are compared in
+[bench/results/RESULTS.md](bench/results/RESULTS.md#how-these-differ);
+`scripts/make_speed_chart.py` draws the chart.
+
 Measurement only, preview mode, fixture AX trees under `bench/`:
 
 - **`skyfall bench everyday`** runs the ten everyday requests plus the
@@ -311,22 +323,22 @@ Measurement only, preview mode, fixture AX trees under `bench/`:
   `CORRECT_MODEL`, `WRONG`, `WOULD_USE_VISION`, `DECLINED` or
   `NOT_MEASURABLE_IN_PREVIEW`.
 - **`skyfall bench speed`** times the cascade with real clocks across the five
-  scenarios: `search` and `answer` (model routes), `click` (vision grounding),
+  scenarios: `answer` (model route), `click` (vision grounding), `search`,
   `scroll` and `find` (instant layer), plus five fresh processes for the first
   request after launch.
 - **`scripts/bench_compare.py`** renders [bench/results/RESULTS.md](bench/results/RESULTS.md)
   from those JSONs plus the baseline's published speed JSONs (a cloud-model
   desktop agent), with the clock and scenario differences spelled out.
 
-Recorded 2026-12-20, Apple M4 Pro, release build, 30 runs per scenario:
+Recorded 2026-12-21, Apple M4 Pro, release build, 30 runs per scenario:
 
 | scenario | action p50 / p95 | stage | ok |
 |---|---:|---|---:|
-| search | 365 / 438 ms | type route | 30/30 |
-| click | 1250 / 1293 ms | vision grounding | 30/30 |
-| scroll | 0 / 1 ms | instant layer | 30/30 |
-| find | 0 / 1 ms | instant layer | 30/30 |
-| answer | 6673 / 6779 ms | answer route | 30/30 |
+| search | 0 / 0 ms | instant layer | 30/30 |
+| click | 1154 / 1181 ms | vision grounding | 30/30 |
+| scroll | 1 / 1 ms | instant layer | 30/30 |
+| find | 1 / 1 ms | instant layer | 30/30 |
+| answer | 2037 / 2139 ms | answer route | 30/30 |
 
 Everyday totals (11 cases): CORRECT_INSTANT 10 · NOT_MEASURABLE_IN_PREVIEW 1.
 
@@ -403,6 +415,7 @@ run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 | `sign_app.sh` / `make_dmg.sh` / `notarize.sh` / `make_icon.sh` | the release chain (docs/RELEASING.md) |
 | `eval_cascade.sh` | the 17-task evaluation, one warm batch |
 | `bench_compare.py` | renders `bench/results/RESULTS.md` |
+| `make_speed_chart.py` | draws `docs/images/speed-comparison.png` from the speed JSONs |
 | `make_voice_wavs.sh` | regenerates the 540 voice fixtures |
 | `memguard.sh` | runs a command under a resident-memory limit (tree-aware) |
 | `lint_names.sh` | lint committed files for names and personal paths |

@@ -47,7 +47,9 @@ def load(path: Path) -> dict:
 
 def baseline_action_ms(results: dict, scenario: str) -> tuple[float | None, float | None]:
     runs = results.get(scenario) or []
-    xs = [r["action_ms"] for r in runs if r.get("action_ms") is not None]
+    # An answer has no action; its clock is the first written text.
+    key = "answer_ms" if scenario == "answer" else "action_ms"
+    xs = [r[key] for r in runs if r.get(key) is not None]
     if not xs:
         return (None, None)
     return (pct(xs, 0.50), pct(xs, 0.95))
@@ -87,6 +89,11 @@ def speed_table(ours: dict, zero: dict, measured: dict) -> str:
             f"| {fmt_ms(pair)} | {stage_text} | {ok}/{len(runs)} |"
         )
     return "\n".join(rows)
+
+
+def engine_load_ms(ours: dict) -> float:
+    """The speed run's one engine load, stamped on its model scenarios."""
+    return next(r["load_ms"] for r in ours["results"]["click"] if r.get("load_ms") is not None)
 
 
 def first_request_table(ours: dict, planner: dict) -> str:
@@ -190,8 +197,10 @@ def main() -> int:
     out.append("")
     out.append(
         "The baseline's number injects a 1500 ms app-server start on a hosted "
-        "planner stand-in; Skyfall's is five fresh processes that each load the real "
-        "engine from disk (release build)."
+        "planner stand-in; Skyfall's is five fresh processes (release build). The "
+        "instant layer answers this search, so Skyfall loads no model here; a "
+        "first request that needs the model also waits for the engine, which "
+        f"took {engine_load_ms(ours):.0f} ms to load in this run (compile cached)."
     )
     out.append("")
     out.append(first_request_table(ours, planner))
@@ -212,7 +221,9 @@ def main() -> int:
     out.append("## How these differ")
     out.append("")
     out.append("- **Clock.** Baseline: end of speech → client-acknowledged action, with simulated STT/model/decider latencies and a simulated app. Skyfall: tree parse → first proposed action, real cascade and real local model (Gemma 4 E2B, Core AI), preview only.")
-    out.append("- **Scenarios.** The baseline's `scroll`, `find` and `answer` are pipeline commands (instant shortcuts, an answer path); Skyfall's instant layer answers `scroll` and `find` without a model turn and its answer route answers through the model, so all five scenarios are timed.")
+    out.append("- **Scenarios.** The baseline's `scroll`, `find` and `answer` are pipeline commands (instant shortcuts, an answer path); Skyfall's instant layer answers `search`, `scroll` and `find` without a model turn and its answer route answers through the model, so all five scenarios are timed.")
+    out.append("- **Search.** The baseline types into a field of its simulated app through its model; Skyfall's instant layer opens the web results page for the query without a model turn. Same kind of request, different first action.")
+    out.append("- **Answer.** The baseline's time is to the first written text; Skyfall's is to the complete answer.")
     out.append("- **Click.** The baseline's click scenario waits for the safety decision; Skyfall's click scenario is a model miss on a tree without the target, so it falls through to vision grounding.")
     out.append("- **Everyday.** The baseline checks whole tasks on a scripted fake machine; Skyfall classifies the first proposed action against fixture trees, so multi-turn tasks compare only their first action.")
     out.append("- **Machines and runs.** Baseline: Apple M1 Pro, 20 runs per scenario. Skyfall: Apple M4 Pro, 30 runs per scenario.")
