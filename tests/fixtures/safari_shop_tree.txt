@@ -1,0 +1,16 @@
+# Safari on a shop page whose search box is labelled in Polish (fixture for
+# tests). The address bar ("smart search field") shares the word "search"
+# with a search request; the site's box does not.
+# One element per line: role|label|x|y|w|h. Ids (e0, e1, …) are assigned in order.
+
+AXMenuBarItem|Apple|10|0|34|30
+AXMenuBarItem|Safari|44|0|64|30
+AXWindow|Shop|402|46|1698|1007
+AXButton|Show Sidebar|430|76|30|31
+AXTextField|smart search field|824|76|586|31
+AXButton|Reload this page|1380|76|30|31
+AXPopUpButton|Szukaj w|606|156|206|31
+AXTextField|Szukaj na Shop.pl|726|157|869|33
+AXButton|Przejdź|1595|157|40|33
+AXLink|Koszyk|1900|157|80|33
+AXLink|USB-C charger 65 W|500|600|300|40

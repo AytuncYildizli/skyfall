@@ -236,6 +236,30 @@ final class RouteTestModel: Model, @unchecked Sendable {
         #expect(typed(decision)?.text == "pizza")
     }
 
+    @Test("Class 1: a search types into the site's own search box and submits")
+    func searchSiteBox() throws {
+        // The router would pick Find for "look up"; the rule stage answers first.
+        let model = RouteTestModel()
+        model.routeDecision = RouteDecision(route: .open, p: 0.95)
+        for (task, query) in [("Search for an iPhone.", "iPhone"), ("look up USB-C charger", "USB-C charger")] {
+            let decision = try run(task: task, tree: "safari_shop_tree.txt", front: safari, model: model)
+            #expect(decision.stage == .rule, "\(task)")
+            guard decision.actions.count == 2,
+                case .type(let text, let into?) = decision.actions[0],
+                case .press(let combo) = decision.actions[1]
+            else {
+                Issue.record("expected type + return for \(task), got \(decision.actions)")
+                continue
+            }
+            #expect(text == query, "\(task)")
+            #expect(into.label == "Szukaj na Shop.pl", "\(task)")
+            #expect(combo.key == "return" && combo.modifiers.isEmpty)
+        }
+        #expect(searchQuery("an iPhone.") == "iPhone")
+        #expect(searchQuery("the Matrix") == "Matrix")
+        #expect(searchQuery("a") == "a")
+    }
+
     @Test("Class 1: a field mention in a tree without any field asks")
     func fieldMentionNoField() throws {
         // A tree with no text-role element: the focus fallback has nowhere

@@ -1019,7 +1019,54 @@ public func isKeyboardIntent(_ task: String) -> Bool {
 public let FIELD_NOUNS: Set<String> = ["field", "box", "bar", "url", "address", "search"]
 
 /// Typing verbs whose object is the payload to type.
-public let TYPING_VERB_PREFIXES = ["type ", "write ", "enter ", "fill in ", "fill out ", "input ", "search for "]
+public let TYPING_VERB_PREFIXES = ["type ", "write ", "enter ", "fill in ", "fill out ", "input ", "search for ", "look up "]
+
+/// A search request ("search for an iPhone", "look up flights"): typed into
+/// the page's own search box when there is one, then submitted.
+public func isSearchRequest(_ task: String) -> Bool {
+    let lowered = task.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return lowered.hasPrefix("search for ") || lowered.hasPrefix("look up ")
+}
+
+/// The query a search request types: dictation's trailing punctuation and a
+/// leading article dropped ("an iPhone." -> "iPhone").
+public func searchQuery(_ payload: String) -> String {
+    var query = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+    while let last = query.last, ".,!?;:".contains(last) { query.removeLast() }
+    for article in ["a ", "an ", "the "] where query.lowercased().hasPrefix(article) {
+        let rest = String(query.dropFirst(article.count)).trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty { query = rest }
+        break
+    }
+    return query
+}
+
+/// Browser address bars by their AX labels (Safari, Chrome, Firefox, Arc,
+/// Edge): a search request prefers the page's own search box over these.
+let ADDRESS_BAR_LABELS: Set<String> = [
+    "smart search field", "address and search bar", "search or enter address",
+    "search with google or enter address", "address bar", "search or type a url",
+    "search or type url", "search or enter website name",
+]
+
+/// Words that mark a site's search box, across the languages sites use.
+let SEARCH_FIELD_WORDS: Set<String> = [
+    "search", "szukaj", "wyszukaj", "suche", "suchen", "buscar", "busca",
+    "rechercher", "recherche", "cerca", "cercare", "pesquisar", "pesquisa",
+    "zoeken", "sök", "søg", "hledat", "поиск", "найти", "検索", "搜索", "검색",
+]
+
+/// The page's own search box: the first enabled text field that is not the
+/// browser's address bar and whose label reads as a search box.
+public func searchFieldTarget(_ elements: [Element]) -> Element? {
+    elements.first { element in
+        guard element.enabled, isTextField(element.role),
+            !ADDRESS_BAR_LABELS.contains(plainText(element.label))
+        else { return false }
+        let labelWords = Set(plainText(element.label).split(separator: " ").map(String.init))
+        return !labelWords.isDisjoint(with: SEARCH_FIELD_WORDS)
+    }
+}
 
 /// True when the phrase only mentions a field ("the URL box", "address bar",
 /// "search field") rather than carrying text to type.
@@ -1264,6 +1311,23 @@ public func cascadeDecide(
             note: "rule: creation request for \(debugQuote(element.label))"
         )
         decision.actions = [.click(element: element, x: x, y: y)]
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+
+    // Stage 1a'': a search request on a page with its own search box types
+    // the query there and submits it, whatever the router would pick
+    // ("look up X" otherwise drifts to Find).
+    if matches.isEmpty, displayIndex == nil, isSearchRequest(args.task),
+        let field = searchFieldTarget(elements), let payload = typingPayload(args.task) {
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: field,
+            click: Click(x: field.center.x, y: field.center.y), p: 1.0, timings: timings,
+            note: "rule: search in \(debugQuote(field.label))"
+        )
+        decision.actions = [
+            .type(text: searchQuery(payload), into: field),
+            .press(KeyCombo(modifiers: [], key: "return")),
+        ]
         return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
     }
 
@@ -1530,14 +1594,20 @@ func routeTurn(
         // mentions a field ("focus the search field") carries no text to
         // type: fall back to the click route (focus the field) or ask.
         if let payload = typingPayload(args.task) {
-            let target = fieldTarget(elements, task: args.task)
+            // A search types the query into the page's own search box when
+            // it has one (Amazon's, not Safari's address bar) and submits it.
+            let search = isSearchRequest(args.task)
+            let target = (search ? searchFieldTarget(elements) : nil)
+                ?? fieldTarget(elements, task: args.task)
             var result = baseDecision(
                 task: args.task, stage: .model, element: target,
                 click: target.map { Click(x: $0.center.x, y: $0.center.y) },
                 p: nil, timings: timings, note: note
             )
             result.route = route.rawValue
-            result.actions = [.type(text: payload, into: target)]
+            result.actions = search
+                ? [.type(text: searchQuery(payload), into: target), .press(KeyCombo(modifiers: [], key: "return"))]
+                : [.type(text: payload, into: target)]
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
         // No payload: focus a field only when the request names one
