@@ -219,13 +219,12 @@ private final class Walk {
         // Quick role check before reading all attributes: some roles are
         // never actionable, so we can skip the expensive attribute read.
         let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
-        if roleCode == 0, let roleValue, let role = cfToString(roleValue) {
-            if nonActionableRoles.contains(role),
-                !(pressableCheckRoles.contains(role) && supportsPress(element)) {
-                // Still walk children of groups/containers.
-                walkChildren(element, depth: depth)
-                return
-            }
+        let role = roleCode == 0 ? roleValue.flatMap(cfToString) : nil
+        if let role, nonActionableRoles.contains(role),
+            !(pressableCheckRoles.contains(role) && supportsPress(element)) {
+            // Still walk children of groups/containers.
+            walkChildren(element, depth: depth, role: role)
+            return
         }
 
         if let raw = readElement(element) {
@@ -249,28 +248,50 @@ private final class Walk {
             }
         }
 
-        walkChildren(element, depth: depth)
+        walkChildren(element, depth: depth, role: role)
     }
 
-    private func walkChildren(_ element: AXUIElement, depth: Int) {
+    private func walkChildren(_ element: AXUIElement, depth: Int, role: String?) {
         if DispatchTime.now().uptimeNanoseconds / 1_000_000 >= Int64(walkStartedMs) + Int64(walkBudgetMs) {
             budgetExpired = true
             return
         }
+        for child in children(of: element, role: role) {
+            walk(child, depth + 1)
+        }
+    }
 
-        let (childrenValue, childrenCode) = axCopyAttribute(element, "AXChildren")
-        if childrenCode == 0, let childrenValue {
-            let children = cfArrayElements(childrenValue)
-            if !children.isEmpty {
-                for child in children {
-                    if let child = axElement(of: child) {
-                        walk(child, depth + 1)
-                    }
-                }
-            } else if let single = axElement(of: childrenValue) {
-                walk(single, depth + 1)
+    /// The children worth walking. Three cases keep a slow app's walk inside
+    /// the budget (Mail exposes every row of a 2,778-message list, ~19,000
+    /// nodes at ~1.5 ms each, and the depth-first walk never reached the
+    /// toolbar's Compose button):
+    /// - a table or outline contributes its visible rows only;
+    /// - a closed menu (0×0) contributes nothing - its items are off screen;
+    /// - a window walks its toolbar first, so the main commands survive any
+    ///   budget the content exhausts.
+    private func children(of element: AXUIElement, role: String?) -> [AXUIElement] {
+        if role == "AXMenu", let size = axSize(axCopyAttribute(element, "AXSize").0),
+            size.0 <= 0 || size.1 <= 0 {
+            return []
+        }
+        if role == "AXTable" || role == "AXOutline" {
+            let (rowsValue, rowsCode) = axCopyAttribute(element, "AXVisibleRows")
+            if rowsCode == 0, let rowsValue {
+                let rows = cfArrayElements(rowsValue).compactMap(axElement(of:))
+                if !rows.isEmpty { return rows }
             }
         }
+        let (childrenValue, childrenCode) = axCopyAttribute(element, "AXChildren")
+        guard childrenCode == 0, let childrenValue else { return [] }
+        var children = cfArrayElements(childrenValue).compactMap(axElement(of:))
+        if children.isEmpty, let single = axElement(of: childrenValue) { children = [single] }
+        if role == "AXWindow" {
+            let toolbars = children.filter { cfToString(axCopyAttribute($0, "AXRole").0) == "AXToolbar" }
+            if !toolbars.isEmpty {
+                children = toolbars + children.filter { child in !toolbars.contains { CFEqual($0, child) } }
+            }
+        }
+        return children
     }
 }
 
