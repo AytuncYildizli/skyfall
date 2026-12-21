@@ -103,13 +103,21 @@ public func parseRequest(_ text: String) -> InstantParse? {
         return .single(command)
     }
     // Compound: every part must parse as a complete command.
-    for separator in [" then ", " and "] {
+    // Separators: " then ", " and ", and ". " (sentence boundary).
+    // ". " is safe because URLs don't contain spaces — "amazon.com" has a
+    // period but no space after it, so it won't be split.
+    for separator in [" then ", " and ", ". "] {
         guard lowered.contains(separator) else { continue }
         let parts = splitCompound(trimmed, lowered: lowered, separator: separator)
         guard parts.count >= 2 else { continue }
         var commands: [Command] = []
         var ok = true
         for (partLowered, partOriginal) in parts {
+            // Each part can be a URL open request ("open amazon.com").
+            if let url = parseOpenURL(partOriginal) {
+                commands.append(.openURL(url: url.url, browser: url.browser))
+                continue
+            }
             guard let command = parseSingle(partLowered, original: partOriginal) else {
                 ok = false
                 break
