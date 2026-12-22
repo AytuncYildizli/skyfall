@@ -30,6 +30,8 @@ public enum DownloadStartError: Error, Equatable {
     /// accepted (the checkbox in state is the record; the controller is the
     /// gate, so no path — button, keyboard or autopilot — slips past it).
     case termsNotAccepted
+    /// One download at a time: setup and Settings share the manager.
+    case alreadyRunning
 }
 
 @MainActor
@@ -68,6 +70,10 @@ public final class OnboardingController {
     /// models at launch, before a new user had any).
     public var modelsInstalled: (() -> Void)?
 
+    /// Files were removed (wired by AppDelegate: the session may still hold
+    /// the model in memory).
+    public var modelsRemoved: (() -> Void)?
+
     public init(
         state: OnboardingState = OnboardingState(),
         lock: ModelsLock? = nil,
@@ -76,6 +82,21 @@ public final class OnboardingController {
         self.state = state
         self.lock = try lock ?? ModelsLock.bundledOrRepo()
         self.manager = manager ?? DownloadManager()
+        let (onProgress, onPhase) = (self.manager.onProgress, self.manager.onPhase)
+        self.manager.onProgress = { [weak self] value in
+            onProgress?(value)
+            Task { @MainActor in
+                guard let state = self?.state, state.isDownloading else { return }
+                state.downloadProgress[value.artifactID] = value
+            }
+        }
+        self.manager.onPhase = { [weak self] value in
+            onPhase?(value)
+            Task { @MainActor in
+                guard let state = self?.state, state.isDownloading else { return }
+                state.downloadPhase = value
+            }
+        }
     }
 
     public var modelsRoot: URL { SkyfallCore.modelRoot() }
@@ -105,6 +126,7 @@ public final class OnboardingController {
 
     /// Show onboarding at a requested step, or at the first incomplete step.
     public func show(startingAt requestedStep: OnboardingStep? = nil) {
+        reconcileStatuses()
         if requestedStep != nil, let window {
             window.close()
             self.window = nil
@@ -133,6 +155,13 @@ public final class OnboardingController {
         // here from the privacy prompts and System Settings.
         if let window { WindowPresence.track(window) }
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    public var isWindowVisible: Bool { window?.isVisible == true }
+
+    /// From Settings: setup from the start, or where it was left.
+    public func rerun() {
+        show(startingAt: state.isComplete && !isWindowVisible ? .welcome : nil)
     }
 
     public func close() {
@@ -167,6 +196,16 @@ public final class OnboardingController {
     ) async -> DownloadRunResult {
         if artifacts.contains(where: { $0.group == "model" }), !state.acceptedTerms {
             return DownloadRunResult(verified: false, error: DownloadStartError.termsNotAccepted)
+        }
+        guard !state.isDownloading else {
+            return DownloadRunResult(verified: false, error: DownloadStartError.alreadyRunning)
+        }
+        state.downloadProgress = [:]
+        state.downloadPhase = nil
+        state.downloading = Set(artifacts.map(\.id))
+        defer {
+            state.downloading = []
+            startNextQueued()
         }
         var lastError: (any Error)?
         var installed = false
@@ -294,20 +333,46 @@ public final class OnboardingController {
 
     // MARK: Remove models (Settings)
 
+    /// Delete a package's files; returns the freed bytes. Refused (0) while a
+    /// download runs.
+    @discardableResult
+    public func remove(_ package: ModelPackage) -> Int64 {
+        guard !state.isDownloading else { return 0 }
+        let freed = removeFiles(of: package.artifacts)
+        modelsRemoved?()
+        return freed
+    }
+
     /// Delete every downloaded artifact; returns the freed space label.
+    public func removeDownloadedModels() -> String {
+        let freed = removeFiles(of: lock.artifacts)
+        if freed >= 1_000_000_000 {
+            return String(format: "%.1f GB freed", Double(freed) / 1_000_000_000)
+        }
+        return String(format: "%.0f MB freed", Double(freed) / 1_000_000)
+    }
+
     /// Each artifact's real paths: the installed file, or the directory its
     /// archive extracted (inside `dest`, never `dest` itself: Parakeet's
     /// `dest` is the shared `voice/` folder), plus any staged/partial file.
     /// An archive's `dest` folder is removed afterwards only if empty.
-    public func removeDownloadedModels() -> String {
+    private func removeFiles(of artifacts: [ModelArtifact]) -> Int64 {
         var freed: Int64 = 0
         let fileManager = FileManager.default
         let root = modelsRoot
-        for artifact in lock.artifacts {
-            let targets = [
+        for artifact in artifacts {
+            var targets = [
                 manager.installedURL(artifact, modelsRoot: root),
                 manager.stagedURL(for: artifact, modelsRoot: root),
             ]
+            if artifact.group == "model" {
+                // What the runtime compiled from the model, over 1 GB; it is
+                // named after the file's date, so a new download never uses it.
+                targets.append(root.appendingPathComponent("litert-cache"))
+                state.setPrepareDone(false)
+            }
+            installedCache[artifact.id] = nil
+            state.setDownloadStatus(.pending, for: artifact.id)
             for target in targets {
                 guard fileManager.fileExists(atPath: target.path) else { continue }
                 let isDirectory = (try? target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
@@ -323,7 +388,7 @@ public final class OnboardingController {
         }
         // Archive `dest` folders left empty (e.g. voice/sherpa-onnx, then
         // voice/ itself once its last artifact is gone), deepest first.
-        let archiveDests = lock.artifacts.filter { $0.archive != nil }
+        let archiveDests = artifacts.filter { $0.archive != nil }
             .map { manager.destination($0, modelsRoot: root) }
         let candidates = Set(archiveDests + archiveDests.map { $0.deletingLastPathComponent() })
             .filter { $0.standardizedFileURL != root.standardizedFileURL }
@@ -333,10 +398,7 @@ public final class OnboardingController {
                 try? fileManager.removeItem(at: directory)
             }
         }
-        if freed >= 1_000_000_000 {
-            return String(format: "%.1f GB freed", Double(freed) / 1_000_000_000)
-        }
-        return String(format: "%.0f MB freed", Double(freed) / 1_000_000)
+        return freed
     }
 
     private func directorySize(at url: URL) -> Int64 {

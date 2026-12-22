@@ -114,8 +114,8 @@ a first-time user through:
 1. **Welcome** — what the agent is and what stays on the Mac.
 2. **Download** — the required Gemma 4 E2B Core AI model (~3.2 GB), then
    choose the recommended Parakeet voice model (~500 MB) or skip voice for
-   now. Only selected files download; "Manage downloads…" in the Skyfall menu
-   or Settings reopens this choice later. Downloads use the URLs and SHA-256
+   now. Only selected files download; Settings › Models
+   downloads, resumes or removes each model later. Downloads use the URLs and SHA-256
    hashes pinned in `config/models.lock`, with resume, checksum verification
    and disk-space checks.
 3. **Prepare** — first-run device compilation (~25 s cold, cached after).
@@ -134,7 +134,7 @@ irreversible actions always confirm, except with "never ask"), what to do when S
 (ask for each app, the default; only show; allow in all apps; never ask, which
 turns every confirmation off) with the list of
 apps always allowed, the voice-input toggle, a last/recent-median response
-readout, model management ("Manage downloads…", "Remove downloaded models…") and the fixed
+readout, model management (download, pause, resume and remove for each model) and the fixed
 shortcut list. A red dot on the bar means every app is allowed.
 It also has the update check: at launch and once a day Skyfall asks GitHub for a
 newer release, and installs it only after a click on Update and Relaunch. During a request
@@ -326,7 +326,7 @@ speech end → preview 2393.1 → 336.5 ms (round 10b); a stable partial that
 already completes the request closes the segment before the 300 ms silence
 threshold (early endpoint). When the voice models are missing or the default
 input is digitally silent, the bar names the missing part or the input device
-and points to "Manage downloads…" or Sound settings.
+and points to Settings › Models or Sound settings.
 
 ## Benchmarks
 

@@ -1,0 +1,697 @@
+import AppKit
+import SkyfallCore
+import SkyfallOnboarding
+import SkyfallSession
+import SwiftUI
+
+// MARK: - Settings
+
+/// The tabs of the Settings window, in toolbar order.
+enum SettingsTab: CaseIterable {
+    case general, actions, voice, models, about
+
+    static let width: CGFloat = 540
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .actions: return "Actions"
+        case .voice: return "Voice"
+        case .models: return "Models"
+        case .about: return "About"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape"
+        case .actions: return "cursorarrow.click.2"
+        case .voice: return "mic"
+        case .models: return "cpu"
+        case .about: return "info.circle"
+        }
+    }
+
+    var height: CGFloat {
+        switch self {
+        case .general: return 470
+        case .actions: return 470
+        case .voice: return 540
+        case .models: return 470
+        case .about: return 410
+        }
+    }
+}
+
+/// Settings window preferences.
+@MainActor
+final class SettingsController {
+    private var window: NSWindow?
+    private let tabs = NSTabViewController()
+    private var hosts: [SettingsTab: NSHostingController<SettingsPane>] = [:]
+
+    var threshold: Double = UserDefaults.standard.object(forKey: "skyfall.confidenceThreshold") as? Double ?? 0.5 {
+        didSet { UserDefaults.standard.set(threshold, forKey: "skyfall.confidenceThreshold") }
+    }
+    var micEnabled: Bool = true
+    var speakReplies: Bool = VoiceSettings().speakReplies {
+        didSet {
+            var settings = VoiceSettings()
+            settings.speakReplies = speakReplies
+        }
+    }
+    var confirmAppLaunches = UserDefaults.standard.bool(forKey: "skyfall.confirmAppLaunches") {
+        didSet { UserDefaults.standard.set(confirmAppLaunches, forKey: "skyfall.confirmAppLaunches") }
+    }
+    var confirmRoutineActions = UserDefaults.standard.bool(forKey: "skyfall.confirmRoutineActions") {
+        didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
+    }
+    var policy: ActingPolicy = LiveSettings().policy
+    var demoMode = false
+    var holdToTalk: Bool = VoiceSettings().holdToTalk {
+        didSet {
+            var settings = VoiceSettings()
+            settings.activation = holdToTalk ? .holdToTalk : .handsFree
+        }
+    }
+    var voiceEngine: VoiceEngineKind = VoiceSettings().engine {
+        didSet {
+            var settings = VoiceSettings()
+            settings.engine = voiceEngine
+        }
+    }
+    var customWordsText: String = (try? String(contentsOf: CustomWords.fileURL(), encoding: .utf8)) ?? ""
+    var lastActionMs: Double?
+    var medianActionMs: Double?
+    var onThresholdChange: ((Double) -> Void)?
+    var onMicToggle: ((Bool) -> Void)?
+    var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
+    var onPolicyChange: ((ActingPolicy) -> Void)?
+    var onCheckForUpdates: (() -> Void)?
+    var onHoldToTalkChange: ((Bool) -> Void)?
+    var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
+    var onCustomWordsChange: ((String) -> Void)?
+    /// Setup and the downloaded models (nil when the app launched without
+    /// onboarding, e.g. demo/focus-test).
+    var models: OnboardingController?
+
+    /// The window a one-time explanation sheet attaches to.
+    var sheetWindow: NSWindow? {
+        window
+    }
+
+    /// Every tab shows the current values, also the ones not on screen.
+    func refresh() {
+        for (tab, host) in hosts { host.rootView = makePane(tab) }
+    }
+
+    /// The tab the window shows, now or when it opens.
+    func select(_ tab: SettingsTab) {
+        makeWindowIfNeeded()
+        tabs.selectedTabViewItemIndex = SettingsTab.allCases.firstIndex(of: tab) ?? 0
+    }
+
+    func show() {
+        makeWindowIfNeeded()
+        models?.reconcileStatuses()
+        refresh()
+        guard let window else { return }
+        WindowPresence.track(window)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWindowIfNeeded() {
+        guard window == nil else { return }
+        tabs.tabStyle = .toolbar
+        for tab in SettingsTab.allCases {
+            let host = NSHostingController(rootView: makePane(tab))
+            // A fixed size for each tab: longer content scrolls.
+            host.sizingOptions = []
+            host.preferredContentSize = NSSize(width: SettingsTab.width, height: tab.height)
+            host.title = tab.title
+            hosts[tab] = host
+            let item = NSTabViewItem(viewController: host)
+            item.label = tab.title
+            item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil)
+            tabs.addTabViewItem(item)
+        }
+        let window = NSWindow(contentViewController: tabs)
+        window.styleMask = [.titled, .closable]
+        window.toolbarStyle = .preference
+        window.isReleasedWhenClosed = false
+        window.center()
+        self.window = window
+    }
+
+    private func makePane(_ tab: SettingsTab) -> SettingsPane {
+        SettingsPane(
+            tab: tab,
+            threshold: Binding(get: { self.threshold }, set: {
+                self.threshold = $0
+                self.onThresholdChange?($0)
+                self.refresh()
+            }),
+            micEnabled: Binding(get: { self.micEnabled }, set: {
+                self.micEnabled = $0
+                self.onMicToggle?($0)
+                self.refresh()
+            }),
+            speakReplies: Binding(get: { self.speakReplies }, set: {
+                self.speakReplies = $0
+                // The controller is a plain class: without an explicit
+                // refresh the switch would not repaint and would snap back.
+                self.refresh()
+            }),
+            confirmAppLaunches: Binding(get: { self.confirmAppLaunches }, set: {
+                self.confirmAppLaunches = $0
+                self.onConfirmationPreferencesChange?($0, self.confirmRoutineActions)
+                self.refresh()
+            }),
+            confirmRoutineActions: Binding(get: { self.confirmRoutineActions }, set: {
+                self.confirmRoutineActions = $0
+                self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
+                self.refresh()
+            }),
+            policy: Binding(get: { self.policy }, set: { self.onPolicyChange?($0) }),
+            allowedApps: LiveSettings().allowedApps,
+            onRemoveAllowedApp: { [weak self] bundleId in
+                LiveSettings().removeAllowedApp(bundleId: bundleId)
+                self?.refresh()
+            },
+            checksForUpdates: Binding(get: { UpdateModel.checksAutomatically }, set: {
+                UpdateModel.checksAutomatically = $0
+                self.refresh()
+            }),
+            onCheckForUpdates: { [weak self] in self?.onCheckForUpdates?() },
+            holdToTalk: Binding(get: { self.holdToTalk }, set: {
+                self.holdToTalk = $0
+                self.onHoldToTalkChange?($0)
+                self.refresh()
+            }),
+            voiceEngine: Binding(get: { self.voiceEngine }, set: {
+                self.voiceEngine = $0
+                self.onVoiceEngineChange?($0)
+                self.refresh()
+            }),
+            customWordsText: Binding(get: { self.customWordsText }, set: {
+                self.customWordsText = $0
+                self.onCustomWordsChange?($0)
+            }),
+            lastActionMs: lastActionMs,
+            medianActionMs: medianActionMs,
+            demoMode: demoMode,
+            library: models
+        )
+    }
+}
+
+private struct DemoAppEntry: Identifiable {
+    let name: String
+    let bundleId: String
+    var id: String { bundleId }
+    var icon: NSImage? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else { return nil }
+        return NSWorkspace.shared.icon(forFile: url.path)
+    }
+}
+
+/// One tab of the Settings window.
+private struct SettingsPane: View {
+    let tab: SettingsTab
+    @Binding var threshold: Double
+    @Binding var micEnabled: Bool
+    @Binding var speakReplies: Bool
+    @Binding var confirmAppLaunches: Bool
+    @Binding var confirmRoutineActions: Bool
+    @Binding var policy: ActingPolicy
+    let allowedApps: [String: String]
+    let onRemoveAllowedApp: (String) -> Void
+    @Binding var checksForUpdates: Bool
+    let onCheckForUpdates: () -> Void
+    @Binding var holdToTalk: Bool
+    @Binding var voiceEngine: VoiceEngineKind
+    @Binding var customWordsText: String
+    let lastActionMs: Double?
+    let medianActionMs: Double?
+    let demoMode: Bool
+    let library: OnboardingController?
+
+    @State private var advancedThreshold = false
+
+    private let demoApps = [
+        DemoAppEntry(name: "Finder", bundleId: "com.apple.finder"),
+        DemoAppEntry(name: "Safari", bundleId: "com.apple.Safari"),
+        DemoAppEntry(name: "Mail", bundleId: "com.apple.mail"),
+        DemoAppEntry(name: "Calendar", bundleId: "com.apple.iCal"),
+        DemoAppEntry(name: "Music", bundleId: "com.apple.Music"),
+        DemoAppEntry(name: "Maps", bundleId: "com.apple.Maps"),
+        DemoAppEntry(name: "Notes", bundleId: "com.apple.Notes"),
+        DemoAppEntry(name: "Photos", bundleId: "com.apple.Photos"),
+    ]
+
+    private var preset: String {
+        if threshold >= 0.65 { return "Cautious" }
+        if threshold <= 0.35 { return "Faster" }
+        return "Balanced"
+    }
+
+    var body: some View {
+        Form {
+            switch tab {
+            case .general: general
+            case .actions: actions
+            case .voice: voice
+            case .models: models
+            case .about: about
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: General
+
+    @ViewBuilder
+    private var general: some View {
+        if demoMode { demo }
+        Section("Suggestions") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Choose how readily Skyfall accepts a model suggestion.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    presetButton("Cautious", value: 0.7, detail: "More fallbacks")
+                    presetButton("Balanced", value: 0.5, detail: "Recommended")
+                    presetButton("Faster", value: 0.3, detail: "Fewer fallbacks")
+                }
+            }
+            DisclosureGroup("Advanced confidence setting", isExpanded: $advancedThreshold) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Slider(value: $threshold, in: 0.3...0.95, step: 0.05)
+                            .labelsHidden()
+                            .accessibilityLabel("Confidence")
+                        Text(String(format: "%.2f", threshold))
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+                    Text("Higher values make Skyfall ask or fall back more often.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        Section("Shortcuts") {
+            LabeledContent("Type a request…", value: "Menu: Type a request…")
+            LabeledContent("Hold to talk", value: "⌥Space")
+            LabeledContent("Cancel request", value: "Esc Esc (twice within 600 ms)")
+            LabeledContent("Global stop", value: "⇧⌘Esc · Esc while acting")
+            LabeledContent("History", value: "Menu: History…")
+        }
+    }
+
+    private var demo: some View {
+        Section {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 4), spacing: 16) {
+                ForEach(demoApps) { app in
+                    VStack(spacing: 6) {
+                        if let icon = app.icon {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .frame(width: 44, height: 44)
+                        }
+                        Text(app.name)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        } header: {
+            Text("Demo")
+            Text("Sample apps Skyfall can open and control while you try it out.")
+        }
+    }
+
+    // MARK: Actions
+
+    @ViewBuilder
+    private var actions: some View {
+        Section {
+            Picker("When Skyfall finds an action", selection: $policy) {
+                ForEach(ActingPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            if policy == .neverAsk {
+                Label(
+                    "Skyfall sends, deletes and buys without asking, also when it misheard you or picked the wrong button.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.red)
+            }
+        } header: {
+            Text("When Skyfall finds an action")
+        } footer: {
+            footnote("Move the mouse or press a key to pause Skyfall. ⇧⌘Esc stops it.", symbol: "hand.raised")
+        }
+        if policy == .ask, !allowedApps.isEmpty {
+            Section("Always allowed") {
+                ForEach(allowedApps.sorted { $0.value < $1.value }, id: \.key) { bundleId, name in
+                    LabeledContent(name) {
+                        Button("Remove") { onRemoveAllowedApp(bundleId) }
+                            .controlSize(.small)
+                            .accessibilityLabel("Stop allowing \(name)")
+                    }
+                }
+            }
+        }
+        Section {
+            Group {
+                Toggle("Opening or switching apps", isOn: $confirmAppLaunches)
+                Toggle("Routine clicks, typing, and scrolling", isOn: $confirmRoutineActions)
+            }
+            .disabled(policy == .neverAsk)
+        } header: {
+            Text("Also ask before")
+        } footer: {
+            if policy == .neverAsk {
+                footnote("Off, because Skyfall is set to never ask.", symbol: "lock.open")
+            } else {
+                footnote("Potentially irreversible actions always require confirmation, including deleting, sending, buying, or publishing. So do changing a default, giving a permission, or installing something you did not ask for.", symbol: "lock.shield")
+            }
+        }
+    }
+
+    // MARK: Voice
+
+    @ViewBuilder
+    private var voice: some View {
+        Section("Listening") {
+            Toggle("Voice input", isOn: $micEnabled)
+            Toggle(isOn: $holdToTalk) {
+                Text("Hold ⌥Space to talk")
+                Text("Hands-free listening stays on unless this is enabled. Hold Option-Space while you speak.")
+            }
+            Picker(selection: $voiceEngine) {
+                ForEach(VoiceEngineKind.allCases, id: \.self) { kind in
+                    Text(kind.displayName).tag(kind)
+                }
+            } label: {
+                Text("Speech engine")
+                Text(voiceEngine.detail)
+            }
+            .pickerStyle(.menu)
+        }
+        Section("Replies") {
+            Toggle(isOn: $speakReplies) {
+                Text("Speak replies")
+                Text("Skyfall reads its answers out loud with the system voice.")
+            }
+        }
+        Section {
+            TextEditor(text: $customWordsText)
+                .font(.system(.callout, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .frame(height: 88)
+                .accessibilityLabel("Speech corrections")
+        } header: {
+            Text("Speech corrections")
+        } footer: {
+            footnote("One correction per line, as misheard = replacement. Stored on this Mac.")
+        }
+    }
+
+    // MARK: Models
+
+    @ViewBuilder
+    private var models: some View {
+        if let library {
+            ModelsSections(controller: library, state: library.state)
+        } else {
+            Section("Downloads") {
+                Text("Models are not used in the demo.").foregroundStyle(.secondary)
+            }
+        }
+        Section {
+            if let lastActionMs, let medianActionMs {
+                LabeledContent("Last response", value: duration(lastActionMs))
+                LabeledContent("Recent median", value: duration(medianActionMs))
+            } else {
+                Text("Response times will appear after Skyfall handles a request.")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Performance")
+        } footer: {
+            if lastActionMs != nil {
+                footnote("Measured from request start to proposed action. Recent median uses up to 10 requests this session.")
+            }
+        }
+    }
+
+    // MARK: About
+
+    @ViewBuilder
+    private var about: some View {
+        Section {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 56, height: 56)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Skyfall").font(.title2.weight(.semibold))
+                    if let version = UpdateModel.installedVersion {
+                        Text("Version \(version)").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        Section("Updates") {
+            Toggle(isOn: $checksForUpdates) {
+                Text("Check for updates automatically")
+                Text("When it starts and once a day, Skyfall asks GitHub for a newer version. It installs one only when you say so.")
+            }
+            LabeledContent("Check for a new version") {
+                Button("Check Now") { onCheckForUpdates() }
+            }
+        }
+        if let library {
+            Section("Setup") {
+                LabeledContent {
+                    Button("Run Again…") { library.rerun() }
+                        .accessibilityLabel("Run onboarding again")
+                } label: {
+                    Text("Onboarding")
+                    Text("Go through the first steps again: models, permissions and a practice request.")
+                }
+            }
+        }
+    }
+
+    // MARK: Pieces
+
+    private func presetButton(_ title: String, value: Double, detail: String) -> some View {
+        Button {
+            threshold = value
+        } label: {
+            VStack(spacing: 4) {
+                Text(title).font(.callout.weight(.medium))
+                Text(detail).font(.caption2).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(preset == title ? Color.accentColor.opacity(0.14) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(preset == title ? Color.accentColor : Color.secondary.opacity(0.25)))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(preset == title ? .isSelected : [])
+    }
+
+    /// The small print under a section.
+    private func footnote(_ text: String, symbol: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+            Text(text)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func duration(_ milliseconds: Double) -> String {
+        milliseconds >= 1_000
+            ? String(format: "%.1f s", milliseconds / 1_000)
+            : String(format: "%.0f ms", milliseconds)
+    }
+}
+
+/// The download rows of the Models tab, one section per package.
+private struct ModelsSections: View {
+    let controller: OnboardingController
+    /// Downloads publish here, from Settings and from setup alike.
+    @ObservedObject var state: OnboardingState
+    @State private var removing: ModelPackage?
+
+    var body: some View {
+        ForEach(controller.packages) { package in
+            Section(package.kind == .language ? "Language model" : "Voice model") {
+                row(package, status: controller.status(of: package))
+            }
+        }
+        .alert(
+            "Remove \(removing.map(title) ?? "")?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { package in
+            Button("Remove", role: .destructive) { controller.remove(package) }
+            Button("Cancel", role: .cancel) {}
+        } message: { package in
+            Text(package.kind == .language
+                 ? "Skyfall cannot understand most requests without it. Getting it back is a \(size(package.bytes)) download."
+                 : "Parakeet speech recognition stops working. Getting it back is a \(size(package.bytes)) download.")
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ package: ModelPackage, status: ModelPackageStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title(package))
+                    Text(package.kind == .language
+                         ? "Understands your requests. Skyfall needs it."
+                         : "For the Parakeet speech engine. Apple SpeechAnalyzer needs no download.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                actions(package, status: status)
+            }
+            switch status {
+            case .downloading(let received):
+                ProgressView(value: Double(received), total: Double(max(package.bytes, 1)))
+                    .accessibilityLabel("\(title(package)) download")
+            case .finishing:
+                ProgressView().progressViewStyle(.linear)
+                    .accessibilityLabel("Checking \(title(package))")
+            default:
+                EmptyView()
+            }
+            HStack(spacing: 8) {
+                statusLine(package, status: status)
+                Spacer()
+                licenses(package)
+            }
+            .font(.caption)
+        }
+        if needsTerms(package), status != .installed {
+            Toggle("I accept the \(package.artifacts.first?.license ?? "") license", isOn: Binding(
+                get: { state.acceptedTerms }, set: { state.setAcceptedTerms($0) }
+            ))
+            .toggleStyle(.checkbox)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ package: ModelPackage, status: ModelPackageStatus) -> some View {
+        let name = title(package)
+        let blocked = needsTerms(package) && !state.acceptedTerms
+        switch status {
+        case .notInstalled:
+            Button("Download") { controller.startDownload(package) }
+                .disabled(blocked)
+                .accessibilityLabel("Download \(name)")
+        case .queued:
+            Button("Cancel") { controller.cancelQueued(package) }
+                .accessibilityLabel("Cancel the \(name) download")
+        case .partial, .failed:
+            Button("Discard") { controller.remove(package) }
+                .disabled(state.isDownloading)
+                .accessibilityLabel("Discard the \(name) download")
+            Button(isFailed(status) ? "Try Again" : "Resume") { controller.startDownload(package) }
+                .disabled(blocked)
+                .accessibilityLabel("Resume the \(name) download")
+        case .downloading, .finishing:
+            Button("Pause") { controller.manager.pause() }
+                .disabled(status == .finishing)
+                .accessibilityLabel("Pause the \(name) download")
+        case .installed:
+            Button("Remove…") { removing = package }
+                .disabled(state.isDownloading)
+                .accessibilityLabel("Remove \(name)")
+        }
+    }
+
+    @ViewBuilder
+    private func statusLine(_ package: ModelPackage, status: ModelPackageStatus) -> some View {
+        switch status {
+        case .notInstalled:
+            Text("Not downloaded · \(size(package.bytes))").foregroundStyle(.secondary)
+        case .queued:
+            Text("Waiting for the other download · \(size(package.bytes))").foregroundStyle(.secondary)
+        case .downloading(let received):
+            Text(progressText(package, received: received)).foregroundStyle(.secondary).monospacedDigit()
+        case .finishing:
+            Text("Checking and installing…").foregroundStyle(.secondary)
+        case .partial(let received):
+            Text("Paused · \(size(received)) of \(size(package.bytes))").foregroundStyle(.secondary)
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        case .installed:
+            Label("Installed · \(size(package.bytes))", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        }
+    }
+
+    @ViewBuilder
+    private func licenses(_ package: ModelPackage) -> some View {
+        if package.artifacts.count == 1, let only = package.artifacts.first, let url = URL(string: only.licenseURL) {
+            Link("License", destination: url)
+        } else {
+            Menu("Licenses") {
+                ForEach(package.artifacts) { artifact in
+                    if let url = URL(string: artifact.licenseURL) {
+                        Link("\(artifact.name): \(artifact.license)", destination: url)
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+    }
+
+    private func progressText(_ package: ModelPackage, received: Int64) -> String {
+        var parts = ["\(size(received)) of \(size(package.bytes))"]
+        let live = package.artifacts.compactMap { state.downloadProgress[$0.id] }.first {
+            $0.received < ($0.total ?? 0)
+        }
+        if let live, live.bytesPerSecond > 0 {
+            parts.append(String(format: "%.0f MB/s", live.bytesPerSecond / 1_000_000))
+            let left = Double(package.bytes - received) / live.bytesPerSecond
+            parts.append(left < 60 ? "less than a minute left" : "about \(Int((left / 60).rounded(.up))) min left")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func needsTerms(_ package: ModelPackage) -> Bool { package.kind == .language }
+
+    private func isFailed(_ status: ModelPackageStatus) -> Bool {
+        if case .failed = status { return true }
+        return false
+    }
+
+    private func title(_ package: ModelPackage) -> String {
+        package.kind == .language ? "Gemma 4 E2B Skyfall" : "Parakeet"
+    }
+
+    private func size(_ bytes: Int64) -> String {
+        bytes >= 1_000_000_000
+            ? String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
+            : String(format: "%.0f MB", Double(bytes) / 1_000_000)
+    }
+}

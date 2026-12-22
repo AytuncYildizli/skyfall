@@ -14,6 +14,14 @@
 - **Answers appear as they are written:** the first words of an answer show after
   about 0.3 s instead of 2 s (M4 Pro, a question about a web page). The whole
   answer takes as long as before.
+- **Settings in tabs:** General, Actions, Voice, Models and About replace the one
+  long page.
+- **Models in Settings:** each model has its own Download, Pause, Resume and Remove.
+  A second download waits for the first.
+  Remove asks first, and setup no longer calls a removed model installed.
+- **Shorter menu:** "Manage downloads…" is gone and "Run onboarding again…" moved to
+  Settings › About.
+- **Fix (typing):** "Type a request…" puts the cursor in the field right away.
 
 ## 0.2.6 — 2026-12-22
 

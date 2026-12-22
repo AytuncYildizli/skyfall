@@ -452,12 +452,17 @@ final class RequestFieldController {
     }
 
     func open(above panelController: PanelController) {
+        if panel.isVisible {
+            // Already open: only take the keyboard back.
+            focusField()
+            return
+        }
         previousFrontmost = NSWorkspace.shared.frontmostApplication
         place(above: panelController)
         // A non-activating panel can become key without activating the app:
         // the field takes key status, Finder stays frontmost.
         panel.orderFrontRegardless()
-        panel.makeKey()
+        focusField()
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible else { return event }
@@ -482,6 +487,13 @@ final class RequestFieldController {
         }
         previousFrontmost?.activate()
         previousFrontmost = nil
+    }
+
+    /// Key status alone leaves the panel as first responder, and typing
+    /// would go nowhere until a click.
+    private func focusField() {
+        panel.makeKey()
+        panel.makeFirstResponder(field)
     }
 
     /// Keep the field glued to the bar while the HUD is dragged.
@@ -519,432 +531,6 @@ private struct FieldBackdrop: View {
                     .strokeBorder(.separator, lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-    }
-}
-
-// MARK: - Settings
-
-/// Settings window preferences.
-@MainActor
-final class SettingsController {
-    private var window: NSWindow?
-    private var host: NSHostingView<SettingsView>?
-
-    var threshold: Double = UserDefaults.standard.object(forKey: "skyfall.confidenceThreshold") as? Double ?? 0.5 {
-        didSet { UserDefaults.standard.set(threshold, forKey: "skyfall.confidenceThreshold") }
-    }
-    var micEnabled: Bool = true
-    var speakReplies: Bool = VoiceSettings().speakReplies {
-        didSet {
-            var settings = VoiceSettings()
-            settings.speakReplies = speakReplies
-        }
-    }
-    var confirmAppLaunches = UserDefaults.standard.bool(forKey: "skyfall.confirmAppLaunches") {
-        didSet { UserDefaults.standard.set(confirmAppLaunches, forKey: "skyfall.confirmAppLaunches") }
-    }
-    var confirmRoutineActions = UserDefaults.standard.bool(forKey: "skyfall.confirmRoutineActions") {
-        didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
-    }
-    var policy: ActingPolicy = LiveSettings().policy
-    var demoMode = false
-    var holdToTalk: Bool = VoiceSettings().holdToTalk {
-        didSet {
-            var settings = VoiceSettings()
-            settings.activation = holdToTalk ? .holdToTalk : .handsFree
-        }
-    }
-    var voiceEngine: VoiceEngineKind = VoiceSettings().engine {
-        didSet {
-            var settings = VoiceSettings()
-            settings.engine = voiceEngine
-        }
-    }
-    var customWordsText: String = (try? String(contentsOf: CustomWords.fileURL(), encoding: .utf8)) ?? ""
-    var lastActionMs: Double?
-    var medianActionMs: Double?
-    var onThresholdChange: ((Double) -> Void)?
-    var onMicToggle: ((Bool) -> Void)?
-    var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
-    var onPolicyChange: ((ActingPolicy) -> Void)?
-    var onCheckForUpdates: (() -> Void)?
-    var onHoldToTalkChange: ((Bool) -> Void)?
-    var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
-    var onCustomWordsChange: ((String) -> Void)?
-    /// Round 9: onboarding re-run and model removal (nil when the app
-    /// launched without onboarding, e.g. demo/focus-test).
-    var onRerunOnboarding: (() -> Void)?
-    var onRemoveModels: (() -> String)?
-    var removalMessage: String?
-
-    /// The window a one-time explanation sheet attaches to.
-    var sheetWindow: NSWindow? {
-        window
-    }
-
-    func refresh() {
-        host?.rootView = makeView()
-    }
-
-    func show() {
-        if let window {
-            host?.rootView = makeView()
-            WindowPresence.track(window)
-            window.makeKeyAndOrderFront(nil)
-            return
-        }
-        let host = NSHostingView(rootView: makeView())
-        self.host = host
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 740),
-            styleMask: [.titled, .closable],
-            backing: .buffered, defer: true
-        )
-        window.title = "Skyfall Settings"
-        window.contentView = host
-        window.isReleasedWhenClosed = false
-        window.center()
-        self.window = window
-        WindowPresence.track(window)
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    private func makeView() -> SettingsView {
-        let view = SettingsView(
-            threshold: Binding(get: { self.threshold }, set: {
-                self.threshold = $0
-                self.onThresholdChange?($0)
-            }),
-            micEnabled: Binding(get: { self.micEnabled }, set: {
-                self.micEnabled = $0
-                self.onMicToggle?($0)
-                self.refresh()
-            }),
-            speakReplies: Binding(get: { self.speakReplies }, set: {
-                self.speakReplies = $0
-                // The controller is a plain class: without an explicit
-                // refresh the switch would not repaint and would snap back.
-                self.refresh()
-            }),
-            confirmAppLaunches: Binding(get: { self.confirmAppLaunches }, set: {
-                self.confirmAppLaunches = $0
-                self.onConfirmationPreferencesChange?($0, self.confirmRoutineActions)
-                self.refresh()
-            }),
-            confirmRoutineActions: Binding(get: { self.confirmRoutineActions }, set: {
-                self.confirmRoutineActions = $0
-                self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
-                self.refresh()
-            }),
-            policy: Binding(get: { self.policy }, set: { self.onPolicyChange?($0) }),
-            allowedApps: LiveSettings().allowedApps,
-            onRemoveAllowedApp: { [weak self] bundleId in
-                LiveSettings().removeAllowedApp(bundleId: bundleId)
-                self?.refresh()
-            },
-            checksForUpdates: Binding(get: { UpdateModel.checksAutomatically }, set: {
-                UpdateModel.checksAutomatically = $0
-                self.refresh()
-            }),
-            onCheckForUpdates: { [weak self] in self?.onCheckForUpdates?() },
-            holdToTalk: Binding(get: { self.holdToTalk }, set: {
-                self.holdToTalk = $0
-                self.onHoldToTalkChange?($0)
-                self.refresh()
-            }),
-            voiceEngine: Binding(get: { self.voiceEngine }, set: {
-                self.voiceEngine = $0
-                self.onVoiceEngineChange?($0)
-                self.refresh()
-            }),
-            customWordsText: Binding(get: { self.customWordsText }, set: {
-                self.customWordsText = $0
-                self.onCustomWordsChange?($0)
-            }),
-            lastActionMs: lastActionMs,
-            medianActionMs: medianActionMs,
-            demoMode: demoMode,
-            removalMessage: Binding(get: { self.removalMessage }, set: {
-                self.removalMessage = $0
-            }),
-            onRerunOnboarding: { [weak self] in self?.onRerunOnboarding?() },
-            onRemoveModels: { [weak self] in
-                guard let self else { return nil }
-                let message = self.onRemoveModels?()
-                self.removalMessage = message
-                return message
-            }
-        )
-        return view
-    }
-}
-
-private struct DemoAppEntry: Identifiable {
-    let name: String
-    let bundleId: String
-    var id: String { bundleId }
-    var icon: NSImage? {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else { return nil }
-        return NSWorkspace.shared.icon(forFile: url.path)
-    }
-}
-
-private struct SettingsView: View {
-    @Binding var threshold: Double
-    @Binding var micEnabled: Bool
-    @Binding var speakReplies: Bool
-    @Binding var confirmAppLaunches: Bool
-    @Binding var confirmRoutineActions: Bool
-    @Binding var policy: ActingPolicy
-    let allowedApps: [String: String]
-    let onRemoveAllowedApp: (String) -> Void
-    @Binding var checksForUpdates: Bool
-    let onCheckForUpdates: () -> Void
-    @Binding var holdToTalk: Bool
-    @Binding var voiceEngine: VoiceEngineKind
-    @Binding var customWordsText: String
-    let lastActionMs: Double?
-    let medianActionMs: Double?
-    let demoMode: Bool
-    private let demoApps = [
-        DemoAppEntry(name: "Finder", bundleId: "com.apple.finder"),
-        DemoAppEntry(name: "Safari", bundleId: "com.apple.Safari"),
-        DemoAppEntry(name: "Mail", bundleId: "com.apple.mail"),
-        DemoAppEntry(name: "Calendar", bundleId: "com.apple.iCal"),
-        DemoAppEntry(name: "Music", bundleId: "com.apple.Music"),
-        DemoAppEntry(name: "Maps", bundleId: "com.apple.Maps"),
-        DemoAppEntry(name: "Notes", bundleId: "com.apple.Notes"),
-        DemoAppEntry(name: "Photos", bundleId: "com.apple.Photos"),
-    ]
-    @Binding var removalMessage: String?
-    let onRerunOnboarding: () -> Void
-    let onRemoveModels: () -> String?
-
-    @State private var advancedThreshold = false
-
-    private var preset: String {
-        if threshold >= 0.65 { return "Cautious" }
-        if threshold <= 0.35 { return "Faster" }
-        return "Balanced"
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if demoMode {
-                    sectionTitle("Demo")
-                    Text("Sample apps Skyfall can open and control while you try it out.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 4), spacing: 16) {
-                        ForEach(demoApps) { app in
-                            VStack(spacing: 6) {
-                                if let icon = app.icon {
-                                    Image(nsImage: icon)
-                                        .resizable()
-                                        .frame(width: 44, height: 44)
-                                }
-                                Text(app.name)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    Divider()
-                }
-                sectionTitle("Behavior")
-                Text("Choose how readily Skyfall accepts a model suggestion.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    presetButton("Cautious", value: 0.7, detail: "More fallbacks")
-                    presetButton("Balanced", value: 0.5, detail: "Recommended")
-                    presetButton("Faster", value: 0.3, detail: "Fewer fallbacks")
-                }
-                DisclosureGroup("Advanced confidence setting", isExpanded: $advancedThreshold) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Slider(value: $threshold, in: 0.3...0.95, step: 0.05)
-                            Text(String(format: "%.2f", threshold))
-                                .font(.callout.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 42, alignment: .trailing)
-                        }
-                        Text("Higher values make Skyfall ask or fall back more often.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 6)
-                }
-                .font(.callout)
-
-                Divider()
-                sectionTitle("When Skyfall finds an action")
-                Picker("When Skyfall finds an action", selection: $policy) {
-                    ForEach(ActingPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.radioGroup)
-                .labelsHidden()
-                if policy == .neverAsk {
-                    Label(
-                        "Skyfall sends, deletes and buys without asking, also when it misheard you or picked the wrong button.",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                }
-                Label(
-                    "Move the mouse or press a key to pause Skyfall. ⇧⌘Esc stops it.",
-                    systemImage: "hand.raised"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                if policy == .ask, !allowedApps.isEmpty {
-                    Text("Always allowed")
-                        .font(.callout)
-                    ForEach(allowedApps.sorted { $0.value < $1.value }, id: \.key) { bundleId, name in
-                        HStack {
-                            Text(name)
-                            Spacer()
-                            Button("Remove") { onRemoveAllowedApp(bundleId) }
-                                .controlSize(.small)
-                                .accessibilityLabel("Stop allowing \(name)")
-                        }
-                    }
-                }
-
-                Divider()
-                sectionTitle("Confirm before")
-                Group {
-                    Toggle("Also ask before opening or switching apps", isOn: $confirmAppLaunches)
-                    Toggle("Also ask before routine clicks, typing, and scrolling", isOn: $confirmRoutineActions)
-                }
-                .disabled(policy == .neverAsk)
-                Label(policy == .neverAsk ? "Off, because Skyfall is set to never ask." : "Potentially irreversible actions always require confirmation, including deleting, sending, buying, or publishing. So do changing a default, giving a permission, or installing something you did not ask for.", systemImage: policy == .neverAsk ? "lock.open" : "lock.shield")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Divider()
-                sectionTitle("Voice")
-                Toggle("Voice input", isOn: $micEnabled)
-                Toggle("Speak replies", isOn: $speakReplies)
-                Text("Skyfall reads its answers out loud with the system voice.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Picker("Speech engine", selection: $voiceEngine) {
-                    ForEach(VoiceEngineKind.allCases, id: \.self) { kind in
-                        Text(kind.displayName).tag(kind)
-                    }
-                }
-                .pickerStyle(.menu)
-                Text(voiceEngine.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Toggle("Hold ⌥Space to talk", isOn: $holdToTalk)
-                Text("Hands-free listening stays on unless this is enabled. Hold Option-Space while you speak.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Speech corrections")
-                    .font(.callout)
-                TextEditor(text: $customWordsText)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(minHeight: 64, maxHeight: 88)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator, lineWidth: 1))
-                Text("One correction per line, as misheard = replacement. Stored on this Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Divider()
-                DisclosureGroup("Performance") {
-                    if let lastActionMs, let medianActionMs {
-                        HStack {
-                            metric("Last response", milliseconds: lastActionMs)
-                            Spacer()
-                            metric("Recent median", milliseconds: medianActionMs)
-                        }
-                        Text("Measured from request start to proposed action. Recent median uses up to 10 requests this session.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Response times will appear after Skyfall handles a request.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Divider()
-                sectionTitle("Models")
-                HStack(spacing: 10) {
-                    Button("Manage downloads…") { onRerunOnboarding() }
-                    Button("Remove downloaded models…") { _ = onRemoveModels() }
-                }
-                if let removalMessage {
-                    Text(removalMessage).font(.caption).foregroundStyle(.secondary)
-                }
-
-                Divider()
-                sectionTitle("Updates")
-                Toggle("Check for updates automatically", isOn: $checksForUpdates)
-                Text("When it starts and once a day, Skyfall asks GitHub for a newer version. It installs one only when you say so.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button("Check Now") { onCheckForUpdates() }
-                    if let version = UpdateModel.installedVersion {
-                        Text("Version \(version)").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-
-                Divider()
-                sectionTitle("Shortcuts")
-                shortcutRow("Type a request…", "Menu: Type a request…")
-                shortcutRow("Hold to talk", "⌥Space")
-                shortcutRow("Cancel request", "Esc Esc (twice within 600 ms)")
-                shortcutRow("Global stop", "⇧⌘Esc · Esc while acting")
-                shortcutRow("History", "Menu: History…")
-            }
-            .padding(20)
-        }
-        .frame(width: 500, height: 740)
-    }
-
-    private func presetButton(_ title: String, value: Double, detail: String) -> some View {
-        Button {
-            threshold = value
-        } label: {
-            VStack(spacing: 4) {
-                Text(title).font(.callout.weight(.medium))
-                Text(detail).font(.caption2).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(preset == title ? Color.accentColor.opacity(0.14) : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(preset == title ? Color.accentColor : Color.secondary.opacity(0.25)))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title).font(.headline)
-    }
-
-    private func metric(_ title: String, milliseconds: Double) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(milliseconds >= 1_000
-                 ? String(format: "%.1f s", milliseconds / 1_000)
-                 : String(format: "%.0f ms", milliseconds))
-                .font(.title3.monospacedDigit().weight(.medium))
-        }
-    }
-
-    private func shortcutRow(_ action: String, _ keys: String) -> some View {
-        HStack {
-            Text(action).font(.callout)
-            Spacer()
-            Text(keys).font(.caption).foregroundStyle(.secondary)
-        }
     }
 }
 
@@ -1207,8 +793,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             startSession(demo: demo || focusTest)
         }
-        // Onboarding first: the status menu offers "Run onboarding again…"
-        // and "Manage downloads…" only when the controller exists.
         installOnboarding()
         installMenuBar()
         installUpdates()
@@ -1632,10 +1216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
-        if onboarding != nil {
-            menu.addItem(withTitle: "Manage downloads…", action: #selector(manageDownloads), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Run onboarding again…", action: #selector(rerunOnboarding), keyEquivalent: "").target = self
-        }
         menu.addItem(.separator())
         let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
@@ -1721,6 +1301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             applyPolicy(policy)
             return
         }
+        settings.select(.actions)
         openSettings()
         let alert = NSAlert()
         if policy == .neverAsk {
@@ -1831,19 +1412,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (self?.driver as? RealSession)?.submitRequest(text, previewOnly: true)
         }
         controller.openSettings = { [weak self] in self?.openSettings() }
-        controller.modelsInstalled = { [weak self] in self?.refreshVoice() }
+        controller.modelsInstalled = { [weak self] in
+            self?.refreshVoice()
+            // Setup warms the model itself, in its Prepare step.
+            if self?.onboarding?.isWindowVisible == false {
+                (self?.driver as? RealSession)?.warmModel()
+            }
+        }
+        // A new session: the old one keeps the removed model in memory.
+        controller.modelsRemoved = { [weak self] in
+            self?.stopRequest()
+            self?.startSession(demo: false)
+        }
         // An engine chosen in setup starts now, not at the next launch.
         state.$voiceEngine
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshVoice() }
             .store(in: &subscriptions)
-        settings.onRerunOnboarding = { [weak self] in
-            self?.onboarding?.show(startingAt: .download)
-        }
-        settings.onRemoveModels = { [weak self] in
-            self?.onboarding?.removeDownloadedModels() ?? "No models directory yet."
-        }
+        settings.models = controller
         if let step = controller.launchStep() { controller.show(startingAt: step) }
     }
 
@@ -1863,12 +1450,4 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.micEnabled { session?.setMicEnabled(true) }
     }
 
-    @objc private func rerunOnboarding() {
-        onboarding?.show()
-    }
-    /// The onboarding window at its download step: install or repair models
-    /// (the bar points here when voice models are missing).
-    @objc private func manageDownloads() {
-        onboarding?.show(startingAt: .download)
-    }
 }

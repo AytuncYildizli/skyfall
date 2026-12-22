@@ -25,10 +25,7 @@ public struct OnboardingRootView: View {
     @State private var current: OnboardingStep
     @State private var permissions: PermissionSnapshot
     @State private var screenRecordingRequested = false
-    @State private var progress: [String: DownloadProgress]
-    @State private var phase: DownloadPhase?
     @State private var downloadError: String?
-    @State private var busy = false
     /// Per-artifact installed-scan progress (0...1), present while the
     /// background SHA-256 check runs.
     @State private var checking: [String: Double] = [:]
@@ -50,10 +47,14 @@ public struct OnboardingRootView: View {
         self.seedProgress = seedProgress
         _current = State(initialValue: startingStep)
         _permissions = State(initialValue: initialPermissions ?? controller.permissions.snapshot())
-        _progress = State(initialValue: seedProgress)
-        // Seeded progress is the snapshots' mid-download state.
-        _busy = State(initialValue: !seedProgress.isEmpty)
     }
+
+    /// Seeded progress is the snapshots' mid-download state.
+    private var progress: [String: DownloadProgress] {
+        seedProgress.isEmpty ? state.downloadProgress : seedProgress
+    }
+    private var phase: DownloadPhase? { state.downloadPhase }
+    private var busy: Bool { state.isDownloading || !seedProgress.isEmpty }
 
     // MARK: Step gating
 
@@ -845,27 +846,16 @@ public struct OnboardingRootView: View {
 
     private func runDownloads() {
         guard !busy else { return }
-        busy = true
         downloadError = nil
-        phase = nil
         let selected = selectedArtifacts
         let token = selected.contains(where: \.gated)
             ? (tokenDraft.isEmpty ? HFTokenStore.read() : tokenDraft)
             : nil
-        controller.manager.onProgress = { value in
-            Task { @MainActor in
-                progress[value.artifactID] = value
-            }
-        }
-        controller.manager.onPhase = { value in
-            Task { @MainActor in phase = value }
-        }
         Task {
             // The controller owns the loop (and the terms gate); the view
             // only renders the statuses it records.
             let result = await controller.runDownloads(artifacts: selected, token: token)
             if let error = result.error { downloadError = describe(error) }
-            busy = false
             if downloadsVerified {
                 state.markComplete(.download)
             }
@@ -877,6 +867,8 @@ public struct OnboardingRootView: View {
             switch error {
             case .termsNotAccepted:
                 return "Accept the model license first."
+            case .alreadyRunning:
+                return "Another download is running."
             }
         }
         if let error = error as? DownloadManager.ManagerError {
