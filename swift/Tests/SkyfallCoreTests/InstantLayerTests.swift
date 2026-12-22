@@ -338,6 +338,8 @@ struct SafetyTests {
         #expect(needsConfirmationPress(combo: KeyCombo(machine: "cmd+shift+delete")!, frontAppName: "Safari"))
         #expect(!needsConfirmationPress(combo: KeyCombo(machine: "cmd+t")!, frontAppName: "Safari"))
         #expect(needsConfirmationPress(combo: KeyCombo(machine: "cmd+return")!, frontAppName: "Mail"))
+        #expect(needsConfirmationPress(combo: KeyCombo(machine: "cmd+return")!, frontAppName: "Microsoft Outlook"))
+        #expect(needsConfirmationPress(combo: KeyCombo(machine: "return")!, frontAppName: "Microsoft Teams"))
         #expect(!needsConfirmationPress(combo: KeyCombo(machine: "cmd+return")!, frontAppName: "Safari"))
     }
 
