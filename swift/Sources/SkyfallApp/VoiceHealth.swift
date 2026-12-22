@@ -53,9 +53,18 @@ final class VoiceHealth {
         return missing
     }
 
+    private static let missingPrefix = "Voice off: "
+
+    /// The parts are installed now: take the message about them down.
+    static func clearMissing(_ snapshot: inout SessionSnapshot) {
+        guard snapshot.statusText?.hasPrefix(missingPrefix) == true else { return }
+        snapshot.statusText = nil
+        snapshot.statusIsError = false
+    }
+
     static func missingMessage(_ parts: [String]) -> String {
         let list = ListFormatter.localizedString(byJoining: parts)
-        return "Voice off: \(list) not installed. Skyfall menu › Manage downloads…"
+        return "\(missingPrefix)\(list) not installed. Skyfall menu › Manage downloads…"
     }
 
     // MARK: Event hook

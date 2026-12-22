@@ -1741,6 +1741,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (self?.driver as? RealSession)?.submitRequest(text, previewOnly: true)
         }
         controller.openSettings = { [weak self] in self?.openSettings() }
+        controller.modelsInstalled = { [weak self] in self?.refreshVoice() }
+        // An engine chosen in setup starts now, not at the next launch.
+        state.$voiceEngine
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshVoice() }
+            .store(in: &subscriptions)
         settings.onRerunOnboarding = { [weak self] in
             self?.onboarding?.show(startingAt: .download)
         }
@@ -1748,6 +1755,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.onboarding?.removeDownloadedModels() ?? "No models directory yet."
         }
         if let step = controller.launchStep() { controller.show(startingAt: step) }
+    }
+
+    /// The session looks for its speech models once, when it starts. Setup
+    /// installs them, or picks another engine, after that.
+    private func refreshVoice() {
+        let engine = VoiceSettings().engine
+        guard VoiceHealth.missingVoiceParts(modelsRoot: SkyfallCore.modelRoot(), engine: engine).isEmpty
+        else { return }
+        if engine != settings.voiceEngine {
+            settings.voiceEngine = engine
+            settings.refresh()
+            startSession(demo: false)
+            return
+        }
+        VoiceHealth.clearMissing(&store.snapshot)
+        if settings.micEnabled { session?.setMicEnabled(true) }
     }
 
     @objc private func rerunOnboarding() {

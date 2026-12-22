@@ -104,6 +104,25 @@ final class OnboardingControllerTests: XCTestCase {
         XCTAssertFalse(subject.state.acceptedTerms, "the refusal does not record acceptance")
     }
 
+    /// The app starts voice on this: it must come once the files are there,
+    /// and not for a download that failed.
+    func testInstalledModelsAreAnnounced() async throws {
+        let file = modelsRoot.appendingPathComponent("thing.bin")
+        try Data([7]).write(to: file)
+        let sha = try XCTUnwrap(DownloadManager.sha256OfFile(file))
+        let there = artifact(dest: "thing.bin", sha256: sha)
+        let failing = artifact(id: "gone", group: "voice", dest: "gone.bin")
+        let subject = try controller([there, failing])
+        subject.state.setAcceptedTerms(true)
+        var statuses: [DownloadArtifactStatus?] = []
+        subject.modelsInstalled = { statuses.append(subject.state.downloadStatuses["thing"]) }
+
+        _ = await subject.runDownloads(artifacts: [failing])
+        XCTAssertTrue(statuses.isEmpty)
+        _ = await subject.runDownloads(artifacts: [there, failing])
+        XCTAssertEqual(statuses, [.verified])
+    }
+
     func testAcceptedTermsLetTheModelThrough() async throws {
         // The gate passes; the download itself fails against the dead port
         // (nothing listens there) — a per-artifact failure, not the terms

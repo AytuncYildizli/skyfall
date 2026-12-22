@@ -64,6 +64,10 @@ public final class OnboardingController {
     /// step links to it).
     public var openSettings: (() -> Void)?
 
+    /// Files were installed (wired by AppDelegate: voice looked for its
+    /// models at launch, before a new user had any).
+    public var modelsInstalled: (() -> Void)?
+
     public init(
         state: OnboardingState = OnboardingState(),
         lock: ModelsLock? = nil,
@@ -165,6 +169,9 @@ public final class OnboardingController {
             return DownloadRunResult(verified: false, error: DownloadStartError.termsNotAccepted)
         }
         var lastError: (any Error)?
+        var installed = false
+        // Also after a pause: what did arrive can be used.
+        defer { if installed { modelsInstalled?() } }
         for artifact in artifacts {
             // A recorded "verified" only skips the download while the files
             // are still there (they may have been removed, or the record may
@@ -180,6 +187,7 @@ public final class OnboardingController {
                     try manager.install(artifact, modelsRoot: root)
                 }.value
                 state.setDownloadStatus(.verified, for: artifact.id)
+                installed = true
             } catch is CancellationError {
                 // Paused mid-stream: the partial stays on disk for resume, and
                 // the artifacts after it wait too.

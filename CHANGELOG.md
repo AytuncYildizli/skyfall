@@ -9,6 +9,9 @@
   own confirmation. Settings and the menu bar have "When Skyfall finds an
   action": ask for each app, only show me, or allow in all apps. If you had
   Live mode on, you keep "allow in all apps"; if not, Skyfall now asks.
+- **Fix (voice):** after setup downloaded the speech models, the bar kept saying
+  they were not installed and voice stayed off until Skyfall was restarted. It
+  now starts as soon as they are there, and so does an engine chosen in setup.
 - **Fix (spoken replies):** Skyfall said "Done" for an action it had only shown.
 - **Setup:** the Download button is always on screen. It sat at the end of the
   scrolling model list; now every step keeps its main button in the bar at the
