@@ -171,7 +171,7 @@ struct InstantGuidanceTests {
         let keymap = try Keymap.load(url: repoRoot().appendingPathComponent("keymap.json"))
         let textEdit = FrontAppInfo(name: "TextEdit", bundleId: "com.apple.TextEdit")
         let steps = instantStep(.copy, elements: [], keymap: keymap, frontApp: textEdit)
-        if case .press(let combo)? = steps.first {
+        if case .press(let combo)? = steps?.first {
             #expect(combo.keys == "cmd+c")
         } else {
             Issue.record("copy did not press cmd+c")

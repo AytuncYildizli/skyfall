@@ -205,12 +205,12 @@ struct AppIndexTests {
 
 struct InstantStepTests {
     @Test func scrollAndPressAreGrammarNative() {
-        if case .scroll(let direction, let amount, nil)? = (instantStep(.scroll(.up, amount: 2), elements: [], keymap: nil, frontApp: nil).first) {
+        if case .scroll(let direction, let amount, nil)? = (instantStep(.scroll(.up, amount: 2), elements: [], keymap: nil, frontApp: nil)?.first) {
             #expect(direction == .up && amount == 2)
         } else {
             Issue.record("scroll did not produce a scroll step")
         }
-        if case .press(let combo)? = (instantStep(.press(KeyCombo(machine: "7")!), elements: [], keymap: nil, frontApp: nil).first) {
+        if case .press(let combo)? = (instantStep(.press(KeyCombo(machine: "7")!), elements: [], keymap: nil, frontApp: nil)?.first) {
             #expect(combo.keys == "7")
         } else {
             Issue.record("press did not produce a press step")
@@ -220,7 +220,7 @@ struct InstantStepTests {
     @Test func keymapCommandsUseTheFrontApp() throws {
         let keymap = try repoKeymap()
         let safari = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
-        if case .press(let combo)? = (instantStep(.find(text: "pizza"), elements: [], keymap: keymap, frontApp: safari).first) {
+        if case .press(let combo)? = (instantStep(.find(text: "pizza"), elements: [], keymap: keymap, frontApp: safari)?.first) {
             #expect(combo.keys == "cmd+f")
         } else {
             Issue.record("Safari find did not produce a press step")
@@ -232,7 +232,7 @@ struct InstantStepTests {
         let textEdit = FrontAppInfo(name: "TextEdit", bundleId: "com.apple.TextEdit")
         // "find" lives in the "*" block, so every app answers it; "reload" is
         // browser-only and TextEdit has no entry.
-        if case .decline(let reason)? = (instantStep(.reload, elements: [], keymap: keymap, frontApp: textEdit).first) {
+        if case .decline(let reason)? = (instantStep(.reload, elements: [], keymap: keymap, frontApp: textEdit)?.first) {
             #expect(reason.contains("TextEdit has nothing to reload."))
         } else {
             Issue.record("TextEdit reload did not decline")
@@ -241,7 +241,7 @@ struct InstantStepTests {
 
     @Test func typeTargetsTheFirstTextField() {
         let field = element("3", role: "AXTextField", label: "Address")
-        if case .type(let text, let into)? = (instantStep(.type(text: "pizza"), elements: [field], keymap: nil, frontApp: nil).first) {
+        if case .type(let text, let into)? = (instantStep(.type(text: "pizza"), elements: [field], keymap: nil, frontApp: nil)?.first) {
             #expect(text == "pizza")
             #expect(into?.id == "3")
         } else {
@@ -250,7 +250,7 @@ struct InstantStepTests {
     }
 
     @Test func sessionControlProducesNoStep() {
-        #expect(instantStep(.sessionControl(verb: "stop"), elements: [], keymap: nil, frontApp: nil).isEmpty)
+        #expect(instantStep(.sessionControl(verb: "stop"), elements: [], keymap: nil, frontApp: nil)?.isEmpty == true)
     }
 
     @Test func compoundPlanChainsSteps() throws {

@@ -111,6 +111,15 @@ public struct KeyCombo: Sendable, Equatable {
         self.init(modifiers: modifiers, key: canonical)
     }
 
+    /// The keys with a name; every other key is one character.
+    private static let namedKeys: Set<String> = [
+        "return", "escape", "delete", "space", "up", "down", "left", "right", "tab",
+    ]
+
+    /// False for words that are no key ("return please"): nothing would be
+    /// pressed.
+    var isPressable: Bool { key.count == 1 || Self.namedKeys.contains(key) }
+
     private static func canonicalKey(_ token: String) -> String? {
         switch token {
         case "enter", "return": return "return"

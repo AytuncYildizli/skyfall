@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Fix (closing):** "close this tab please", "close that tab" and "close this
+  window" could quit the whole app. They now close the tab or window, and a name
+  that is no app ("close this popup") never quits anything.
+- **Everyday wording:** commands work with "please", "thanks" or "!" after them.
+  "Go to the next tab", "open another tab" and "open a new window" need no model, and
+  "press 7, 8, 9" presses all three keys.
+
 ## 0.2.6 — 2026-12-22
 
 - **Fix (confirmations):** a click on Allow Once, Always Allow or Confirm could be
