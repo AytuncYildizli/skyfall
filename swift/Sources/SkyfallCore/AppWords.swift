@@ -200,9 +200,40 @@ let REFERENCE_PREPOSITIONS: Set<String> = [
     "about", "at", "by", "for", "from", "in", "into", "of", "on", "onto", "to", "with",
 ]
 
+/// Things on screen that "this" can name outright: "this page" is the page in
+/// front, not the previous request's target.
+let SCREEN_NOUNS: Set<String> = ["page", "pages", "tab", "tabs", "window"]
+
+/// First words of a question. "Do" is missing: "do that one" is a request.
+let QUESTION_WORDS: Set<String> = [
+    "what", "who", "whose", "which", "where", "when", "why", "how",
+    "is", "are", "was", "were", "does", "did", "has", "have",
+]
+
+/// First words of a request that wants words back, not a click.
+let EXPLAIN_VERBS: Set<String> = ["explain", "describe", "summarize", "summarise"]
+
+/// Words before the actual request: "and what does it do", "can you star it".
+let LEAD_IN_WORDS: Set<String> = [
+    "and", "but", "so", "ok", "okay", "hey", "now", "then", "please",
+    "can", "could", "will", "would", "you",
+]
+
+/// True when the request asks to be told something. Nothing is to be clicked
+/// for it. "How about this one?" and "what about it?" name a target instead.
+func asksForWords(_ task: String) -> Bool {
+    let tokens = Array(appTokens(task).drop { LEAD_IN_WORDS.contains($0) })
+    guard let first = tokens.first else { return false }
+    let second = tokens.dropFirst().first
+    if first == "tell" { return second == "me" || second == "us" }
+    if ["what", "how"].contains(first), second == "about" { return false }
+    return QUESTION_WORDS.contains(first) || EXPLAIN_VERBS.contains(first)
+}
+
 /// True when the request points back at something already decided. "That" in
 /// "the note that says milk" and "this" in "the total on this invoice" do not.
 public func isFollowUpReference(_ task: String) -> Bool {
+    if asksForWords(task) { return false }
     let tokens = appTokens(task)
     let quote = tokens.dropFirst().firstIndex { QUOTING_WORDS.contains($0) } ?? tokens.count
     return tokens.indices.prefix(quote).contains { index in
@@ -212,7 +243,9 @@ public func isFollowUpReference(_ task: String) -> Bool {
         case "that":
             return index <= 1 || next == nil || next == "one" || REFERENCE_PREPOSITIONS.contains(tokens[index - 1])
         case "this":
-            return next.map { $0 == "one" || FOLLOW_UP_STOPWORDS.contains($0) } ?? true
+            return next.map {
+                $0 == "one" || (FOLLOW_UP_STOPWORDS.contains($0) && !SCREEN_NOUNS.contains($0))
+            } ?? true
         default:
             return true
         }
@@ -316,6 +349,8 @@ func followUpReferenceTarget(
     let tokens = appTokens(task)
     guard let lead = tokens.first else { return nil }
     let affordance = FOLLOW_UP_AFFORDANCE_VERBS.contains(lead)
+    // "What" is no misheard "Chat": only an action word can be misheard.
+    let leadIsAction = !FOLLOW_UP_STOPWORDS.contains(lead)
     let words = tokens.dropFirst().filter {
         $0.count >= 3 && !FOLLOW_UP_STOPWORDS.contains($0)
     }
@@ -333,7 +368,7 @@ func followUpReferenceTarget(
         let labelTokens = label.split(separator: " ").map(String.init)
         var score = 0
         if affordance, label.contains(lead) { score += 200 }
-        if labelTokens.contains(where: { heardAs(lead, $0) }) { score += 200 }
+        if leadIsAction, labelTokens.contains(where: { heardAs(lead, $0) }) { score += 200 }
         if let target = context.targetLabel, label == normalizeLabel(target) { score += 90 }
         for word in words {
             if label.contains(word) || labelTokens.contains(where: { heardAs(word, $0) }) {

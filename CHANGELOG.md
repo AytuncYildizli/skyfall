@@ -5,6 +5,9 @@
 - **Fix (closing):** "close this tab please", "close that tab" and "close this
   window" could quit the whole app. They now close the tab or window, and a name
   that is no app ("close this popup") never quits anything.
+- **Fix (questions):** "what is this page about?" asked soon after another request
+  could click a button, such as one with "Chat" in its name. A question is no
+  longer taken as pointing back at the last request.
 - **Everyday wording:** commands work with "please", "thanks" or "!" after them.
   "Go to the next tab", "open another tab" and "open a new window" need no model, and
   "press 7, 8, 9" presses all three keys.
