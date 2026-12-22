@@ -18,6 +18,17 @@
   installs something needs one, unless the request asks for that.
 - **Fix:** on a screen taller than 900 points, controls low in a window were
   taken for the Dock, so Skyfall asked before clicking them.
+- **Fix (voice):** the speech detector grew less sensitive the longer it ran, so
+  after a few seconds of quiet the first words of a request, or all of it, were
+  lost. It now starts afresh while nobody speaks. Together with more audio
+  around each request, wrong words fell from 33 % to 13 % and from 30 % to 15 %
+  on two sets of recorded commands (244 in total, 5 s of quiet before each).
+- **Fix (voice):** a microphone with three or more channels, or one that is not
+  on the first channel, was silent for the speech recognition.
+- **Voice:** listening goes on when the input device changes, for example when
+  headphones connect.
+- **Voice (Apple speech engine):** it knows the names of the installed apps, and
+  no longer loses words after the first request.
 - **Electron apps and Chrome:** Skyfall now sees the controls inside their
   pages. These apps build that part of the accessibility tree only when asked;
   before, such requests fell through to vision or a question. The first request

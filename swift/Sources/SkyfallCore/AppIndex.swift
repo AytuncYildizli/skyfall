@@ -281,6 +281,25 @@ public struct AppIndex: Sendable {
         return closest.count == 1 ? .found(closest[0].app) : .none
     }
 
+    /// Names to expect in speech, the most likely first: installed by the
+    /// user, then the ones that come with macOS.
+    public func spokenNames(limit: Int) -> [String] {
+        let system = apps.filter { $0.url?.hasPrefix("/System/Applications/") == true }
+        let own = apps.filter { app in
+            guard let url = app.url else { return false }
+            return !url.hasPrefix("/System/") && AppIndex.defaultScanDirs.contains {
+                url.hasPrefix($0.path + "/")
+            }
+        }
+        // Utilities people rarely open must not push out Notes and Mail.
+        let common = system.filter { !$0.url!.contains("/Utilities/") }
+        let rest = system.filter { $0.url!.contains("/Utilities/") }
+        let reserved = min(common.count, limit / 2)
+        var seen = Set<String>()
+        return (Array(own.prefix(limit - reserved)) + common + rest).map(\.name)
+            .filter { seen.insert($0).inserted }.prefix(limit).map { $0 }
+    }
+
     /// Resolve by bundle id (frontmost-app keymap lookup).
     public func app(bundleId: String) -> AppRef? {
         apps.first { $0.bundleId == bundleId }

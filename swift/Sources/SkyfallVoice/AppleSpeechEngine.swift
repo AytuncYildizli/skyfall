@@ -4,14 +4,16 @@ import Foundation
 import Speech
 
 // ---------------------------------------------------------------------------
-// AppleSpeechEngine — on-device speech recognition via Apple's SpeechAnalyzer,
-// SpeechTranscriber, and SpeechDetector.
+// AppleSpeechEngine — on-device speech recognition via Apple's SpeechAnalyzer
 //
-// API adapted from AuralKit (github.com/rryam/AuralKit):
-//   - SpeechDetector(detectionOptions:reportResults:) for native VAD
-//   - detector.results for voice activity results
-//   - analyzer.analyzeSequence(inputSequence) for the audio pipeline
-//   - analyzer.finalizeAndFinish(through:) for completion
+// Two things measured on 2026-12-22 (macOS 27.3) shape it:
+//
+// - DictationTranscriber takes hints, SpeechTranscriber ignores them. Without
+//   the hints the names of apps come out as ordinary words ("duck line").
+// - An analyzer that has finished one phrase loses words of the next ones.
+//   So every phrase gets an analyzer of its own. The audio that arrives while
+//   the next one starts, and what followed the finished phrase, is replayed
+//   into it.
 //
 // Thread-safe via NSLock (not @MainActor) so it can be used from any context.
 // Requires macOS 27.0+.
@@ -41,240 +43,261 @@ public enum AppleSpeechEngineError: Error {
 
 /// The Apple SpeechAnalyzer-based voice engine with native VAD.
 public final class AppleSpeechEngine: @unchecked Sendable {
+    /// The analyzer takes 100 hints at most.
+    public static let maxHints = 100
+    /// Without speech an analyzer is replaced after this much audio.
+    static let idleSamples = 16000 * 20
+    /// Audio replayed when an idle analyzer is replaced: speech may just have
+    /// begun and not have produced a word yet.
+    static let idleReplaySamples = 16000 * 3 / 2
+
     public let name = "apple-speech-analyzer"
 
+    /// One analyzer and the phrase it listens for.
+    private final class Run: @unchecked Sendable {
+        let analyzer: SpeechAnalyzer
+        let converter: AnalyzerInputConverter
+        let input: AsyncStream<AnalyzerInput>.Continuation
+        var tasks: [Task<Void, Never>] = []
+        /// Everything fed to this analyzer.
+        var audio = [Float]()
+        var heardWords = false
+
+        init(
+            analyzer: SpeechAnalyzer, converter: AnalyzerInputConverter,
+            input: AsyncStream<AnalyzerInput>.Continuation
+        ) {
+            self.analyzer = analyzer
+            self.converter = converter
+            self.input = input
+        }
+
+        func end() {
+            input.finish()
+            for task in tasks { task.cancel() }
+            let analyzer = analyzer
+            Task { await analyzer.cancelAndFinishNow() }
+        }
+    }
+
     private let locale = Locale(identifier: "en_US")
+    /// Names the user is likely to say.
+    private let hints: [String]
     private let lock = NSLock()
-    private var transcriber: SpeechTranscriber?
-    private var speechDetector: SpeechDetector?
-    private var analyzer: SpeechAnalyzer?
-    private var inputSequence: AsyncStream<AnalyzerInput>?
-    private var inputBuilder: AsyncStream<AnalyzerInput>.Continuation?
-    private var analyzerTask: Task<CMTime?, Error>?
-    private var resultsTask: Task<Void, Never>?
-    private var resultsContinuation: AsyncThrowingStream<AppleTranscriptionResult, Error>.Continuation?
-    private var vadTask: Task<Void, Never>?
-    private var vadContinuation: AsyncThrowingStream<AppleVoiceActivity, Error>.Continuation?
+    private var run: Run?
+    /// Counts starts and stops: a replacement that comes too late is dropped.
+    private var epoch = 0
+    private var running = false
+    /// Audio waiting for the next analyzer.
+    private var backlog = [Float]()
     private var resultsStream: AsyncThrowingStream<AppleTranscriptionResult, Error>?
+    private var resultsContinuation: AsyncThrowingStream<AppleTranscriptionResult, Error>.Continuation?
     private var vadStream: AsyncThrowingStream<AppleVoiceActivity, Error>?
-    private var inputConverter: AnalyzerInputConverter?
+    private var vadContinuation: AsyncThrowingStream<AppleVoiceActivity, Error>.Continuation?
 
     private let sourceFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
     )!
 
-    /// Lock-guarded access. NSLock's lock/unlock are unavailable from async
-    /// contexts, so every critical section goes through this helper.
-    private func withLock<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
+    public init(hints: [String] = []) {
+        self.hints = Array(hints.prefix(Self.maxHints))
     }
 
-    /// Stream of transcription results (partial and final). Created in `start()`.
+    deinit { run?.end() }
+
+    /// Lock-guarded access. NSLock's lock/unlock are unavailable from async
+    /// contexts, so every critical section goes through this helper.
+    private func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
+    /// Stream of transcription results (partial and final) of this start.
     public var results: AsyncThrowingStream<AppleTranscriptionResult, Error> {
         withLock {
             if let resultsStream { return resultsStream }
-            let stream = AsyncThrowingStream<AppleTranscriptionResult, Error> { continuation in
-                self.resultsContinuation = continuation
-            }
+            let (stream, continuation) = AsyncThrowingStream<AppleTranscriptionResult, Error>.makeStream()
             resultsStream = stream
+            resultsContinuation = continuation
             return stream
         }
     }
 
-    /// Stream of voice activity results (speech / non-speech). Created in `start()`.
+    /// Stream of voice activity results (speech / non-speech) of this start.
     public var voiceActivity: AsyncThrowingStream<AppleVoiceActivity, Error> {
         withLock {
             if let vadStream { return vadStream }
-            let stream = AsyncThrowingStream<AppleVoiceActivity, Error> { continuation in
-                self.vadContinuation = continuation
-            }
+            let (stream, continuation) = AsyncThrowingStream<AppleVoiceActivity, Error>.makeStream()
             vadStream = stream
+            vadContinuation = continuation
             return stream
         }
     }
 
-    public init() {}
+    private func makeTranscriber() -> DictationTranscriber {
+        DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
+    }
 
     /// Install speech assets if needed. Returns the time spent in seconds.
     public func prepareAssets() async throws -> TimeInterval {
         let started = Date()
-        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [makeTranscriber()]) {
             try await request.downloadAndInstall()
-        }
-        let detector = SpeechDetector(
-            detectionOptions: .init(sensitivityLevel: .medium),
-            reportResults: true
-        )
-        withLock {
-            self.transcriber = transcriber
-            self.speechDetector = detector
         }
         return Date().timeIntervalSince(started)
     }
 
-    /// Start the analyzer. Call `analyze(samples:)` to feed 16 kHz mono audio.
+    /// Start listening. Call `analyze(samples:)` to feed 16 kHz mono audio.
     public func start() async throws {
         stop()
-        // Recreate result streams for this run so a previous stop cannot
-        // leave a finished continuation in place.
-        withLock {
-            resultsStream = nil
-            vadStream = nil
-            resultsContinuation = nil
-            vadContinuation = nil
-        }
         _ = results
         _ = voiceActivity
-
-        if withLock({ transcriber }) == nil {
-            _ = try await prepareAssets()
+        _ = try await prepareAssets()
+        let epoch = withLock { () -> Int in
+            running = true
+            return self.epoch
         }
-        guard let transcriber = withLock({ self.transcriber }),
-              let speechDetector = withLock({ self.speechDetector }) else {
-            throw AppleSpeechEngineError.notAvailable("Speech modules could not be created")
-        }
+        try await startRun(epoch: epoch)
+    }
 
-        let modules: [any SpeechModule] = [speechDetector, transcriber]
+    /// Start an analyzer and give it the audio that has been waiting.
+    private func startRun(epoch: Int) async throws {
+        let transcriber = makeTranscriber()
+        let detector = SpeechDetector(
+            detectionOptions: .init(sensitivityLevel: .medium), reportResults: true
+        )
+        let modules: [any SpeechModule] = [detector, transcriber]
         let analyzer = SpeechAnalyzer(modules: modules)
-        let inputConverter = try await AnalyzerInputConverter.converter(compatibleWith: modules)
-        withLock {
-            self.analyzer = analyzer
-            self.inputConverter = inputConverter
+        if !hints.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = hints
+            try await analyzer.setContext(context)
         }
-
-        let (sequence, builder) = AsyncStream<AnalyzerInput>.makeStream()
-        withLock {
-            self.inputSequence = sequence
-            self.inputBuilder = builder
-        }
-
-        let resultsTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                for try await result in transcriber.results {
-                    let text = String(result.text.characters)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { continue }
-                    withLock { self.resultsContinuation }?.yield(
-                        AppleTranscriptionResult(text: text, isFinal: result.isFinal)
-                    )
+        let (sequence, input) = AsyncStream<AnalyzerInput>.makeStream()
+        let new = Run(
+            analyzer: analyzer,
+            converter: try await AnalyzerInputConverter.converter(compatibleWith: modules),
+            input: input
+        )
+        new.tasks = [
+            Task { [weak self, weak new] in
+                do {
+                    for try await result in transcriber.results {
+                        guard let self, let new else { return }
+                        self.heard(
+                            String(result.text.characters), isFinal: result.isFinal,
+                            until: CMTimeGetSeconds(CMTimeRangeGetEnd(result.range)), by: new
+                        )
+                    }
+                } catch {
+                    guard let self, let new, !Task.isCancelled else { return }
+                    self.failed(error, new)
                 }
-                withLock { self.resultsContinuation }?.finish()
+            },
+            Task { [weak self, weak new] in
+                do {
+                    for try await result in detector.results {
+                        guard let self, let new else { return }
+                        self.withLock {
+                            guard self.run === new else { return }
+                            self.vadContinuation?.yield(result.speechDetected ? .speech : .nonSpeech)
+                        }
+                    }
+                } catch {
+                    // The transcriber reports the same failure.
+                }
+            },
+            Task { _ = try? await analyzer.analyzeSequence(sequence) },
+        ]
+        let current = withLock { () -> Bool in
+            guard running, self.epoch == epoch else { return false }
+            run = new
+            let waiting = backlog
+            backlog.removeAll()
+            feed(waiting, to: new)
+            return true
+        }
+        if !current { new.end() }
+    }
+
+    private func heard(_ text: String, isFinal: Bool, until end: Double, by source: Run) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        withLock {
+            guard run === source, !text.isEmpty else { return }
+            source.heardWords = true
+            resultsContinuation?.yield(AppleTranscriptionResult(text: text, isFinal: isFinal))
+            guard isFinal else { return }
+            let from = end.isFinite ? min(max(Int(end * 16000), 0), source.audio.count) : source.audio.count
+            replaceLocked(source, replaying: Array(source.audio[from...]))
+        }
+    }
+
+    /// Hand over to a new analyzer. Call with the lock held.
+    private func replaceLocked(_ old: Run, replaying audio: [Float]) {
+        run = nil
+        backlog = audio
+        old.end()
+        let epoch = epoch
+        Task { [weak self] in
+            do {
+                try await self?.startRun(epoch: epoch)
             } catch {
-                withLock { self.resultsContinuation }?.finish(throwing: error)
+                self?.withLock {
+                    guard self?.epoch == epoch else { return }
+                    self?.resultsContinuation?.finish(throwing: error)
+                }
             }
         }
-        withLock { self.resultsTask = resultsTask }
+    }
 
-        let vadTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                for try await result in speechDetector.results {
-                    let activity: AppleVoiceActivity = result.speechDetected ? .speech : .nonSpeech
-                    withLock { self.vadContinuation }?.yield(activity)
-                }
-                withLock { self.vadContinuation }?.finish()
-            } catch {
-                withLock { self.vadContinuation }?.finish(throwing: error)
-            }
+    private func failed(_ error: Error, _ source: Run) {
+        withLock {
+            guard run === source else { return }
+            resultsContinuation?.finish(throwing: error)
         }
-        withLock { self.vadTask = vadTask }
-
-        let analyzerTask = Task {
-            try await analyzer.analyzeSequence(sequence)
-        }
-        withLock { self.analyzerTask = analyzerTask }
     }
 
     /// Feed 16 kHz mono float samples to the analyzer.
     public func analyze(samples: [Float]) {
         guard !samples.isEmpty else { return }
-        guard let source = makeSourceBuffer(samples) else { return }
-        do {
-            for input in try makeInputs(from: source) {
-                withLock { self.inputBuilder }?.yield(input)
+        withLock {
+            guard running else { return }
+            guard let run else {
+                backlog.append(contentsOf: samples)
+                return
             }
-        } catch {
-            // Drop a chunk the converter cannot handle rather than stalling
-            // the mic path.
+            feed(samples, to: run)
+            if !run.heardWords, run.audio.count > Self.idleSamples {
+                replaceLocked(run, replaying: Array(run.audio.suffix(Self.idleReplaySamples)))
+            }
         }
     }
 
-    /// Feed an audio buffer to the analyzer. Prefer `analyze(samples:)`.
-    public func analyze(_ buffer: AVAudioPCMBuffer) {
-        guard let channel = buffer.floatChannelData?.pointee else { return }
-        let count = Int(buffer.frameLength)
-        guard count > 0 else { return }
-        analyze(samples: Array(UnsafeBufferPointer(start: channel, count: count)))
-    }
-
-    /// Finish feeding input and wait for the analyzer to complete.
-    public func finish() async {
-        let (builder, analyzer, analyzerTask) = withLock { () -> (
-            AsyncStream<AnalyzerInput>.Continuation?,
-            SpeechAnalyzer?,
-            Task<CMTime?, Error>?
-        ) in
-            let result = (self.inputBuilder, self.analyzer, self.analyzerTask)
-            self.inputBuilder = nil
-            self.analyzerTask = nil
-            return result
-        }
-        builder?.finish()
-        if let analyzer, let analyzerTask {
-            if let endTime = try? await analyzerTask.value {
-                _ = try? await analyzer.finalizeAndFinish(through: endTime)
-            }
-        }
-        analyzerTask?.cancel()
+    /// Call with the lock held: the converter keeps state between chunks.
+    private func feed(_ samples: [Float], to run: Run) {
+        guard !samples.isEmpty, let buffer = makeSourceBuffer(samples) else { return }
+        run.audio.append(contentsOf: samples)
+        // Drop a chunk the converter cannot handle rather than stalling the
+        // mic path.
+        for input in (try? run.converter.convert(buffer, at: nil)) ?? [] { run.input.yield(input) }
     }
 
     /// Stop the analyzer immediately.
     public func stop() {
-        let (builder, analyzerTask, resultsTask, vadTask, resultsCont, vadCont) = withLock { () -> (
-            AsyncStream<AnalyzerInput>.Continuation?,
-            Task<CMTime?, Error>?,
-            Task<Void, Never>?,
-            Task<Void, Never>?,
-            AsyncThrowingStream<AppleTranscriptionResult, Error>.Continuation?,
-            AsyncThrowingStream<AppleVoiceActivity, Error>.Continuation?
-        ) in
-            let result = (
-                self.inputBuilder, self.analyzerTask,
-                self.resultsTask, self.vadTask,
-                self.resultsContinuation, self.vadContinuation
-            )
-            self.inputBuilder = nil
-            self.analyzerTask = nil
-            self.resultsTask = nil
-            self.vadTask = nil
-            self.resultsContinuation = nil
-            self.vadContinuation = nil
-            self.resultsStream = nil
-            self.vadStream = nil
-            self.analyzer = nil
-            self.transcriber = nil
-            self.speechDetector = nil
-            self.inputSequence = nil
-            self.inputConverter = nil
-            return result
+        withLock {
+            epoch += 1
+            running = false
+            run?.end()
+            run = nil
+            backlog.removeAll()
+            resultsContinuation?.finish()
+            vadContinuation?.finish()
+            resultsStream = nil
+            resultsContinuation = nil
+            vadStream = nil
+            vadContinuation = nil
         }
-        builder?.finish()
-        analyzerTask?.cancel()
-        resultsTask?.cancel()
-        vadTask?.cancel()
-        resultsCont?.finish()
-        vadCont?.finish()
-    }
-
-    deinit {
-        inputBuilder?.finish()
-        analyzerTask?.cancel()
-        resultsTask?.cancel()
-        vadTask?.cancel()
     }
 
     private func makeSourceBuffer(_ samples: [Float]) -> AVAudioPCMBuffer? {
@@ -289,10 +312,5 @@ public final class AppleSpeechEngine: @unchecked Sendable {
             }
         }
         return buffer
-    }
-
-    private func makeInputs(from buffer: AVAudioPCMBuffer) throws -> [AnalyzerInput] {
-        guard let inputConverter = withLock({ self.inputConverter }) else { return [] }
-        return try inputConverter.convert(buffer, at: nil)
     }
 }

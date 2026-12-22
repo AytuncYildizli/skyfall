@@ -117,4 +117,18 @@ private func actArgs(_ task: String) -> ActArgs {
         toggle.on = true
         #expect(!isUnaskedChange(task: "mute Mail", element: toggle))
     }
+
+    @Test("Speech hints keep both the user's apps and the common ones of macOS")
+    func spokenNames() {
+        let own = (0..<150).map { AppRef(bundleId: "own.\($0)", name: "Own \($0)", url: "/Applications/Own \($0).app") }
+        let index = AppIndex(scanDirs: [], running: own + [
+            AppRef(bundleId: "notes", name: "Notes", url: "/System/Applications/Notes.app"),
+            AppRef(bundleId: "agent", name: "SomeAgent", url: "/System/Library/CoreServices/SomeAgent.app"),
+        ])
+        let names = index.spokenNames(limit: 100)
+        #expect(names.count == 100)
+        #expect(names.contains("Notes"))
+        #expect(names.contains("Own 0"))
+        #expect(!names.contains("SomeAgent"))
+    }
 }

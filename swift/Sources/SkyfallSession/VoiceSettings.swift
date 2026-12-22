@@ -13,7 +13,7 @@ public enum VoiceActivation: String, Sendable {
 public enum VoiceEngineKind: String, Sendable, CaseIterable {
     /// Parakeet TDT via sherpa-onnx (the default, recommended).
     case parakeet
-    /// Apple's on-device SpeechAnalyzer + SpeechTranscriber.
+    /// Apple's on-device SpeechAnalyzer + DictationTranscriber.
     case appleSpeechAnalyzer
 
     public var displayName: String {
@@ -25,8 +25,8 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
 
     public var detail: String {
         switch self {
-        case .parakeet: return "Recommended · best result in Skyfall's voice benchmark"
-        case .appleSpeechAnalyzer: return "On-device Apple speech recognition · no download needed"
+        case .parakeet: return "Recommended · best at general commands, needs a download"
+        case .appleSpeechAnalyzer: return "Best at the names of your apps · on this Mac, no extra model"
         }
     }
 }

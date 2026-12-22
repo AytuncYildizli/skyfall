@@ -10,6 +10,9 @@ private final class ChunkedDetector: SegmentDetector {
     private var start: Int?
     private var segments = [(start: Int, samples: [Float])]()
     private(set) var largestChunk = 0
+    private(set) var resets = 0
+    /// The longest it ran since a reset without speech.
+    var samplesSinceReset: Int { heard.count }
 
     func accept(_ samples: [Float]) {
         largestChunk = max(largestChunk, samples.count)
@@ -38,6 +41,7 @@ private final class ChunkedDetector: SegmentDetector {
         return popSegment()
     }
     func reset() {
+        resets += 1
         heard = []
         start = nil
         segments = []
@@ -95,6 +99,21 @@ struct SpeechSegmenterTests {
         let segments = feed(samples, chunk: 1600, to: segmenter)
         try #require(segments.count == 2)
         #expect(segments[1].end - segments[1].samples.count >= segments[0].end)
+    }
+
+    /// The real detector grows deaf when it runs on; a quiet room must not
+    /// leave it running, and positions stay those of the whole stream.
+    @Test func quietStartsTheDetectorAfresh() throws {
+        let detector = ChunkedDetector()
+        let segmenter = SpeechSegmenter(detector: detector)
+        #expect(feed(audio(silence: 160_000, speech: 0), chunk: 1600, to: segmenter).isEmpty)
+        #expect(detector.resets >= 9)
+        #expect(detector.samplesSinceReset <= SpeechSegmenter.renewSamples + SpeechSegmenter.renewReplaySamples)
+        let segment = try #require(feed(audio(silence: 0, speech: 8000, tail: 1600), chunk: 1600, to: segmenter).first)
+        #expect((159_000...160_000).contains(segment.start))
+        #expect(segment.samples.contains(1))
+        // Fresh for the next sentence too.
+        #expect(detector.samplesSinceReset <= SpeechSegmenter.renewReplaySamples + 1600)
     }
 
     @Test func flushAndResetKeepPositionsRight() throws {

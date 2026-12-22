@@ -222,15 +222,24 @@ public final class SherpaRecognizer {
 
     deinit { library.destroyOfflineRecognizer(handle) }
 
+    /// 500 ms at 16 kHz.
+    static let edgeSilenceSamples = 8000
+
     /// Decode one utterance (mono float samples at 16 kHz).
     public func transcribe(_ samples: [Float]) throws -> String {
-        try samples.withUnsafeBufferPointer { buffer in
+        guard !samples.isEmpty else { return "" }
+        // Parakeet mishears or drops words at the very edge of the audio, and
+        // now and then writes English in another alphabet: give it silence on
+        // both sides (with the longer lead-in, on real commands: 17.8 % ->
+        // 12.7 % and 16.9 % -> 14.5 % wrong words).
+        let edge = [Float](repeating: 0, count: model == .parakeet ? Self.edgeSilenceSamples : 0)
+        return try (edge + samples + edge).withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return "" }
             var stream: OpaquePointer?
             stream = library.createOfflineStream(handle)
             guard let stream else { throw SkyfallVoiceError("CreateOfflineStream failed") }
             defer { library.destroyOfflineStream(stream) }
-            library.acceptWaveformOffline(stream, 16000, base, Int32(samples.count))
+            library.acceptWaveformOffline(stream, 16000, base, Int32(buffer.count))
             library.decodeOfflineStream(handle, stream)
             guard let result = library.getOfflineStreamResult(stream) else {
                 throw SkyfallVoiceError("GetOfflineStreamResult failed")

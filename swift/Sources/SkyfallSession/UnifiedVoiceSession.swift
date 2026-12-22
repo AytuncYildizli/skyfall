@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import SkyfallCore
 import SkyfallVoice
 
 // ---------------------------------------------------------------------------
@@ -14,7 +15,7 @@ import SkyfallVoice
 // RealSession feeds 16 kHz mono chunks through `feeder` from the audio
 // thread and consumes `events` (activity, partials, endpoints, finals).
 // Parakeet keeps the Silero VAD + partial-cadence pipeline; Apple uses
-// SpeechDetector and SpeechTranscriber's streaming results.
+// SpeechDetector and DictationTranscriber's streaming results.
 // ---------------------------------------------------------------------------
 
 /// Events the voice session emits for the rest of the pipeline.
@@ -208,7 +209,7 @@ public final class UnifiedVoiceSession {
             parakeetEngine = loaded
 
         case .appleSpeechAnalyzer:
-            let engine = AppleSpeechEngine()
+            let engine = AppleSpeechEngine(hints: AppIndex.shared.spokenNames(limit: AppleSpeechEngine.maxHints))
             appleEngine = engine
             do {
                 try await engine.start()
@@ -260,7 +261,7 @@ public final class UnifiedVoiceSession {
             consumersTask?.cancel()
             consumersTask = nil
             appleEngine?.stop()
-            let engine = AppleSpeechEngine()
+            let engine = AppleSpeechEngine(hints: AppIndex.shared.spokenNames(limit: AppleSpeechEngine.maxHints))
             appleEngine = engine
             do {
                 try await engine.start()
@@ -471,7 +472,7 @@ public final class UnifiedVoiceSession {
     }
 
     private func flushApple() async {
-        // Trailing silence lets SpeechDetector close and SpeechTranscriber
+        // Trailing silence lets SpeechDetector close and DictationTranscriber
         // settle the current utterance, without tearing the analyzer down.
         let silence = [Float](repeating: 0, count: Int(16000 * max(silenceMs, 300) / 1000) + 3200)
         appleEngine?.analyze(samples: silence)
