@@ -725,6 +725,10 @@ private struct HardwareConfirmControl: NSViewRepresentable {
 }
 
 final class HardwareConfirmNSView: NSView {
+    /// Every hardware click on such a button, before its action runs (wired by
+    /// AppDelegate: the session takes it as the proof).
+    static var clicked: ((TapEvent) -> Void)?
+
     var onConfirm: (() -> Void)?
     var title = "Confirm"
     var prominent = true
@@ -761,7 +765,13 @@ final class HardwareConfirmNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard Self.isHardware(event) else { return }
+        guard Self.isHardware(event), let cg = event.cgEvent else { return }
+        Self.clicked?(TapEvent(
+            type: cg.type, location: cg.location,
+            userData: cg.getIntegerValueField(.eventSourceUserData),
+            sourceStateID: Int32(cg.getIntegerValueField(.eventSourceStateID)),
+            timestampMs: cg.timestamp > 0 ? Double(cg.timestamp) / 1_000_000 : nil
+        ))
         onConfirm?()
     }
 

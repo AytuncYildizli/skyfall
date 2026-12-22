@@ -69,6 +69,27 @@ import Testing
         try await ask(harness, "Search", count: 2)
     }
 
+    @Test("A click counts when the event tap sees it late, and is no takeover then")
+    func tapIsLate() async throws {
+        let harness = try makeHarness()
+        try await ask(harness, "Search")
+        // Software cannot report a click either.
+        harness.driver.reportConfirmingClick(TapEvent(type: .leftMouseDown, userData: SKYFALL_EVENT_TAG))
+        harness.driver.reportConfirmingClick(TapEvent(type: .leftMouseDown, sourceStateID: 0))
+        #expect(!harness.session.answerPermission(.once))
+
+        // Made a second ago: the main thread was busy.
+        let click = TapEvent(type: .leftMouseDown, timestampMs: LiveClock.nowMs() - 1_000)
+        harness.driver.reportConfirmingClick(click)
+        #expect(harness.session.answerPermission(.once))
+        harness.tap.fire(click)
+        harness.tap.firePhysical(type: .leftMouseUp)
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(responses(harness) == [.completed])
+        #expect(harness.postedAnything())
+        #expect(!harness.collector.all.contains { if case .livePaused(.some) = $0 { true } else { false } })
+    }
+
     @Test("Always allow is remembered until it is removed")
     func allowAlways() async throws {
         let harness = try makeHarness()

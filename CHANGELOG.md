@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Fix (confirmations):** a click on Allow Once, Always Allow or Confirm could be
+  refused with "hardware input required" while Skyfall was busy.
+
 ## 0.2.5 — 2026-12-22
 
 - **Updates:** Skyfall looks for a new version on GitHub when it starts and once

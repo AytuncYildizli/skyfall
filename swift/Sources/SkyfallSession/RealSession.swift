@@ -36,6 +36,9 @@ final class ActiveRequest: @unchecked Sendable {
     var confirmationGeneration = 0
     var confirmationTask: Task<Void, Never>?
     var hardwareProof: HardwareProof?
+    /// When the click its own button reported was made. The event tap gets
+    /// the same click separately, before or after.
+    var reportedClickMs: Double?
     var approvedIndex: Int?
     /// When a click confirmed the plan, until something else is confirmed:
     /// its release and the hand leaving the button are not a takeover.
@@ -719,6 +722,22 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             liveSettings.allowApp(bundleId: bundleId, name: app.name)
         }
         return accept(active, byClick: true)
+    }
+
+    /// A click on Confirm or Allow, from the button itself. The tap sees the
+    /// same click on its own path: when the main thread is busy that comes
+    /// after the button, or too late, and a real click was refused.
+    public func reportConfirmingClick(_ event: TapEvent) {
+        guard LiveConfirmationGate.isHardwareConfirmEvent(event),
+            let active = withLock({ request })
+        else { return }
+        active.withLock {
+            guard $0.pendingConfirm else { return }
+            $0.reportedClickMs = event.timestampMs
+            $0.hardwareProof = HardwareProof(
+                type: event.type, timestampMs: LiveClock.nowMs(), location: event.location
+            )
+        }
     }
 
     private func hasHardwareProof(_ active: ActiveRequest) -> Bool {
@@ -2000,6 +2019,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
             globalStop()
+            return
+        }
+        // The tap's copy of a click its button already reported: neither a
+        // takeover nor a proof for the next question.
+        if event.type == .leftMouseDown, event.isHardware,
+            let reported = active.withLock({ $0.reportedClickMs }),
+            abs(event.timestampMs - reported) < 5 {
             return
         }
         if active.withLock({ $0.pendingConfirm }) {

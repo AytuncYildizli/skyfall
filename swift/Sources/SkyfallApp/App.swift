@@ -1155,6 +1155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.stopRequested = { [weak self] in self?.stopRequest() }
         PanelController.revealRequested = { [weak self] in self?.revealTarget() }
         PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
+        HardwareConfirmNSView.clicked = { [weak self] in
+            (self?.driver as? RealSession)?.reportConfirmingClick($0)
+        }
         PanelController.permissionAnswered = { [weak self] in self?.answerPermission($0) }
         PanelController.answerRequested = { [weak self] in self?.answerQuestion(yes: $0) }
         PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }
