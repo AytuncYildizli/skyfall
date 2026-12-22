@@ -38,6 +38,8 @@ public enum Command: Sendable, Equatable {
     case quitApp(name: String)
     /// Close the front window ("close window").
     case closeWindow
+    /// Open another window of the front app ("open a new window").
+    case newWindow
     /// App names to resolve, left to right ("open calculator and mail").
     case open(names: [String])
     /// A validated http(s) URL, optionally in a named browser.
@@ -102,6 +104,7 @@ public func parseRequest(_ text: String) -> InstantParse? {
         if case .open(let names) = command { return .openList(names: names) }
         return .single(command)
     }
+    if let keys = parseKeyList(lowered) { return .compound(keys) }
     // Compound: every part must parse as a complete command.
     // Separators: " then ", " and ", and ". " (sentence boundary).
     // ". " is safe because URLs don't contain spaces — "amazon.com" has a
@@ -118,11 +121,14 @@ public func parseRequest(_ text: String) -> InstantParse? {
                 commands.append(.openURL(url: url.url, browser: url.browser))
                 continue
             }
-            guard let command = parseSingle(partLowered, original: partOriginal) else {
+            if let command = parseSingle(partLowered, original: partOriginal) {
+                commands.append(command)
+            } else if let keys = parseKeyList(partLowered) {
+                commands.append(contentsOf: keys)
+            } else {
                 ok = false
                 break
             }
-            commands.append(command)
         }
         if ok { return .compound(commands) }
     }
@@ -154,7 +160,53 @@ private func splitCompound(_ text: String, lowered: String, separator: String) -
     return parts
 }
 
+/// "Scroll down please" and "Go back!" are "scroll down" and "go back". Text to
+/// type or highlight keeps every word, and "press !" keeps its key.
 private func parseSingle(_ lowered: String, original: String) -> Command? {
+    let takesText = ["type ", "highlight ", "underline "].contains { lowered.hasPrefix($0) }
+    if !takesText, let command = parseCommand(withoutPoliteEnding(lowered), original: original) {
+        return command
+    }
+    return parseCommand(lowered, original: original)
+}
+
+private let pressPrefixes = ["press ", "hit ", "push "]
+
+/// Several keys in a row: "press 7, 8, 9", "press 7 8 and 9", "press 789".
+private func parseKeyList(_ lowered: String) -> [Command]? {
+    let said = withoutPoliteEnding(lowered)
+    guard let prefix = pressPrefixes.first(where: { said.hasPrefix($0) }) else { return nil }
+    let tokens = said.dropFirst(prefix.count).split { $0 == " " || $0 == "," }
+        .map(String.init).filter { $0 != "and" && $0 != "then" }
+        .flatMap { token in
+            token.allSatisfy { $0.isASCII && $0.isNumber } ? token.map { String($0) } : [token]
+        }
+    let combos = tokens.compactMap { KeyCombo(machine: $0) }.filter(\.isPressable)
+    guard combos.count >= 2, combos.count == tokens.count else { return nil }
+    return combos.map { .press($0) }
+}
+
+/// Every way to say one thing: "the next tab" after "go to", "switch to", ...
+private func phrases(_ verbs: [String], _ objects: [String]) -> Set<String> {
+    Set(verbs.flatMap { verb in objects.map { verb + $0 } })
+}
+
+private let tabMoves = ["", "go to ", "switch to ", "move to ", "show "]
+private let nextTabPhrases = phrases(tabMoves, ["next tab", "the next tab"])
+private let prevTabPhrases = phrases(tabMoves, ["previous tab", "the previous tab"])
+    .union(["prev tab", "last tab", "prior tab"])
+private let makers = ["", "open ", "open up ", "make ", "create ", "start "]
+private let newTabPhrases = phrases(makers, ["new tab", "a new tab", "another tab"]).union(["open a tab"])
+private let newWindowPhrases = phrases(makers, ["new window", "a new window", "another window"])
+private let thisOne = ["", "this ", "that ", "the ", "current ", "the current "]
+private let closeTabPhrases = phrases(thisOne.map { "close " + $0 }, ["tab"])
+    .union(["close this page", "close the page", "delete this page", "delete the page"])
+private let closeWindowPhrases = phrases(thisOne.map { "close " + $0 }, ["window"])
+private let quitFrontPhrases = phrases(
+    ["quit ", "exit ", "close "].flatMap { verb in thisOne.map { verb + $0 } }, ["app", "application"]
+).union(["quit", "exit"])
+
+private func parseCommand(_ lowered: String, original: String) -> Command? {
     // Session control.
     switch lowered {
     case "stop", "stop it", "stop that", "cancel", "cancel that", "cancel it",
@@ -215,24 +267,15 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
     }
 
     // Tabs.
-    switch lowered {
-    case "next tab", "go to next tab", "switch to next tab", "next tab please": return .nextTab
-    case "previous tab", "prev tab", "last tab", "prior tab", "go to previous tab", "switch to previous tab": return .prevTab
-    case "new tab", "open a new tab", "open new tab", "open a tab": return .newTab
-    case "close tab", "close this tab", "close the tab", "close this page",
-         "close the page", "delete this page", "delete the page": return .closeTab
-    default: break
-    }
+    if nextTabPhrases.contains(lowered) { return .nextTab }
+    if prevTabPhrases.contains(lowered) { return .prevTab }
+    if newTabPhrases.contains(lowered) { return .newTab }
+    if closeTabPhrases.contains(lowered) { return .closeTab }
 
-    // Close window / quit / exit / close <app>.
-    switch lowered {
-    case "close window", "close the window":
-        return .closeWindow
-    case "quit", "exit":
-        return .quitApp(name: "")
-    default:
-        break
-    }
+    // Windows / quit / exit / close <app>.
+    if newWindowPhrases.contains(lowered) { return .newWindow }
+    if closeWindowPhrases.contains(lowered) { return .closeWindow }
+    if quitFrontPhrases.contains(lowered) { return .quitApp(name: "") }
     for prefix in ["quit ", "exit ", "close "] {
         if lowered.hasPrefix(prefix) {
             let rest = withoutPoliteEnding(String(lowered.dropFirst(prefix.count)))
@@ -292,11 +335,10 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
     }
 
     // Press.
-    for prefix in ["press ", "hit ", "push "] {
-        if lowered.hasPrefix(prefix) {
-            let key = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-            if let combo = KeyCombo(machine: key) { return .press(combo) }
-        }
+    // Only keys that exist: "press save" is about a button.
+    for prefix in pressPrefixes where lowered.hasPrefix(prefix) {
+        let key = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        if let combo = KeyCombo(machine: key), combo.isPressable { return .press(combo) }
     }
 
     // Type: the text after "type " keeps its original case. A field mention

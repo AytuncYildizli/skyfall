@@ -263,8 +263,9 @@ struct InstantPlan {
 
 /// One command -> its steps. Keymap commands decline when the frontmost app
 /// has no entry; session control produces no step at all; a quit produces the
-/// open + ⌘Q pair, or ⌘Q alone when the named app is frontmost.
-func instantStep(_ command: Command, elements: [Element], keymap: Keymap?, frontApp: FrontAppInfo?) -> [PlannedAction] {
+/// open + ⌘Q pair, or ⌘Q alone when the named app is frontmost. `nil` when the
+/// words alone do not say what to do ("close this popup"): the model decides.
+func instantStep(_ command: Command, elements: [Element], keymap: Keymap?, frontApp: FrontAppInfo?) -> [PlannedAction]? {
     switch command {
     case .scroll(let direction, let amount):
         return [.scroll(direction: direction, amount: amount, at: nil)]
@@ -285,7 +286,14 @@ func instantStep(_ command: Command, elements: [Element], keymap: Keymap?, front
         return [.press(KeyCombo(machine: "cmd+w")!)]
     case .quitApp(let name):
         // A quit can lose unsaved work: the plan carries the confirmation.
-        return quitSteps(for: name, frontApp: frontApp)
+        let steps = quitSteps(for: name, frontApp: frontApp)
+        return steps.isEmpty ? nil : steps
+    case .newWindow:
+        // ⌘N is a new message or note elsewhere.
+        guard let id = frontApp?.bundleId,
+            keymap?.browsers.contains(id) == true || ["com.apple.finder", "com.apple.Terminal"].contains(id)
+        else { return nil }
+        return [.press(KeyCombo(machine: "cmd+n")!)]
     case .sessionControl:
         return []
     case .open:
@@ -363,7 +371,8 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
         if isKeymapVerbCommand(command), let plan = impliedAppPlan(args.task, elements: elements, frontApp: frontApp) {
             return plan
         }
-        let steps = instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp)
+        guard let steps = instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp)
+        else { return nil }
         if !steps.isEmpty {
             return InstantPlan(
                 steps: steps, continues: false, note: nil,
@@ -380,7 +389,9 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
                     steps.append(.open(app: app))
                 }
             } else {
-                steps.append(contentsOf: instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp))
+                guard let more = instantStep(command, elements: elements, keymap: keymap, frontApp: frontApp)
+                else { return nil }
+                steps.append(contentsOf: more)
             }
         }
         guard !steps.isEmpty else { return nil }
@@ -738,7 +749,7 @@ func keyComboFromReply(_ reply: String) -> KeyCombo? {
     for (glyph, machine) in [("⌘", "cmd+"), ("⇧", "shift+"), ("⌥", "opt+"), ("⌃", "ctrl+")] {
         text = text.replacingOccurrences(of: glyph, with: machine)
     }
-    return KeyCombo(machine: text)
+    return KeyCombo(machine: text).flatMap { $0.isPressable ? $0 : nil }
 }
 
 /// The open-type verbs: the open route may only produce `open` when the
@@ -795,7 +806,8 @@ public func openVerbPrefix(_ task: String) -> (verb: String, rest: String)? {
 /// The steps a quit/close request produces: ⌘Q on the frontmost app when the
 /// request names it (or names nothing), otherwise the named app opened first
 /// and then ⌘Q - ⌘Q alone would hit whatever is frontmost. The plan carries
-/// the confirmation: a quit can lose unsaved work.
+/// the confirmation: a quit can lose unsaved work. Empty when the name is no
+/// app: "close this popup" must never quit the app in front.
 func quitSteps(for name: String, frontApp: FrontAppInfo? = nil) -> [PlannedAction] {
     let trimmed = name.trimmingCharacters(in: .whitespaces)
     if trimmed.isEmpty {
@@ -807,7 +819,7 @@ func quitSteps(for name: String, frontApp: FrontAppInfo? = nil) -> [PlannedActio
     if let app = AppIndex.shared.resolve(trimmed).singleApp {
         return [.open(app: app), .press(KeyCombo(machine: "cmd+q")!)]
     }
-    return [.press(KeyCombo(machine: "cmd+q")!)]
+    return []
 }
 
 /// Quit steps when the token carries a close/quit verb, else `nil`.
@@ -815,7 +827,8 @@ func quitStepsIfQuitToken(_ token: String, frontApp: FrontAppInfo? = nil) -> [Pl
     let lowered = token.lowercased()
     for prefix in QUIT_VERB_PREFIXES where lowered.hasPrefix(prefix) {
         let rest = String(token.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-        return quitSteps(for: rest, frontApp: frontApp)
+        let steps = quitSteps(for: rest, frontApp: frontApp)
+        return steps.isEmpty ? nil : steps
     }
     return nil
 }
@@ -1819,12 +1832,14 @@ func routeTurn(
             let request = withoutPoliteOpening(args.task)
             for prefix in QUIT_VERB_PREFIXES where request.lowercased().hasPrefix(prefix) {
                 let name = withoutPoliteEnding(String(request.dropFirst(prefix.count)))
+                let steps = quitSteps(for: name, frontApp: frontApp)
+                guard !steps.isEmpty else { break }
                 var result = baseDecision(
                     task: args.task, stage: .model, element: nil, click: nil, p: nil,
                     timings: timings, note: note
                 )
                 result.route = route.rawValue
-                result.actions = quitSteps(for: name, frontApp: frontApp)
+                result.actions = steps
                 return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
             }
             if let app = appToOpen(in: args.task) {
