@@ -16,6 +16,8 @@
   confirmed separately.
 - **Confirmations:** a button that changes a default, gives a permission or
   installs something needs one, unless the request asks for that.
+- **Fix:** on a screen taller than 900 points, controls low in a window were
+  taken for the Dock, so Skyfall asked before clicking them.
 
 ## 0.2.2 — 2026-12-22
 

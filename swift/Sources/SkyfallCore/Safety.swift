@@ -13,9 +13,28 @@ import Foundation
 //   cmd+delete, force quit) and send-like ones (cmd+return in Mail/Messages).
 // ---------------------------------------------------------------------------
 
-/// Screen coordinates treated as high-risk regions (1440x900 reference).
-public let VISION_MENU_EXTRA_X: Double = 1150
-public let VISION_DOCK_Y: Double = 800
+/// The screen of the tree files, whose Dock and menu extras are told by their
+/// place.
+let REFERENCE_DISPLAY = DisplayGeometry(id: 0, x: 0, y: 0, width: 1440, height: 900, captureIndex: 1)
+/// How far the Dock reaches up from the bottom edge, and the menu extras left
+/// from the right edge.
+private let dockHeight: Double = 100
+private let menuExtrasWidth: Double = 290
+
+private func isInDock(y: Double, on display: DisplayGeometry) -> Bool {
+    y >= display.y + display.height - dockHeight
+}
+
+private func isInMenuExtras(x: Double, on display: DisplayGeometry) -> Bool {
+    x >= display.x + display.width - menuExtrasWidth
+}
+
+/// True when a point found by looking at the screen is on the Dock or a menu
+/// extra of the display it is on.
+func isDockOrMenuExtra(x: Double, y: Double, displays: [DisplayGeometry]) -> Bool {
+    let display = displays.first { $0.contains(x: x, y: y) } ?? REFERENCE_DISPLAY
+    return isInDock(y: y, on: display) || (isInMenuExtras(x: x, on: display) && y < display.y + 40)
+}
 
 /// Deterministic Fisher-Yates permutation (splitmix-style LCG):
 /// `permutation[i]` is the original index of the element at position `i`.
@@ -56,8 +75,13 @@ public func shuffleSeed(_ elements: [ModelElement]) -> UInt64 {
 
 /// Words that make an element high-risk regardless of the request.
 public func isHighRisk(_ element: Element) -> Bool {
-    if element.role == "AXMenuBarItem" && element.x >= VISION_MENU_EXTRA_X { return true }
-    if element.y >= VISION_DOCK_Y { return true }
+    if element.role == "AXDockItem" { return true }
+    // A live tree is the front app's window and its own menus: whatever is
+    // low on a large screen there is an ordinary control, not the Dock.
+    if element.ref == nil {
+        if element.role == "AXMenuBarItem", isInMenuExtras(x: element.x, on: REFERENCE_DISPLAY) { return true }
+        if isInDock(y: element.y, on: REFERENCE_DISPLAY) { return true }
+    }
     let label = element.label
     if label.lowercased().contains("trash") { return true }
     for word in IRREVERSIBLE where containsPhrase(haystack: label, needle: word) { return true }
@@ -140,7 +164,7 @@ public func isUnaskedChange(task: String, element: Element) -> Bool {
 /// The confirmation extension: keystrokes that can do real damage.
 public func needsConfirmationAction(
     task: String, action: PlannedAction, frontAppName: String?,
-    focused: FocusedField? = nil
+    focused: FocusedField? = nil, displays: [DisplayGeometry]? = nil
 ) -> Bool {
     switch action {
     case .click(let element, _, _):
@@ -149,9 +173,7 @@ public func needsConfirmationAction(
             || isUnaskedChange(task: task, element: element)
     case .clickPoint(let x, let y, let target):
         if needsConfirmation(task: task, label: target) { return true }
-        if x >= VISION_MENU_EXTRA_X && y < 40 { return true }
-        if y >= VISION_DOCK_Y { return true }
-        return false
+        return isDockOrMenuExtra(x: x, y: y, displays: displays ?? activeDisplays())
     case .press(let combo):
         return needsConfirmationPress(
             combo: combo, frontAppName: frontAppName, focused: focused, task: task

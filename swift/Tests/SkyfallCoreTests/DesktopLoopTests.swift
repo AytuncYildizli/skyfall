@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import Testing
 
@@ -100,9 +101,42 @@ struct DisplayTests {
 struct SafetyGateTests {
     @Test func clickPointConfirmsDockAndMenuBar() {
         let dock = PlannedAction.clickPoint(x: 100, y: 850, target: "Finder")
-        #expect(needsConfirmationAction(task: "click there", action: dock, frontAppName: "Finder"))
+        #expect(needsConfirmationAction(task: "click there", action: dock, frontAppName: "Finder", displays: [REFERENCE_DISPLAY]))
         let menu = PlannedAction.clickPoint(x: 1200, y: 10, target: "Wi-Fi")
-        #expect(needsConfirmationAction(task: "click there", action: menu, frontAppName: "Finder"))
+        #expect(needsConfirmationAction(task: "click there", action: menu, frontAppName: "Finder", displays: [REFERENCE_DISPLAY]))
+    }
+
+    @Test("Only the edges of the display a point is on are the Dock and the menu extras")
+    func dockOnLargeDisplays() {
+        let main = DisplayGeometry(id: 1, x: 0, y: 0, width: 2560, height: 1440, captureIndex: 1)
+        let above = DisplayGeometry(id: 2, x: 200, y: -1080, width: 1920, height: 1080, captureIndex: 2)
+        func asks(_ x: Double, _ y: Double) -> Bool {
+            needsConfirmationAction(
+                task: "click there", action: .clickPoint(x: x, y: y, target: "Search"),
+                frontAppName: "Safari", displays: [main, above]
+            )
+        }
+        #expect(!asks(1200, 900))
+        #expect(!asks(1200, 10))
+        #expect(asks(1200, 1400))
+        #expect(asks(2500, 10))
+        #expect(!asks(1200, -500))
+        #expect(asks(1200, -50))
+        #expect(asks(2000, -1070))
+    }
+
+    @Test("A control low in a live window is not the Dock")
+    func liveElementsLowOnTheScreen() {
+        func live(_ role: String, _ label: String, x: Double, y: Double) -> Element {
+            Element(
+                id: "1", role: role, label: label, x: x, y: y, width: 80, height: 24, enabled: true,
+                ref: AXRef(AXUIElementCreateSystemWide())
+            )
+        }
+        #expect(!isHighRisk(live("AXButton", "Search", x: 300, y: 1100)))
+        #expect(!isHighRisk(live("AXMenuBarItem", "File", x: 1500, y: 0)))
+        #expect(isHighRisk(live("AXDockItem", "Mail", x: 300, y: 1100)))
+        #expect(isHighRisk(live("AXButton", "Delete", x: 300, y: 1100)))
     }
 
     @Test func returnAsksInChatUnlessSpoken() {
