@@ -193,7 +193,9 @@ public func isTerminalApp(_ name: String?) -> Bool {
 
 public func isChatOrMailApp(_ name: String?) -> Bool {
     guard let lowered = name?.lowercased() else { return false }
-    let names = ["mail", "messages", "slack", "discord", "telegram", "whatsapp", "signal"]
+    let names = [
+        "mail", "outlook", "messages", "teams", "slack", "discord", "telegram", "whatsapp", "signal",
+    ]
     return names.contains { lowered.contains($0) }
 }
 
