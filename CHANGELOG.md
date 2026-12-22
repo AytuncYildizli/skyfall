@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.5 — 2026-12-22
 
 - **Updates:** Skyfall looks for a new version on GitHub when it starts and once
   a day, and offers it in a small window. Update and Relaunch installs it. Settings
