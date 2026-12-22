@@ -6,7 +6,8 @@ import SkyfallSession
 
 // ---------------------------------------------------------------------------
 // The onboarding window: a six-step rail on the left, the step's content on
-// the right, one Continue button under it. Same visual language as the
+// the right, and a fixed footer that holds the step's one action (Download,
+// Prepare, Continue…), never inside the scrolling content. Same visual language as the
 // overlay (panel surface, semantic colors, caption callouts); the progress
 // bar never animates past the system default (Reduce Motion friendly).
 //
@@ -26,7 +27,6 @@ public struct OnboardingRootView: View {
     @State private var screenRecordingRequested = false
     @State private var progress: [String: DownloadProgress]
     @State private var phase: DownloadPhase?
-    @State private var runningArtifact: String?
     @State private var downloadError: String?
     @State private var busy = false
     /// Per-artifact installed-scan progress (0...1), present while the
@@ -36,8 +36,6 @@ public struct OnboardingRootView: View {
     @State private var prepareResult: ModelPreparer.Result?
     @State private var preparing = false
     @State private var tokenDraft = ""
-    /// Overall download progress across all selected artifacts.
-    @State private var overallProgress: Double?
 
     public init(
         state: OnboardingState, controller: OnboardingController,
@@ -53,6 +51,8 @@ public struct OnboardingRootView: View {
         _current = State(initialValue: startingStep)
         _permissions = State(initialValue: initialPermissions ?? controller.permissions.snapshot())
         _progress = State(initialValue: seedProgress)
+        // Seeded progress is the snapshots' mid-download state.
+        _busy = State(initialValue: !seedProgress.isEmpty)
     }
 
     // MARK: Step gating
@@ -66,22 +66,40 @@ public struct OnboardingRootView: View {
             && selectedArtifacts.allSatisfy { state.downloadStatuses[$0.id] == .verified }
     }
 
-    /// Overall download progress: weighted average across all selected
-    /// artifacts by their byte size.
-    private var overallDownloadProgress: Double? {
-        let artifacts = selectedArtifacts
-        guard !artifacts.isEmpty else { return nil }
-        let totalBytes = artifacts.reduce(Int64(0)) { $0 + $1.bytes }
-        guard totalBytes > 0 else { return nil }
-        var downloadedBytes: Int64 = 0
-        for artifact in artifacts {
-            if state.downloadStatuses[artifact.id] == .verified {
-                downloadedBytes += artifact.bytes
-            } else if let p = progress[artifact.id], let fraction = p.fraction {
-                downloadedBytes += Int64(fraction * Double(artifact.bytes))
-            }
+    /// Bytes still to fetch across the selected artifacts.
+    private var remainingBytes: Int64 {
+        selectedArtifacts.reduce(Int64(0)) { sum, artifact in
+            if state.downloadStatuses[artifact.id] == .verified { return sum }
+            let done = Self.barFraction(live: progress[artifact.id], recorded: nil)
+            return sum + Int64((1 - done) * Double(artifact.bytes))
         }
-        return Double(downloadedBytes) / Double(totalBytes)
+    }
+
+    /// Overall download progress, weighted by size.
+    private var overallFraction: Double {
+        let total = selectedArtifacts.reduce(Int64(0)) { $0 + $1.bytes }
+        guard total > 0 else { return 0 }
+        return 1 - Double(remainingBytes) / Double(total)
+    }
+
+    /// The artifact downloading now.
+    private var runningArtifactID: String? {
+        selectedArtifacts.first {
+            if case .running = state.downloadStatuses[$0.id] { return true }
+            return false
+        }?.id
+    }
+
+    private var downloadFooter: DownloadFooter {
+        DownloadFooter.make(
+            busy: busy,
+            checking: selectedArtifacts.contains { checking[$0.id] != nil },
+            verified: downloadsVerified,
+            paused: downloadPaused,
+            termsAccepted: termsSatisfied,
+            failure: downloadError,
+            remainingBytes: remainingBytes
+        )
     }
 
     /// The model license is accepted whenever a model artifact is selected
@@ -95,10 +113,7 @@ public struct OnboardingRootView: View {
 
     /// A download was paused, or the app quit during one.
     private var downloadPaused: Bool {
-        !busy && selectedArtifacts.contains {
-            if case .running = state.downloadStatuses[$0.id] { return true }
-            return false
-        }
+        !busy && runningArtifactID != nil
     }
 
     private var permissionsReady: Bool { permissions.isSatisfied }
@@ -129,14 +144,20 @@ public struct OnboardingRootView: View {
             rail
             Divider()
             VStack(spacing: 0) {
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(24)
+                // Every step scrolls when the window is small; its action
+                // never does: that one lives in the footer.
+                ScrollView {
+                    content
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(24)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .id(current)
                 Divider()
                 footer
             }
         }
-        .frame(minWidth: 620, minHeight: 500)
+        .frame(minWidth: 640, minHeight: 500)
         .task { await pollPermissions() }
         .onChange(of: current) { _, step in
             if step == .download { scanInstalled() }
@@ -148,52 +169,85 @@ public struct OnboardingRootView: View {
         }
     }
 
+    /// Mark the current step complete and go to the next one; the last step
+    /// closes the window.
+    private func advance() {
+        guard canContinue else { return }
+        state.markComplete(current)
+        if let next = OnboardingStep(rawValue: current.rawValue + 1) {
+            current = next
+        } else {
+            controller.close()
+        }
+    }
+
     // MARK: Rail
 
     private var rail: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Skyfall")
-                .font(.system(size: 17, weight: .semibold))
-                .padding(.horizontal, 16)
-                .padding(.top, 18)
-                .padding(.bottom, 10)
+            HStack(spacing: 8) {
+                appIconMark
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 22, height: 22)
+                    .accessibilityHidden(true)
+                Text("Skyfall")
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
             ForEach(OnboardingStep.allCases) { step in
                 railRow(step)
             }
             Spacer()
         }
+        .padding(.horizontal, 10)
         .frame(width: 190)
+        .frame(maxHeight: .infinity)
+        .background(Color.primary.opacity(0.03))
     }
 
     private func railRow(_ step: OnboardingStep) -> some View {
         let isCurrent = step == current
         let isDone = state.completed.contains(step.rawValue)
-        let reachable = isDone || !state.completed.contains(step.rawValue)
-            || OnboardingStep.allCases.firstIndex(where: { $0.rawValue == current.rawValue })!
-                >= OnboardingStep.allCases.firstIndex(of: step)!
+        let caption = railCaption(step)
         return Button {
-            if reachable || isCurrent { current = step }
+            current = step
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: isDone ? "checkmark.circle.fill" : (isCurrent ? "circle.lefthalf.filled" : "circle"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(isDone ? Color.accentColor : (isCurrent ? Color.primary : Color.secondary))
+                Image(systemName: isDone ? "checkmark.circle.fill" : "\(step.rawValue + 1).circle\(isCurrent ? ".fill" : "")")
+                    .font(.system(size: 16))
+                    .foregroundStyle(isDone || isCurrent ? Color.accentColor : Color.secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(step.title)
                         .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
-                    Text(step.caption)
+                    Text(caption)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .contentShape(Rectangle())
-            .background(isCurrent ? Color.primary.opacity(0.06) : .clear)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isCurrent ? Color.primary.opacity(0.08) : .clear)
+            )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(step.title), \(step.caption)" + (isDone ? ", done" : (isCurrent ? ", current" : "")))
+        .accessibilityLabel("\(step.title), \(caption)" + (isDone ? ", done" : (isCurrent ? ", current" : "")))
+    }
+
+    /// The download keeps going while the user looks at other steps, so its
+    /// row says how far it is.
+    private func railCaption(_ step: OnboardingStep) -> String {
+        if step == .download, busy {
+            return String(format: "Downloading %.0f%%", overallFraction * 100)
+        }
+        return step.caption
     }
 
     // MARK: Content
@@ -221,170 +275,149 @@ public struct OnboardingRootView: View {
         return Image(systemName: "sparkles")
     }
 
+    /// The title and one-paragraph purpose every step opens with.
+    private func stepHeader(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 22, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text(detail)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.04))
+            )
+    }
+
+    /// An icon, a title and a line of detail.
+    private func infoRow(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 17))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 26)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func successLabel(_ text: String) -> some View {
+        Label {
+            Text(text).font(.system(size: 13, weight: .medium))
+        } icon: {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        }
+    }
+
     private var welcomeStep: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(spacing: 16) {
                 appIconMark
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 40, height: 40)
-                    .foregroundStyle(.blue)
+                    .frame(width: 64, height: 64)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Welcome to Skyfall")
                         .font(.system(size: 24, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
                     Text("Your local-first computer-use agent")
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                 }
             }
-            Text("Skyfall reads your screen from a spoken or typed request. It walks the accessibility tree, understands what you want with models installed on this Mac, and shows you the action it would take — all before you confirm.")
+            Text("Ask for something by voice or text. Skyfall reads the screen, works out what you want with models installed on this Mac, and shows you the action it would take.")
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Private by default — everything stays on your Mac", systemImage: "lock.shield")
-                    .font(.system(size: 12))
-                Label("Review before action — preview mode is the default", systemImage: "eye")
-                    .font(.system(size: 12))
-                Label("Voice or text — choose how you ask", systemImage: "mic")
-                    .font(.system(size: 12))
+            VStack(alignment: .leading, spacing: 16) {
+                infoRow("lock.shield", "Private by default", "Everything stays on your Mac.")
+                infoRow("eye", "Review before action", "Skyfall starts in preview mode: it shows, it does not click.")
+                infoRow("mic", "Voice or text", "Choose how you ask. Voice is optional.")
             }
-            .foregroundStyle(.secondary)
-            
-            Spacer()
         }
     }
 
     private var downloadStep: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Choose your models")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("About \(controller.lock.model.first.map(\.sizeLabel) ?? "several GB") downloads from Hugging Face, verified with SHA-256 before it is used.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            stepHeader(
+                "Choose your models",
+                "Models run on this Mac. Each download is verified with SHA-256 before it is used."
+            )
 
-                // Overall progress bar (shown while downloading)
-                if busy || overallDownloadProgress != nil {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Overall progress")
-                                .font(.system(size: 12, weight: .medium))
-                            Spacer()
-                            if let overall = overallDownloadProgress {
-                                Text(String(format: "%.0f%%", overall * 100))
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                        ProgressView(value: overallDownloadProgress ?? 0)
-                    }
-                    .padding(.vertical, 4)
+            ForEach(controller.lock.model) { artifact in
+                artifactCard(artifact)
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Voice recognition")
+                    .font(.system(size: 13, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                voiceChoice(
+                    title: "Parakeet",
+                    detail: "Recommended · best result in Skyfall’s voice benchmark · \(voiceDownloadSize)",
+                    selected: state.includeVoice && state.voiceEngine == .parakeet
+                ) {
+                    state.setIncludeVoice(true)
+                    state.setVoiceEngine(.parakeet)
                 }
-
-                ForEach(controller.lock.model) { artifact in
-                    artifactCard(artifact)
+                voiceChoice(
+                    title: "Apple SpeechAnalyzer",
+                    detail: "On-device Apple speech recognition · no model download",
+                    selected: state.includeVoice && state.voiceEngine == .appleSpeechAnalyzer
+                ) {
+                    state.setIncludeVoice(true)
+                    state.setVoiceEngine(.appleSpeechAnalyzer)
                 }
+                voiceChoice(
+                    title: "Skip voice for now",
+                    detail: "Use typed requests. You can add voice later in Settings.",
+                    selected: !state.includeVoice
+                ) { state.setIncludeVoice(false) }
+            }
 
+            if state.includeVoice && state.voiceEngine == .parakeet {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("Voice recognition")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Choose one voice option. You can change this later in Settings.")
-                        .font(.system(size: 11))
+                    Text("Included with Parakeet")
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                    voiceChoice(
-                        title: "Parakeet TDT 0.6B int8",
-                        detail: "Recommended · best result in Skyfall’s voice benchmark · about \(voiceDownloadSize)",
-                        selected: state.includeVoice && state.voiceEngine == .parakeet
-                    ) {
-                        state.setIncludeVoice(true)
-                        state.setVoiceEngine(.parakeet)
-                    }
-                    voiceChoice(
-                        title: "Apple SpeechAnalyzer",
-                        detail: "On-device Apple speech recognition · no model download needed",
-                        selected: state.includeVoice && state.voiceEngine == .appleSpeechAnalyzer
-                    ) {
-                        state.setIncludeVoice(true)
-                        state.setVoiceEngine(.appleSpeechAnalyzer)
-                    }
-                    voiceChoice(
-                        title: "Skip voice for now",
-                        detail: "Use typed requests. Add voice recognition later from Settings.",
-                        selected: !state.includeVoice
-                    ) { state.setIncludeVoice(false) }
-                }
-
-                if state.includeVoice && state.voiceEngine == .parakeet {
                     ForEach(controller.lock.voice) { artifact in
                         artifactCard(artifact)
                     }
                 }
+            }
 
-                if selectedArtifacts.contains(where: \.gated) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("These files are gated: paste a Hugging Face access token (stored in the Keychain).")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        SecureField("hf_…", text: $tokenDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 380)
-                    }
-                }
-
-                if let downloadError {
-                    Text(downloadError)
+            if selectedArtifacts.contains(where: \.gated) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("These files are gated: paste a Hugging Face access token (stored in the Keychain).")
                         .font(.system(size: 12))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                // Success message with next-step suggestion
-                if downloadsVerified && !busy {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text("All models downloaded and verified!")
-                            .font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Button("Continue to Prepare →") {
-                            if canContinue {
-                                state.markComplete(current)
-                                if let next = OnboardingStep(rawValue: current.rawValue + 1) {
-                                    current = next
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.green.opacity(0.1))
-                    )
-                }
-
-                HStack(spacing: 10) {
-                    Button(
-                        busy ? "Pause"
-                            : (downloadsVerified ? "Downloaded" : (downloadPaused ? "Resume" : "Download"))
-                    ) {
-                        if busy { controller.manager.pause() } else { runDownloads() }
-                    }
-                    .disabled(busy == false && (downloadsVerified || !termsSatisfied))
+                        .foregroundStyle(.secondary)
+                    SecureField("hf_…", text: $tokenDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 380)
                 }
             }
         }
-        .scrollIndicators(.automatic)
     }
 
     private var voiceDownloadSize: String {
-        let bytes = controller.lock.voice.reduce(Int64(0)) { $0 + $1.bytes }
-        let mb = Double(bytes) / 1_000_000
-        return String(format: "%.0f MB download", mb)
+        DownloadFooter.sizeLabel(controller.lock.voice.reduce(Int64(0)) { $0 + $1.bytes })
     }
 
     private func voiceChoice(
@@ -397,24 +430,25 @@ public struct OnboardingRootView: View {
                     .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary)
                     Text(detail)
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.primary.opacity(selected ? 0.07 : 0.035))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.04))
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
             }
         }
@@ -427,167 +461,129 @@ public struct OnboardingRootView: View {
     private func artifactCard(_ artifact: ModelArtifact) -> some View {
         let status = state.downloadStatuses[artifact.id] ?? .pending
         let progressValue = progress[artifact.id]
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(artifact.name)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("\(artifact.sizeLabel) · \(artifact.license)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+        return card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(artifact.name)
+                            .font(.system(size: 13, weight: .medium))
+                        Text("\(artifact.sizeLabel) · \(artifact.license)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if status == .verified {
+                        Label("Installed", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.green)
+                    }
+                    if let url = URL(string: artifact.licenseURL) {
+                        Link("License", destination: url)
+                            .font(.system(size: 11))
+                            .accessibilityLabel("License for \(artifact.name)")
+                    }
                 }
-                Spacer()
-                Link(destination: URL(string: artifact.licenseURL) ?? URL(string: "https://example.com")!) {
-                    Text("License")
-                        .font(.system(size: 11))
+                if artifact.group == "model" {
+                    Toggle("I accept the \(artifact.license) license", isOn: Binding(
+                        get: { state.acceptedTerms },
+                        set: { state.setAcceptedTerms($0) }
+                    ))
+                    .disabled(busy)
+                    .toggleStyle(.checkbox)
                 }
-                .buttonStyle(.plain)
-            }
-            if artifact.group == "model" {
-                Toggle("I accept the \(artifact.license)", isOn: Binding(
-                    get: { state.acceptedTerms },
-                    set: { state.setAcceptedTerms($0) }
-                ))
-                .disabled(busy)
-                .toggleStyle(.checkbox)
-            }
-            if let fraction = checking[artifact.id] {
-                HStack(spacing: 8) {
+                if let fraction = checking[artifact.id], fraction > 0 {
+                    HStack(spacing: 8) {
+                        ProgressView(value: fraction)
+                            .frame(maxWidth: 180)
+                        Text(String(format: "Checking existing model… %.0f%%", fraction * 100))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                switch status {
+                case .pending, .verified:
+                    EmptyView()
+                case .running(let recorded):
+                    let fraction = Self.barFraction(live: progressValue, recorded: recorded)
                     ProgressView(value: fraction)
-                        .frame(maxWidth: 180)
-                    Text(String(format: "Checking existing model… %.0f%%", fraction * 100))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .accessibilityLabel("\(artifact.name) download \(Int(fraction * 100)) percent")
+                case .failed(let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            switch status {
-            case .pending:
-                EmptyView()
-            case .running(let recorded):
-                let fraction = Self.barFraction(live: progressValue, recorded: recorded)
-                ProgressView(value: fraction)
-                    .accessibilityLabel("\(artifact.name) download \(Int(fraction * 100)) percent")
-                if let progressValue {
-                    Text(progressLine(progressValue))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            case .verified:
-                Label("Installed", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.green)
-            case .failed(let message):
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.red)
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
     }
 
-    /// What a card's bar shows: the live download, the same source as the text
-    /// under it. The recorded status carries no fraction while downloading.
+    /// What a card's bar shows: the live download. The recorded status
+    /// carries no fraction while downloading.
     static func barFraction(live: DownloadProgress?, recorded: Double?) -> Double {
         min(max(live?.fraction ?? recorded ?? 0, 0), 1)
     }
 
-    private func progressLine(_ value: DownloadProgress) -> String {
-        var parts: [String] = []
-        if let fraction = value.fraction {
-            parts.append(String(format: "%.0f%%", fraction * 100))
-        }
-        let mbPerSec = value.bytesPerSecond / 1_000_000
-        parts.append(String(format: "%.1f MB/s", mbPerSec))
-        if let remaining = value.timeRemaining, remaining.isFinite {
-            parts.append(String(format: "eta %dm %02ds", Int(remaining) / 60, Int(remaining) % 60))
+    /// The footer's line under the overall bar: percent, speed, time left
+    /// for everything selected.
+    private var overallProgressLine: String {
+        var parts = [String(format: "%.0f%%", overallFraction * 100)]
+        switch phase {
+        case .verifying: parts.append("verifying")
+        case .installing: parts.append("installing")
+        default:
+            if let id = runningArtifactID, let live = progress[id], live.bytesPerSecond > 0 {
+                parts.append(String(format: "%.1f MB/s", live.bytesPerSecond / 1_000_000))
+                let left = Int(Double(remainingBytes) / live.bytesPerSecond)
+                parts.append(left >= 60 ? "\((left + 59) / 60) min left" : "\(left) s left")
+            }
         }
         return parts.joined(separator: " · ")
     }
 
     private var prepareStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Prepare the model")
-                .font(.system(size: 20, weight: .semibold))
-            Text("Loads the model once and runs a warm-up request, so the first real request starts fast. The compile cache is written next to the model. This takes about 25 seconds the first time.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 16) {
+            stepHeader(
+                "Prepare the model",
+                "Loads the model once and runs a warm-up request, so your first real request starts fast. This takes about 25 seconds the first time."
+            )
             if prepareReady {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("Model is ready!")
-                        .font(.system(size: 13, weight: .medium))
-                }
-                if let prepareResult {
-                    Text(String(format: "load %.1f s · warm-up %.0f ms", prepareResult.loadMs / 1000, prepareResult.decideMs))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                // Suggest continuing
-                Button("Continue to Permissions →") {
-                    if canContinue {
-                        state.markComplete(current)
-                        if let next = OnboardingStep(rawValue: current.rawValue + 1) {
-                            current = next
-                        }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Button(preparing ? "Preparing…" : "Run prepare now") {
-                        runPrepare()
-                    }
-                    .disabled(preparing)
-                    .buttonStyle(.borderedProminent)
-                    if let prepareStatus {
-                        HStack(spacing: 6) {
-                            if preparing {
-                                ProgressView()
-                                    .scaleEffect(0.7)
-                            }
-                            Text(prepareStatus)
-                                .font(.system(size: 12))
+                card {
+                    VStack(alignment: .leading, spacing: 4) {
+                        successLabel("The model is ready")
+                        if let prepareResult {
+                            Text(String(format: "load %.1f s · warm-up %.0f ms", prepareResult.loadMs / 1000, prepareResult.decideMs))
+                                .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
+                                .monospacedDigit()
                         }
                     }
-                    Text("You can skip this step — the model will prepare on first use.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                }
+            } else if let prepareStatus {
+                card {
+                    HStack(spacing: 10) {
+                        if preparing { ProgressView().controlSize(.small) }
+                        Text(prepareStatus)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else {
+                card {
+                    infoRow("forward", "In a hurry?", "Skip this step and the model prepares on first use instead.")
                 }
             }
-            Spacer()
         }
     }
 
     private var permissionsStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Grant access")
-                .font(.system(size: 20, weight: .semibold))
-            Text("Skyfall needs Accessibility and Screen Recording to read your screen. The microphone is optional — you can use typed requests instead.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // Progress indicator
-            let grantedCount = [permissions.accessibility, permissions.screenRecording].filter { $0 }.count
-            HStack(spacing: 8) {
-                Text("Required permissions: \(grantedCount)/2 granted")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                if grantedCount == 2 {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                }
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            stepHeader(
+                "Grant access",
+                "Skyfall needs Accessibility and Screen Recording to read your screen. The microphone is optional: you can type requests instead."
+            )
+            .padding(.bottom, 6)
 
             permissionRow(
                 title: "Accessibility",
@@ -615,56 +611,14 @@ public struct OnboardingRootView: View {
                 open: { controller.permissions.openMicrophoneSettings() },
                 request: { Task { _ = await controller.permissions.requestMicrophone() } }
             )
-
-            // macOS applies a Screen Recording grant only to a new process:
-            // offer the relaunch once it has been requested and is still not
-            // visible to this one.
-            if screenRecordingRequested && !permissions.screenRecording {
-                HStack {
-                    Image(systemName: "arrow.clockwise")
-                        .foregroundStyle(.orange)
-                    Text("Screen Recording requires a relaunch to take effect.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Relaunch now") { controller.permissions.relaunch() }
-                        .buttonStyle(.bordered)
-                }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.orange.opacity(0.1))
-                )
-            }
-
-            // Success state
-            if permissions.isSatisfied {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("All required permissions granted!")
-                        .font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Button("Continue →") {
-                        if canContinue {
-                            state.markComplete(current)
-                            if let next = OnboardingStep(rawValue: current.rawValue + 1) {
-                                current = next
-                            }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.green.opacity(0.1))
-                )
-            }
-            Spacer()
         }
+    }
+
+    /// macOS applies a Screen Recording grant only to a new process: offer
+    /// the relaunch once it has been requested and is still not visible to
+    /// this one.
+    private var needsRelaunch: Bool {
+        screenRecordingRequested && !permissions.screenRecording
     }
 
     private func permissionRow(
@@ -672,160 +626,188 @@ public struct OnboardingRootView: View {
         open: @escaping () -> Void, request: @escaping () -> Void,
         footnote: String? = nil
     ) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 15))
-                .foregroundStyle(granted ? Color.green : Color.secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title + (required ? "" : " (optional)"))
-                    .font(.system(size: 13, weight: .medium))
-                if let footnote, !granted {
-                    Text(footnote)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        card {
+            HStack(spacing: 10) {
+                Image(systemName: granted ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(granted ? Color.green : Color.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title + (required ? "" : " (optional)"))
+                        .font(.system(size: 13, weight: .medium))
+                    if let footnote, !granted {
+                        Text(footnote)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                Spacer()
+                Button(granted ? "Open Settings" : "Grant…", action: granted ? open : request)
+                    .controlSize(.small)
+                    .fixedSize()
             }
-            Spacer()
-            Button(granted ? "Open Settings" : "Grant…", action: granted ? open : request)
-                .controlSize(.small)
-                .fixedSize()
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title): \(granted ? "granted" : (required ? "required" : "optional, not granted"))")
     }
 
     private var tryItStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Try it")
-                .font(.system(size: 20, weight: .semibold))
-            Text("Let's try one practice request. Skyfall will propose an action and show it in a preview above the Dock — nothing will be executed.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            
-            if !tryItReady {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Practice request:")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("\"show me the Apple menu\"")
-                        .font(.system(size: 13, design: .monospaced))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(0.06))
-                        )
-                }
-                
-                Button("Run practice request") {
-                    controller.beginPractice()
-                }
-                .buttonStyle(.borderedProminent)
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text("You saw it work!")
-                            .font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Button("Finish →") {
-                            if canContinue {
-                                state.markComplete(current)
-                                if let next = OnboardingStep(rawValue: current.rawValue + 1) {
-                                    current = next
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.green.opacity(0.1))
-                    )
-                    Button("Run practice request again") {
-                        controller.beginPractice()
-                    }
-                    .buttonStyle(.bordered)
+        VStack(alignment: .leading, spacing: 16) {
+            stepHeader(
+                "Try it",
+                "Run one practice request. Skyfall shows the action it would take in a preview above the Dock. Nothing is executed."
+            )
+            card {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Practice request")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text("“show me the Apple menu”")
+                        .font(.system(size: 16, weight: .medium))
                 }
             }
-            Spacer()
+            if tryItReady {
+                HStack {
+                    successLabel("You saw it work")
+                    Spacer()
+                    Button("Run Again") { controller.beginPractice() }
+                }
+            }
         }
     }
 
     private var doneStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("You're set")
-                .font(.system(size: 20, weight: .semibold))
-            Text("Skyfall lives in the menu bar: click the sparkle to ask by text, or un-mute the microphone and speak.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Skyfall starts in preview")
-                    .font(.system(size: 12, weight: .semibold))
-                Text("It shows what it would do but does not do it. To let it act, turn on Live mode in the menu bar menu or in Settings. Irreversible actions still ask first.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 20) {
+            stepHeader(
+                "You're set",
+                "Skyfall lives in the menu bar."
+            )
+            VStack(alignment: .leading, spacing: 16) {
+                infoRow("sparkles", "Ask for something", "Click the sparkle in the menu bar and choose “Type a request…”, or un-mute the microphone and speak.")
+                infoRow("eye", "Skyfall starts in preview", "It shows what it would do but does not do it. To let it act, turn on Live mode in the menu bar menu or in Settings. Irreversible actions still ask first.")
+                infoRow("escape", "Cancel a request", "Press Esc twice, quickly.")
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Shortcuts")
-                    .font(.system(size: 12, weight: .semibold))
-                shortcutRow("Type a request…", "Menu bar → Type a request…")
-                shortcutRow("Cancel a request", "Esc Esc (twice within 600 ms)")
+            card {
+                HStack {
+                    Toggle("Start at login", isOn: Binding(
+                        get: { state.startAtLogin },
+                        set: { state.setStartAtLogin($0); state.applyStartAtLogin() }
+                    ))
+                    .toggleStyle(.checkbox)
+                    Spacer()
+                    Button("Open Settings…") { controller.openSettings?() }
+                }
             }
-            Toggle("Start at login", isOn: Binding(
-                get: { state.startAtLogin },
-                set: { state.setStartAtLogin($0); state.applyStartAtLogin() }
-            ))
-            .toggleStyle(.checkbox)
-            Button("Open Settings…") { controller.openSettings?() }
-            Spacer()
-        }
-    }
-
-    private func shortcutRow(_ action: String, _ keys: String) -> some View {
-        HStack {
-            Text(action).font(.system(size: 12))
-            Spacer()
-            Text(keys).font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 
     // MARK: Footer
 
+    /// Back, a status line, and the step's one action. Outside the scroll
+    /// view, so it is on screen at every window size.
     private var footer: some View {
-        HStack {
-            Text(current.title)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button {
-                if canContinue {
-                    state.markComplete(current)
-                    if let next = OnboardingStep(rawValue: current.rawValue + 1) {
-                        current = next
-                    } else {
-                        controller.close()
-                    }
-                }
-            } label: {
-                Text(current == .done ? "Finish" : "Continue")
-                    .keyboardShortcut(.defaultAction)
+        HStack(spacing: 12) {
+            if let previous = OnboardingStep(rawValue: current.rawValue - 1) {
+                Button("Back") { current = previous }
             }
-            .disabled(!canContinue)
+            // A container, so a step without a status still pushes its
+            // action to the trailing edge.
+            ZStack(alignment: .trailing) {
+                Color.clear
+                footerStatus
+            }
+            footerActions
+                .fixedSize()
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 14)
+        .controlSize(.large)
+        .padding(.horizontal, 20)
+        .frame(height: 60)
+    }
+
+    @ViewBuilder
+    private var footerStatus: some View {
+        switch current {
+        case .download:
+            if busy {
+                VStack(alignment: .leading, spacing: 3) {
+                    ProgressView(value: overallFraction)
+                        .controlSize(.small)
+                        .accessibilityLabel("Overall download progress")
+                    footerHint(overallProgressLine)
+                }
+            } else {
+                footerHint(downloadFooter.hint, isError: downloadFooter.action == .retry && downloadFooter.enabled)
+            }
+        case .permissions:
+            let missing = [permissions.accessibility, permissions.screenRecording].filter { !$0 }.count
+            if needsRelaunch {
+                footerHint("Screen Recording takes effect after a relaunch")
+            } else if missing > 0 {
+                footerHint("\(missing) required \(missing == 1 ? "permission" : "permissions") left")
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func footerHint(_ text: String, isError: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(isError ? Color.red : Color.secondary)
+            .monospacedDigit()
+            .lineLimit(2)
+            .help(text)
+    }
+
+    @ViewBuilder
+    private var footerActions: some View {
+        switch current {
+        case .welcome:
+            primaryButton("Get Started", action: advance)
+        case .download:
+            let footer = downloadFooter
+            if footer.action == .pause {
+                // Not the default button: Return must not pause a download.
+                Button(footer.action.title) { controller.manager.pause() }
+            } else {
+                primaryButton(footer.action.title, enabled: footer.enabled) {
+                    if footer.action == .next { advance() } else { runDownloads() }
+                }
+            }
+        case .prepare:
+            if prepareReady {
+                primaryButton("Continue", action: advance)
+            } else {
+                HStack(spacing: 8) {
+                    Button("Skip", action: advance)
+                        .disabled(preparing)
+                    primaryButton(preparing ? "Preparing…" : "Prepare Now", enabled: !preparing, action: runPrepare)
+                }
+            }
+        case .permissions:
+            if needsRelaunch {
+                primaryButton("Relaunch Now") { controller.permissions.relaunch() }
+            } else {
+                primaryButton("Continue", enabled: canContinue, action: advance)
+            }
+        case .tryIt:
+            if tryItReady {
+                primaryButton("Continue", action: advance)
+            } else {
+                primaryButton("Run Practice Request") { controller.beginPractice() }
+            }
+        case .done:
+            primaryButton("Finish", action: advance)
+        }
+    }
+
+    private func primaryButton(
+        _ title: String, enabled: Bool = true, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(!enabled)
     }
 
     // MARK: Actions
@@ -834,7 +816,7 @@ public struct OnboardingRootView: View {
     /// already verified, or already being checked, is skipped).
     private func scanInstalled() {
         guard controller.shouldRunInstalledScan(),
-              !busy, runningArtifact == nil else { return }
+              !busy else { return }
         // A recorded "verified" whose files are gone (removed by hand, or
         // marked by the old shared-folder check) goes back to pending and
         // through the scan again.
@@ -865,8 +847,7 @@ public struct OnboardingRootView: View {
         guard !busy else { return }
         busy = true
         downloadError = nil
-        runningArtifact = selectedArtifacts.first?.id
-        overallProgress = 0
+        phase = nil
         let selected = selectedArtifacts
         let token = selected.contains(where: \.gated)
             ? (tokenDraft.isEmpty ? HFTokenStore.read() : tokenDraft)
@@ -874,8 +855,6 @@ public struct OnboardingRootView: View {
         controller.manager.onProgress = { value in
             Task { @MainActor in
                 progress[value.artifactID] = value
-                // Update overall progress
-                overallProgress = overallDownloadProgress
             }
         }
         controller.manager.onPhase = { value in
@@ -886,9 +865,7 @@ public struct OnboardingRootView: View {
             // only renders the statuses it records.
             let result = await controller.runDownloads(artifacts: selected, token: token)
             if let error = result.error { downloadError = describe(error) }
-            runningArtifact = nil
             busy = false
-            overallProgress = nil
             if downloadsVerified {
                 state.markComplete(.download)
             }
@@ -940,6 +917,8 @@ public struct OnboardingRootView: View {
     }
 
     private func pollPermissions() async {
+        // Seeded permissions (snapshots) stay as given.
+        guard initialPermissions == nil else { return }
         while !Task.isCancelled {
             permissions = controller.permissions.snapshot()
             try? await Task.sleep(nanoseconds: 1_000_000_000)

@@ -110,14 +110,14 @@ public final class OnboardingController {
             ?? .welcome
         if window == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 680, height: 560),
+                contentRect: NSRect(x: 0, y: 0, width: 720, height: 600),
                 styleMask: [.titled, .closable, .resizable],
                 backing: .buffered, defer: false
             )
             window.title = "Set up Skyfall"
             window.titlebarAppearsTransparent = false
             window.isReleasedWhenClosed = false
-            window.minSize = NSSize(width: 620, height: 500)
+            window.minSize = NSSize(width: 640, height: 500)
             window.maxSize = NSSize(width: 820, height: 760)
             window.contentView = NSHostingView(
                 rootView: OnboardingRootView(state: state, controller: self, startingStep: starting)

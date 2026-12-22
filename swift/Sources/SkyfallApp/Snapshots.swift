@@ -323,8 +323,8 @@ enum Snapshots {
     /// Onboarding: every step in Light and Dark, each on its own scratch
     /// defaults suite so the record never touches the real one. The steps
     /// before the rendered one are marked complete (the rail shows them
-    /// done); the permissions step renders the satisfied-with-optional-mic
-    /// snapshot.
+    /// done). The download step also renders mid-download and at the
+    /// window's minimum size, where its button must still be visible.
     @MainActor
     static func renderOnboarding(to dir: URL) async throws {
         let onboarding = dir.appendingPathComponent("onboarding")
@@ -337,9 +337,8 @@ enum Snapshots {
         try FileManager.default.createDirectory(
             at: scratchModels, withIntermediateDirectories: true)
         setenv("SKYFALL_MODEL_PATH", scratchModels.path, 1)
-        let permissions = PermissionSnapshot(
-            accessibility: true, screenRecording: true, microphone: false
-        )
+        let regular = NSSize(width: 720, height: 600)
+        let minimum = NSSize(width: 640, height: 500)
         for dark in [false, true] {
             for step in OnboardingStep.allCases {
                 let stepName: String
@@ -351,35 +350,85 @@ enum Snapshots {
                 case .tryIt: stepName = "try-it"
                 case .done: stepName = "done"
                 }
-                // A path, not a name: a named suite leaves a file in ~/Library/Preferences
-                // even after its domain is removed.
-                let suite = NSTemporaryDirectory() + "skyfall.onboarding.snapshot.\(step.rawValue)"
-                let defaults = UserDefaults(suiteName: suite)!
-                defaults.removePersistentDomain(forName: suite)
-                let state = OnboardingState(defaults: defaults)
-                for prior in OnboardingStep.allCases where prior.rawValue < step.rawValue {
-                    state.markComplete(prior)
-                }
-                let controller = try OnboardingController(state: state)
-                let view = OnboardingRootView(
-                    state: state, controller: controller,
-                    startingStep: step, initialPermissions: permissions
-                )
-                // The download step kicks its installed-model scan off
-                // from onAppear, which ImageRenderer fires; warm the view
-                // with a discarded render, let the scan settle, and render
-                // the settled step — not the transient "Checking…" line.
-                _ = ImageRenderer(content: snapshotContent(view, dark: dark)).cgImage
-                try await Task.sleep(nanoseconds: 150_000_000)
-                try render(
-                    view.frame(width: 680, height: 560),
-                    to: onboarding,
-                    name: "\(stepName)-\(dark ? "dark" : "light")",
-                    dark: dark,
-                    backdrop: .window
-                )
+                try await renderOnboardingStep(step, name: stepName, size: regular, dark: dark, to: onboarding)
             }
+            try await renderOnboardingStep(
+                .download, name: "download-minimum", size: minimum, dark: dark, parakeet: true, to: onboarding)
+            try await renderOnboardingStep(
+                .permissions, name: "permissions-needed", size: minimum, dark: dark, granted: false, to: onboarding)
+            try await renderOnboardingStep(
+                .download, name: "download-running", size: regular, dark: dark, downloading: true, to: onboarding)
         }
+    }
+
+    @MainActor
+    private static func renderOnboardingStep(
+        _ step: OnboardingStep, name: String, size: NSSize, dark: Bool,
+        downloading: Bool = false, parakeet: Bool = false, granted: Bool = true, to dir: URL
+    ) async throws {
+        // A path, not a name: a named suite leaves a file in ~/Library/Preferences
+        // even after its domain is removed.
+        let suite = NSTemporaryDirectory() + "skyfall.onboarding.snapshot.\(name)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let state = OnboardingState(defaults: defaults)
+        for prior in OnboardingStep.allCases where prior.rawValue < step.rawValue {
+            state.markComplete(prior)
+        }
+        let controller = try OnboardingController(state: state)
+        if parakeet {
+            state.setAcceptedTerms(true)
+            // Not setVoiceEngine: that also writes the app's real setting.
+            state.includeVoice = true
+            state.voiceEngine = .parakeet
+        }
+        var seed: [String: DownloadProgress] = [:]
+        if downloading, let model = controller.lock.model.first {
+            state.setAcceptedTerms(true)
+            state.setDownloadStatus(.running(progress: nil), for: model.id)
+            seed[model.id] = DownloadProgress(
+                artifactID: model.id, received: model.bytes * 43 / 100, total: model.bytes,
+                bytesPerSecond: 24_000_000, timeRemaining: nil
+            )
+        }
+        let view = OnboardingRootView(
+            state: state, controller: controller, startingStep: step,
+            initialPermissions: PermissionSnapshot(
+                accessibility: granted, screenRecording: granted, microphone: false),
+            seedProgress: seed
+        )
+        // An offscreen window, not ImageRenderer: that one leaves scroll
+        // views blank, which hid the download step from these snapshots.
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        let host = NSHostingView(rootView: view.environment(\.controlActiveState, .key))
+        window.contentView = host
+        window.setContentSize(size)
+        host.layoutSubtreeIfNeeded()
+        // Let onAppear's installed-model scan settle.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        host.layoutSubtreeIfNeeded()
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { throw SnapshotsError.renderFailed(name) }
+        rep.size = size
+        host.cacheDisplay(in: host.bounds, to: rep)
+        window.close()
+        let file = "\(name)-\(dark ? "dark" : "light")"
+        guard let image = rep.cgImage,
+              let composited = windowBackgroundComposited(under: image, dark: dark),
+              let data = NSBitmapImageRep(cgImage: composited).representation(using: .png, properties: [:])
+        else { throw SnapshotsError.renderFailed(file) }
+        let url = dir.appendingPathComponent("\(file).png")
+        try data.write(to: url)
+        print("wrote \(url.path) (\(composited.width)×\(composited.height))")
     }
 
     /// Card above bar, the live stacking (the card anchors above the bar).

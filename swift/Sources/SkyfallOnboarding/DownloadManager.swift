@@ -49,6 +49,17 @@ public struct DownloadProgress: Sendable {
     public var bytesPerSecond: Double
     public var timeRemaining: TimeInterval?
 
+    public init(
+        artifactID: String, received: Int64, total: Int64?,
+        bytesPerSecond: Double, timeRemaining: TimeInterval?
+    ) {
+        self.artifactID = artifactID
+        self.received = received
+        self.total = total
+        self.bytesPerSecond = bytesPerSecond
+        self.timeRemaining = timeRemaining
+    }
+
     public var fraction: Double? {
         guard let total, total > 0 else { return nil }
         return Double(received) / Double(total)

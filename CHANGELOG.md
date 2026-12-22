@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Setup:** the Download button is always on screen. It sat at the end of the
+  scrolling model list; now every step keeps its main button in the bar at the
+  bottom, with the download's progress, speed and time left, and says why when
+  the button is off. Steps have a Back button and a cleaner layout.
+
 ## 0.2.3 — 2026-12-22
 
 - **Fix (voice, Live mode):** saying "no", "nope" or "nah" to a confirmation
