@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.6 — 2026-12-22
 
 - **Fix (confirmations):** a click on Allow Once, Always Allow or Confirm could be
   refused with "hardware input required" while Skyfall was busy.
