@@ -26,8 +26,11 @@ public struct FocusedField: Sendable, Equatable {
     public var subrole: String?
     public var label: String
     public var secure: Bool
+    /// Part of a web page, in a browser or an app built like one.
+    public var inPage: Bool
 
-    public init(role: String, subrole: String? = nil, label: String = "", secure: Bool = false) {
+    public init(role: String, subrole: String? = nil, label: String = "", secure: Bool = false, inPage: Bool = false) {
+        self.inPage = inPage
         self.role = role
         self.subrole = subrole
         self.label = label
@@ -41,9 +44,11 @@ public struct FocusedField: Sendable, Equatable {
 
     public var isSearchOrAddress: Bool {
         if subrole == "AXSearchField" { return true }
-        let lowered = label.lowercased()
-        return lowered.contains("search") || lowered.contains("address")
-            || lowered.contains("url") || lowered.contains("location")
+        let named = Set(words(label))
+        if !named.isDisjoint(with: ["search", "find"]) { return true }
+        // The address bar is the browser's own. "Email address" and
+        // "Location" on a page are fields of a form.
+        return !inPage && !named.contains("email") && !named.isDisjoint(with: ["address", "url", "location"])
     }
 }
 
@@ -75,8 +80,24 @@ public func focusedField(pid: pid_t? = nil) -> FocusedField? {
         ?? ""
     return FocusedField(
         role: role, subrole: subrole, label: label,
-        secure: isSecureField(role: role, subrole: subrole)
+        secure: isSecureField(role: role, subrole: subrole), inPage: isInPage(element)
     )
+}
+
+/// True when a web area is among the elements around this one.
+private func isInPage(_ element: AXUIElement) -> Bool {
+    var current = element
+    for _ in 0..<60 {
+        let role = axString(current, kAXRoleAttribute as String)
+        if role == "AXWebArea" { return true }
+        if role == "AXWindow" || role == "AXApplication" { return false }
+        var parent: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success,
+            let parent, CFGetTypeID(parent) == AXUIElementGetTypeID()
+        else { return false }
+        current = unsafeDowncast(parent, to: AXUIElement.self)
+    }
+    return false
 }
 
 /// True when the current focus is a password field.

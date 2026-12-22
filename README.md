@@ -249,9 +249,18 @@ per app behind an AX observer (`TreeFreshness`) until one of the front app's
 focus, window, value, menu or layout notifications fires, and vision grounding/answers are cached
 by screenshot SHA-256 plus target (`VisionCache`).
 
+Electron apps and Chromium browsers build the tree of their pages only when
+asked. When a window of one shows no page, `WebAccessibility` sets the flag the
+app listens to and waits for the page, about two seconds once per launch of the
+app, and sets it back when Skyfall quits. In Chrome this is
+`AXEnhancedUserInterface`, which can make window managers move its windows less
+smoothly.
+
 Irreversible words in the task or label (`delete`, `submit`, `empty trash`, …)
 set `needs_confirmation`; the cascade reports it and never auto-acts,
-regardless of confidence.
+regardless of confidence. So do a button or Return that agrees to a dialog whose
+message has such a word, and Return in a text field of a web page. While macOS
+shows a password or permission prompt no step is performed (`SystemPrompts`).
 
 **Live loop.** In live mode every step is checked against the current screen
 right before it is posted: a target that moved is followed when its match is

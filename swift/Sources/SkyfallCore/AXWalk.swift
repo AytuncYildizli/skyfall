@@ -301,6 +301,68 @@ private func supportsPress(_ element: AXUIElement) -> Bool {
     return actions.contains("AXPress")
 }
 
+/// Roles a dialog can have. Only a sheet always is one; a window or a group of
+/// a web page says so in its subrole.
+private let dialogRoles: Set<String> = ["AXSheet", "AXWindow", "AXGroup"]
+private let dialogSubroles: Set<String> = [
+    "AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog",
+]
+/// What a dialog holds besides its message: the files of a save panel, or
+/// what someone wrote.
+private let dialogContentRoles: Set<String> = [
+    "AXTable", "AXOutline", "AXList", "AXBrowser", "AXTextArea", "AXTextField", "AXComboBox", "AXMenu",
+]
+
+/// The title and message of a dialog; nil when `element` is not one.
+private func dialogText(_ element: AXUIElement, role: String) -> String? {
+    if role != "AXSheet" {
+        guard let subrole = cfToString(axCopyAttribute(element, "AXSubrole").0), dialogSubroles.contains(subrole)
+        else { return nil }
+    }
+    var texts: [String] = []
+    var pending = [element]
+    var reads = 0
+    while !pending.isEmpty, reads < 60 {
+        let next = pending.removeFirst()
+        reads += 1
+        let attrs = axCopyAttributes(next, ["AXRole", "AXTitle", "AXValue", "AXDescription", "AXChildren"])
+        let nextRole = cfToString(attrs["AXRole"]) ?? ""
+        if nextRole == "AXStaticText" || nextRole == "AXHeading" || reads == 1 {
+            if let text = firstLabel(attrs, ["AXValue", "AXTitle", "AXDescription"]) { texts.append(text) }
+        }
+        if !dialogContentRoles.contains(nextRole), let children = attrs["AXChildren"] {
+            pending += cfArrayElements(children).compactMap(axElement(of:))
+        }
+    }
+    return String(texts.joined(separator: " ").prefix(600))
+}
+
+/// What the dialog in front says; nil when none is open.
+public func openDialogText(pid: pid_t? = nil) -> String? {
+    guard AXIsProcessTrusted(), let pid = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+    else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, axMessagingTimeout)
+    // From the focused control outwards: a page's dialog is inside a window
+    // that is none.
+    var next = axCopyAttribute(app, "AXFocusedUIElement").0.flatMap(axElement(of:))
+        ?? axCopyAttribute(app, "AXFocusedWindow").0.flatMap(axElement(of:))
+    for _ in 0..<40 {
+        guard let element = next else { return nil }
+        let role = cfToString(axCopyAttribute(element, "AXRole").0) ?? ""
+        if dialogRoles.contains(role), let text = dialogText(element, role: role) { return text }
+        if role == "AXWindow" {
+            // The focus can stay on the window under its sheet.
+            let children = axCopyAttribute(element, "AXChildren").0.map(cfArrayElements) ?? []
+            return children.lazy.compactMap(axElement(of:))
+                .first { cfToString(axCopyAttribute($0, "AXRole").0) == "AXSheet" }
+                .flatMap { dialogText($0, role: "AXSheet") }
+        }
+        next = axCopyAttribute(element, "AXParent").0.flatMap(axElement(of:))
+    }
+    return nil
+}
+
 /// Depth-first walk state, mirroring `ax::Walk`.
 private final class Walk {
     var elements: [Element] = []
@@ -310,6 +372,8 @@ private final class Walk {
     var walkStartedMs: UInt64 = 0
     /// The scroll area being walked, when part of it is out of view.
     private var area: ScrollArea?
+    /// The text of the dialog being walked.
+    private var dialog: String?
 
     func walk(_ element: AXUIElement, _ depth: Int, before siblings: ArraySlice<AXUIElement> = []) {
         if budgetExpired || elements.count >= maxElements || depth > maxDepth { return }
@@ -319,7 +383,9 @@ private final class Walk {
         let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
         let role = roleCode == 0 ? roleValue.flatMap(cfToString) : nil
         let outerArea = area
-        defer { area = outerArea }
+        let outerDialog = dialog
+        defer { (area, dialog) = (outerArea, outerDialog) }
+        if let role, dialogRoles.contains(role), let text = dialogText(element, role: role) { dialog = text }
         if role == "AXScrollArea" { area = scrollArea(element) ?? outerArea }
         if role == "AXWebArea", webArea == nil { webArea = AXRef(element) }
         if let role, nonActionableRoles.contains(role),
@@ -351,6 +417,7 @@ private final class Walk {
                 )
                 found.on = raw.on
                 found.area = area
+                found.dialog = dialog
                 elements.append(found)
                 if elements.count >= maxElements { return }
             }
@@ -486,10 +553,16 @@ public func liveTree(excludePid: Int32? = nil, frontPid: pid_t? = nil) throws ->
     }
 
     // A frontmost app without a window still contributes its menu bar.
-    let walk = Walk()
-    walk.walkStartedMs = started / 1_000_000
-    if let window {
-        walk.walk(window, 0)
+    func walkWindow() -> Walk {
+        let walk = Walk()
+        walk.walkStartedMs = DispatchTime.now().uptimeNanoseconds / 1_000_000
+        if let window { walk.walk(window, 0) }
+        return walk
+    }
+    var walk = walkWindow()
+    if window != nil, walk.webArea == nil, let pid = appName?.pid,
+        let deadline = WebAccessibility.shared.wake(pid: pid) {
+        walk = WebAccessibility.waitForPage(until: deadline, walk: walkWindow) { ($0.elements.count, $0.webArea != nil) }
     }
 
     let (menuValue, menuCode) = axCopyAttribute(appRef, "AXMenuBar")

@@ -161,20 +161,59 @@ public func isUnaskedChange(task: String, element: Element) -> Bool {
     }
 }
 
-/// The confirmation extension: keystrokes that can do real damage.
+/// Words in a dialog's message that make agreeing to it matter. The message
+/// is prose, so they come in the forms prose has. Milder ones ("order",
+/// "format") are names of settings in a print or export sheet.
+private let DIALOG_RISKS = [
+    "delete", "deletes", "deleted", "deleting", "remove", "removes", "removed", "removing",
+    "erase", "erases", "erased", "erasing", "trash", "bin", "uninstall", "discard", "discarded",
+    "overwrite", "overwritten", "replace", "replaced", "replacing", "reset", "permanently",
+    "can t undo", "cannot undo", "can t be undone", "cannot be undone", "be lost", "lose",
+    "send", "pay", "payment", "purchase", "buy", "transfer", "publish", "submit",
+    "sign out", "log out", "shut down", "restart",
+]
+/// The first word of a button that leaves things as they are.
+private let backingOut: Set<String> = [
+    "cancel", "no", "don", "dont", "not", "never", "keep", "back",
+    "dismiss", "later", "save", "help", "learn", "show",
+]
+
+/// True when a dialog says that agreeing does something that cannot be taken
+/// back.
+func isRiskyDialog(_ text: String?) -> Bool {
+    guard let text else { return false }
+    return DIALOG_RISKS.contains { containsPhrase(haystack: text, needle: $0) }
+}
+
+/// True for the button that agrees to such a dialog: its own label may be
+/// just "OK".
+public func agreesToRiskyDialog(_ element: Element) -> Bool {
+    let label = words(element.label)
+    guard element.role == "AXButton", let first = label.first, label != ["close"] else { return false }
+    // "Don't Save" is the one refusal that loses something.
+    let losesWork = ["don", "dont"].contains(first) && label.last == "save"
+    guard losesWork || !backingOut.contains(first) else { return false }
+    return isRiskyDialog(element.dialog)
+}
+
+/// The confirmation extension: keystrokes that can do real damage. `dialog`
+/// is what an open dialog says; it is read only for the keys that answer one.
 public func needsConfirmationAction(
     task: String, action: PlannedAction, frontAppName: String?,
-    focused: FocusedField? = nil, displays: [DisplayGeometry]? = nil
+    focused: FocusedField? = nil, displays: [DisplayGeometry]? = nil,
+    dialog: @autoclosure () -> String? = nil
 ) -> Bool {
     switch action {
     case .click(let element, _, _):
         return needsConfirmation(task: task, label: element.label)
             || isHighRisk(element)
             || isUnaskedChange(task: task, element: element)
+            || agreesToRiskyDialog(element)
     case .clickPoint(let x, let y, let target):
         if needsConfirmation(task: task, label: target) { return true }
         return isDockOrMenuExtra(x: x, y: y, displays: displays ?? activeDisplays())
     case .press(let combo):
+        if ["return", "enter", "space"].contains(combo.key), isRiskyDialog(dialog()) { return true }
         return needsConfirmationPress(
             combo: combo, frontAppName: frontAppName, focused: focused, task: task
         )
@@ -207,7 +246,7 @@ public func needsConfirmationPress(
         if key == "escape" && others.contains("option") { return true }
         if key == "return" {
             if isChatOrMailApp(frontAppName) || isTerminalApp(frontAppName) { return true }
-            return false
+            return sendsFromPage(focused)
         }
     }
     if key == "return" || key == "enter" {
@@ -219,10 +258,17 @@ public func needsConfirmationPress(
         }
         if focused?.isSearchOrAddress == true { return false }
         if isChatOrMailApp(frontAppName) || isTerminalApp(frontAppName) { return true }
-        return false
+        return sendsFromPage(focused)
     }
     if key == "delete" && others == ["command", "shift"] { return true }
     return false
+}
+
+/// True when Return in this field can send what is in it: a message, a mail
+/// or a form on a web page, whichever app shows it.
+private func sendsFromPage(_ focused: FocusedField?) -> Bool {
+    guard let focused, focused.inPage else { return false }
+    return focused.isTextInput && !focused.isSearchOrAddress
 }
 
 /// Labels that look like actions but are ordinary dismissals or navigation.

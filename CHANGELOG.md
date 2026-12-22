@@ -18,6 +18,23 @@
   installs something needs one, unless the request asks for that.
 - **Fix:** on a screen taller than 900 points, controls low in a window were
   taken for the Dock, so Skyfall asked before clicking them.
+- **Electron apps and Chrome:** Skyfall now sees the controls inside their
+  pages. These apps build that part of the accessibility tree only when asked;
+  before, such requests fell through to vision or a question. The first request
+  in an app waits about two seconds for it, once per launch of the app. Skyfall
+  sets the app back when it quits.
+- **Vision:** the screenshot is taken in the app instead of by two command-line
+  tools, in about 60 ms instead of about 570 ms. Skyfall's own windows are left
+  out of it.
+- **Confirmations:** a button (or Return) that agrees to a dialog about
+  deleting, replacing, sending or losing something needs one, even when it only
+  says "OK".
+- **Confirmations:** Return and ⌘Return in a text field of a web page need one
+  in every app, since they can send what is in it. Search fields and the address
+  bar do not, nor does Return when the request says to press it.
+- **Safety:** Skyfall does not click or type while macOS asks for a password or
+  a permission, or while the app reads a password in a field that does not say
+  so.
 
 ## 0.2.2 — 2026-12-22
 

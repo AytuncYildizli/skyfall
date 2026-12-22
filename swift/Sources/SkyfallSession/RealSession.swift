@@ -335,6 +335,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var liveURLOpener: (@Sendable (URL) -> Bool)?
     /// Tests/bench: the focused field of the injected screen.
     public var focusedFieldProvider: (@Sendable () -> FocusedField?)?
+    /// Tests: whether macOS shows a password or permission prompt.
+    public var systemPromptProvider: (@Sendable () -> Bool)?
     /// Tests: called right after one action posts, before settle waiting.
     public var liveEventPostedHook: (@Sendable (PlannedAction, Int, Int) -> Void)?
     /// App: called with the point whenever a click or vision-grounded click
@@ -2153,7 +2155,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .click, .clickPoint, .press, .type:
             return SkyfallCore.needsConfirmationAction(
                 task: task, action: action, frontAppName: frontAppName,
-                focused: focusedFieldProvider.map { $0() } ?? SkyfallCore.focusedField()
+                focused: focusedFieldProvider.map { $0() } ?? SkyfallCore.focusedField(),
+                dialog: focusedFieldProvider == nil ? SkyfallCore.openDialogText() : nil
             )
         default:
             return false
@@ -2545,6 +2548,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                         if case .click = action, target.on != current.on {
                             throw LiveVerifyError.failed("\(current.label) changed in the meantime")
                         }
+                        // Nobody was asked about a dialog that opened since.
+                        if case .click = action, current.dialog != target.dialog,
+                            agreesToRiskyDialog(current), !agreesToRiskyDialog(target) {
+                            throw LiveVerifyError.failed("a dialog opened in the meantime")
+                        }
                         return (action.retargeted(to: current), elements)
                     case .ambiguous: failure = "the target moved"
                     case .missing: failure = "the target no longer exists"
@@ -2561,12 +2569,34 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// Why this step must not reach the screen now: macOS asks for a password
+    /// or a permission, or the app reads a password where none was seen.
+    private func protectedInputRefusal(_ action: PlannedAction, pid: Int32) -> String? {
+        switch action {
+        case .click, .clickPoint, .press, .type, .scroll: break
+        default: return nil
+        }
+        let live = screenProbeOverride == nil && treeFileOverride == nil
+        if systemPromptProvider?() ?? (live && SystemPrompts.isShowing()) {
+            return "macOS is asking for a password or a permission. Answer that yourself, then ask again."
+        }
+        // A password field that says so is handled where it is recognized.
+        if live, case .type = action, SystemPrompts.protectsTyping(in: pid_t(pid)),
+            !SkyfallCore.focusedFieldIsSecure(pid: pid_t(pid)) {
+            return "This app is reading a password. Type that yourself."
+        }
+        return nil
+    }
+
     private func performLiveAction(
         _ action: PlannedAction, active: ActiveRequest
     ) async -> LivePostResult {
         let input = liveInput()
         let pid = active.withLock { $0.expectedPid }
         let liveAX = screenProbeOverride == nil && pid > 0
+        if let refusal = protectedInputRefusal(action, pid: pid) {
+            return LivePostResult(ok: false, message: refusal)
+        }
         switch action {
         case .click(let element, let x, let y):
             let point = CGPoint(x: x, y: y)

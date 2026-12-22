@@ -1,13 +1,16 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
+import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 // ---------------------------------------------------------------------------
 // Screen capture, display geometry, and 0-1000 grid -> points conversion.
-// (Mirror of `screen.rs`: screencapture + sips, exactly like the reference.)
+// Captured in this process: starting `screencapture` and `sips` for it took
+// about half a second per request.
 // ---------------------------------------------------------------------------
 
-let sipsPath = "/usr/bin/sips"
 let screencapturePath = "/usr/sbin/screencapture"
 
 /// Convert a model grounding point (0-1000 grid, y first) to screen points
@@ -33,43 +36,14 @@ public func displayPoints(_ display: DisplayGeometry) throws -> (Double, Double)
     return (display.width, display.height)
 }
 
-/// Pixel size of an image file, via `sips`.
+/// Pixel size of an image file.
 public func imagePixelSize(_ path: URL) throws -> (Double, Double) {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: sipsPath)
-    process.arguments = ["-g", "pixelWidth", "-g", "pixelHeight", path.path]
-    let pipe = Pipe()
-    process.standardOutput = pipe
-    try process.run()
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else {
-        throw SkyfallError("sips failed on \(path.path)")
-    }
-    var width: Double?
-    var height: Double?
-    let text = String(decoding: data, as: UTF8.self)
-    for line in text.split(separator: "\n") {
-        guard let colon = line.firstIndex(of: ":") else { continue }
-        let key = line[line.startIndex..<colon].trimmingCharacters(in: .whitespaces)
-        let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        if key == "pixelWidth" { width = Double(value) }
-        if key == "pixelHeight" { height = Double(value) }
-    }
-    guard let width, let height else {
-        throw SkyfallError("sips reported no pixel size for \(path.path)")
-    }
+    guard let source = CGImageSourceCreateWithURL(path as CFURL, nil),
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        let width = properties[kCGImagePropertyPixelWidth] as? Double,
+        let height = properties[kCGImagePropertyPixelHeight] as? Double
+    else { throw SkyfallError("no pixel size in \(path.path)") }
     return (width, height)
-}
-
-@discardableResult
-private func runTool(_ executable: String, _ arguments: [String]) throws -> Int32 {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments
-    try process.run()
-    process.waitUntilExit()
-    return process.terminationStatus
 }
 
 private func temporaryDirectory() throws -> URL {
@@ -79,7 +53,68 @@ private func temporaryDirectory() throws -> URL {
     return directory
 }
 
-/// Capture the target display as JPEG and downscale to `maxWidth` pixels wide.
+/// Hands a completion handler's result to the thread waiting for it.
+private final class CaptureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    private var image: CGImage?
+
+    func finish(_ image: CGImage?) {
+        lock.withLock { self.image = image }
+        done.signal()
+    }
+
+    func wait(seconds: Double) -> CGImage? {
+        _ = done.wait(timeout: .now() + seconds)
+        return lock.withLock { image }
+    }
+}
+
+/// The display at up to `maxWidth` pixels, without Skyfall's own windows; nil
+/// when ScreenCaptureKit refuses or does not answer in time.
+private func screenImage(_ display: DisplayGeometry, maxWidth: UInt32) -> CGImage? {
+    let box = CaptureBox()
+    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
+        guard let content, let target = content.displays.first(where: { $0.displayID == display.id }) else {
+            return box.finish(nil)
+        }
+        let own = content.applications.filter { $0.processID == getpid() }
+        let filter = SCContentFilter(display: target, excludingApplications: own, exceptingWindows: [])
+        let native = display.width * Double(filter.pointPixelScale)
+        let width = min(Double(maxWidth), native)
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(width)
+        configuration.height = Int((width * display.height / display.width).rounded())
+        configuration.showsCursor = false
+        SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) { image, _ in
+            box.finish(image)
+        }
+    }
+    return box.wait(seconds: 3)
+}
+
+/// The display by way of `screencapture`, for when ScreenCaptureKit fails.
+private func screenImageFromTool(_ display: DisplayGeometry, maxWidth: UInt32, directory: URL) throws -> CGImage {
+    let path = directory.appendingPathComponent("full.jpg")
+    defer { try? FileManager.default.removeItem(at: path) }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: screencapturePath)
+    process.arguments = ["-x", "-t", "jpg", "-D", String(display.captureIndex), path.path]
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0, let source = CGImageSourceCreateWithURL(path as CFURL, nil) else {
+        throw SkyfallError("macOS screen capture failed; check Screen Recording permission")
+    }
+    let (width, height) = try imagePixelSize(path)
+    let scale = min(1, Double(maxWidth) / width)
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(width, height) * scale,
+    ] as CFDictionary) else { throw SkyfallError("could not read the screen capture") }
+    return image
+}
+
+/// Capture the target display as JPEG, at most `maxWidth` pixels wide.
 /// Returns the image path and the temporary directory keeping it alive.
 /// `display` defaults to the screen that owns the front window.
 public func captureJPEG(
@@ -90,21 +125,11 @@ public func captureJPEG(
     let target = display ?? targetDisplay(
         pid: NSWorkspace.shared.frontmostApplication?.processIdentifier
     )
-    var arguments = ["-x", "-t", "jpg"]
-    if target.captureIndex > 1 {
-        arguments.append(contentsOf: ["-D", String(target.captureIndex)])
-    }
-    arguments.append(path.path)
-    let status = try runTool(screencapturePath, arguments)
-    guard status == 0 else {
-        throw SkyfallError("macOS screen capture failed; check Screen Recording permission for this terminal")
-    }
-    let (width, _) = try imagePixelSize(path)
-    if width > Double(maxWidth) {
-        let downscale = try runTool(sipsPath, ["--resampleWidth", String(maxWidth), path.path])
-        guard downscale == 0 else {
-            throw SkyfallError("sips downscale failed on \(path.path)")
-        }
-    }
+    let image = try screenImage(target, maxWidth: maxWidth)
+        ?? screenImageFromTool(target, maxWidth: maxWidth, directory: directory)
+    guard let file = CGImageDestinationCreateWithURL(path as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+    else { throw SkyfallError("could not write the screen capture") }
+    CGImageDestinationAddImage(file, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+    guard CGImageDestinationFinalize(file) else { throw SkyfallError("could not write the screen capture") }
     return (path, directory)
 }

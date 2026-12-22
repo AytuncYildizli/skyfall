@@ -574,6 +574,22 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.postedAnything())
     }
 
+    @Test("Nothing is clicked while macOS asks for a password or a permission")
+    func systemPromptStopsTheStep() async throws {
+        let harness = try makeFixtureHarness()
+        harness.driver.systemPromptProvider = { true }
+        harness.enableLive()
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        harness.tap.firePhysical(type: .leftMouseDown)
+        #expect(harness.session.confirmPendingRequest() == true)
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() != .completed)
+        #expect(!harness.postedAnything())
+    }
+
     /// A harness whose apps open by name, after `openMs`.
     private func finderHarness(openMs: UInt64 = 0) throws -> LiveHarness {
         let (url, elements) = try finderTree()

@@ -53,6 +53,8 @@ public struct Element: Sendable {
     public var on: Bool?
     /// The scrolled area this element is in, when not all of it shows.
     public var area: ScrollArea?
+    /// What the dialog this element is in says, when it is in one.
+    public var dialog: String?
 
     public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: AXRef? = nil) {
         self.ref = ref

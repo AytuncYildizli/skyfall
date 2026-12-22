@@ -2037,7 +2037,7 @@ func finish(
         } else {
             decision.needsConfirmation = needsConfirmationAction(
                 task: decision.task, action: action, frontAppName: frontAppName,
-                focused: focusedField()
+                focused: focusedField(), dialog: openDialogText()
             )
         }
     } else {
