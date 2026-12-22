@@ -19,7 +19,8 @@ import SkyfallSession
 /// (SkyfallMarkView). Replaces both the wordmark and the separate waveform
 /// next to the mic.
 struct AppIconView: View {
-    let liveMode: Bool
+    /// Skyfall may act in every app without asking.
+    let actsEverywhere: Bool
     let level: Double
     let muted: Bool
     var working: Bool = false
@@ -29,13 +30,13 @@ struct AppIconView: View {
             SkyfallMarkView(activity: activity, rms: level)
                 .frame(width: 30, height: 30)
 
-            if liveMode {
+            if actsEverywhere {
                 Circle()
                     .fill(Color.red)
                     .frame(width: 7, height: 7)
                     .overlay { Circle().strokeBorder(.background, lineWidth: 1) }
                     .offset(x: 2, y: -2)
-                    .accessibilityLabel("Live mode on")
+                    .accessibilityLabel("Allowed in all apps")
             }
         }
         .accessibilityElement()
@@ -49,7 +50,7 @@ struct AppIconView: View {
 
     private var accessibilityLabel: String {
         var label = "Skyfall"
-        if liveMode { label += ", Live mode on" }
+        if actsEverywhere { label += ", allowed in all apps" }
         if muted { label += ", microphone muted" }
         return label
     }
@@ -86,7 +87,7 @@ public struct SkyfallBarView: View {
     }
 
     public var body: some View {
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.liveMode {
+        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy == .always {
             bar
         } else {
             SkyfallOrbView(state: snapshot.state)
@@ -99,7 +100,7 @@ public struct SkyfallBarView: View {
         HStack(spacing: 14) {
             // Identity: app icon orb with mic level waveform inside.
             AppIconView(
-                liveMode: snapshot.liveMode,
+                actsEverywhere: snapshot.policy == .always,
                 level: snapshot.inputLevel,
                 muted: !snapshot.micEnabled,
                 working: snapshot.state == .acting || snapshot.state == .stopping
@@ -356,6 +357,7 @@ struct TargetChipView: View {
 public struct SkyfallCardView: View {
     public var snapshot: SessionSnapshot
     public var confirm: () -> Void = {}
+    public var permit: (PermissionAnswer) -> Void = { _ in }
     public var answer: (Bool) -> Void = { _ in }
     public var cancel: () -> Void = {}
     public var undo: () -> Void = {}
@@ -363,12 +365,14 @@ public struct SkyfallCardView: View {
 
     public init(
         snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
+        permit: @escaping (PermissionAnswer) -> Void = { _ in },
         answer: @escaping (Bool) -> Void = { _ in },
         cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {},
         onStop: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
         self.confirm = confirm
+        self.permit = permit
         self.answer = answer
         self.cancel = cancel
         self.undo = undo
@@ -394,11 +398,19 @@ public struct SkyfallCardView: View {
             // press, type, scroll, open) live on the pointer overlay.
             ActionBodyView(action: snapshot.proposedAction, answer: answer)
 
-            if snapshot.confirming {
+            if let app = snapshot.permission {
+                PermissionStripView(app: app, details: snapshot.confirmDetails, answer: permit)
+            } else if snapshot.confirming {
                 ConfirmStripView(
                     action: snapshot.proposedAction, details: snapshot.confirmDetails,
-                    liveMode: snapshot.liveMode,
                     confirm: confirm, cancel: cancel
+                )
+            } else if snapshot.shownOnly {
+                ActionBodyRow(
+                    icon: "eye",
+                    text: snapshot.policy == .showOnly
+                        ? "Shown only. To let Skyfall do it for you, change \u{201C}When Skyfall finds an action\u{201D} in Settings."
+                        : "Shown only. Skyfall did not do this step."
                 )
             }
 
@@ -579,12 +591,10 @@ private struct ActionBodyRow: View {
 }
 
 /// The confirmation strip: an irreversible action waits for an explicit
-/// confirm (preview mode: confirming completes the request, nothing is
-/// injected).
+/// confirm, by a physical click.
 struct ConfirmStripView: View {
     var action: ProposedAction?
     var details: ConfirmationDetails?
-    var liveMode: Bool = false
     var confirm: () -> Void
     var cancel: () -> Void
 
@@ -617,23 +627,8 @@ struct ConfirmStripView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Cancel confirmation")
-            if liveMode {
-                HardwareConfirmControl(action: confirm)
-                    .frame(width: 78, height: 24)
-                    .accessibilityLabel("Confirm click")
-                    .accessibilityHint("Needs a physical click or key press")
-            } else {
-                Button(action: confirm) {
-                    Text("Confirm")
-                        .font(.callout.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.accentColor))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Confirm click")
-            }
+            HardwareConfirmControl(title: "Confirm", label: "Confirm click", action: confirm)
+                .frame(width: 78, height: 24)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -644,25 +639,95 @@ struct ConfirmStripView: View {
     }
 }
 
-/// Live-mode confirm control: only a hardware mouse click activates it.
-/// AXPress and AppleScript return false and do nothing. (The bar panel never
-/// becomes key, so the control never receives key presses.)
+/// "Let Skyfall click and type in Safari?": asked where the action is, so the
+/// reason is on screen. Allowing takes a physical click, like Confirm.
+struct PermissionStripView: View {
+    var app: AppPermissionRequest
+    var details: ConfirmationDetails?
+    var answer: (PermissionAnswer) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "cursorarrow.click")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(app.question)
+                        .font(.callout.weight(.semibold))
+                    if let details {
+                        Text("Next: \(details.action) \(details.target)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text("It still asks before sending, deleting or buying.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 8) {
+                Button("Just Show Me") { answer(.showOnly) }
+                    .buttonStyle(.plain)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if app.bundleId != nil {
+                    HardwareConfirmControl(
+                        title: "Always Allow", label: "Always allow in \(app.name)",
+                        prominent: false, action: { answer(.always) }
+                    )
+                    .frame(width: 106, height: 24)
+                }
+                HardwareConfirmControl(
+                    title: "Allow Once", label: "Allow once in \(app.name)", action: { answer(.once) }
+                )
+                .frame(width: 94, height: 24)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// A button only a hardware mouse click activates. AXPress and AppleScript
+/// return false and do nothing. (The bar panel never becomes key, so the
+/// control never receives key presses.)
 private struct HardwareConfirmControl: NSViewRepresentable {
+    var title: String
+    var label: String
+    var prominent = true
     var action: () -> Void
 
     func makeNSView(context: Context) -> HardwareConfirmNSView {
         let view = HardwareConfirmNSView()
-        view.onConfirm = action
+        update(view)
         return view
     }
 
     func updateNSView(_ nsView: HardwareConfirmNSView, context: Context) {
-        nsView.onConfirm = action
+        update(nsView)
+    }
+
+    private func update(_ view: HardwareConfirmNSView) {
+        view.title = title
+        view.prominent = prominent
+        view.setAccessibilityLabel(label)
+        view.setAccessibilityHelp("Needs a physical click")
+        view.onConfirm = action
+        view.needsDisplay = true
     }
 }
 
 final class HardwareConfirmNSView: NSView {
     var onConfirm: (() -> Void)?
+    var title = "Confirm"
+    var prominent = true
 
     override var acceptsFirstResponder: Bool { true }
     override var canBecomeKeyView: Bool { true }
@@ -676,7 +741,6 @@ final class HardwareConfirmNSView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         setAccessibilityRole(.button)
-        setAccessibilityLabel("Confirm click")
         setAccessibilityEnabled(true)
     }
 
@@ -684,12 +748,12 @@ final class HardwareConfirmNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        NSColor.controlAccentColor.setFill()
+        (prominent ? NSColor.controlAccentColor : NSColor.labelColor.withAlphaComponent(0.1)).setFill()
         path.fill()
-        let text = "Confirm" as NSString
+        let text = title as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.white,
+            .foregroundColor: prominent ? NSColor.white : NSColor.labelColor,
         ]
         let size = text.size(withAttributes: attrs)
         let origin = NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)

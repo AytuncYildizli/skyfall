@@ -148,6 +148,7 @@ final class PanelController {
         let cardView = SkyfallCardView(
             snapshot: SessionSnapshot(),
             confirm: { PanelController.confirmRequested?() },
+            permit: { PanelController.permissionAnswered?($0) },
             answer: { PanelController.answerRequested?($0) },
             cancel: { PanelController.cancelRequested?() },
             undo: { PanelController.undoRequested?() },
@@ -188,6 +189,7 @@ final class PanelController {
     static var stopRequested: (() -> Void)?
     static var revealRequested: (() -> Void)?
     static var confirmRequested: (() -> Void)?
+    static var permissionAnswered: ((PermissionAnswer) -> Void)?
     static var answerRequested: ((Bool) -> Void)?
     static var cancelRequested: (() -> Void)?
     static var resumeRequested: (() -> Void)?
@@ -544,7 +546,7 @@ final class SettingsController {
     var confirmRoutineActions = UserDefaults.standard.bool(forKey: "skyfall.confirmRoutineActions") {
         didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
     }
-    var liveMode: Bool = LiveSettings().liveMode
+    var policy: ActingPolicy = LiveSettings().policy
     var demoMode = false
     var holdToTalk: Bool = VoiceSettings().holdToTalk {
         didSet {
@@ -564,7 +566,7 @@ final class SettingsController {
     var onThresholdChange: ((Double) -> Void)?
     var onMicToggle: ((Bool) -> Void)?
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
-    var onLiveModeToggle: ((Bool) -> Void)?
+    var onPolicyChange: ((ActingPolicy) -> Void)?
     var onHoldToTalkChange: ((Bool) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
@@ -633,7 +635,12 @@ final class SettingsController {
                 self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
                 self.refresh()
             }),
-            liveMode: Binding(get: { self.liveMode }, set: { self.onLiveModeToggle?($0) }),
+            policy: Binding(get: { self.policy }, set: { self.onPolicyChange?($0) }),
+            allowedApps: LiveSettings().allowedApps,
+            onRemoveAllowedApp: { [weak self] bundleId in
+                LiveSettings().removeAllowedApp(bundleId: bundleId)
+                self?.refresh()
+            },
             holdToTalk: Binding(get: { self.holdToTalk }, set: {
                 self.holdToTalk = $0
                 self.onHoldToTalkChange?($0)
@@ -682,7 +689,9 @@ private struct SettingsView: View {
     @Binding var speakReplies: Bool
     @Binding var confirmAppLaunches: Bool
     @Binding var confirmRoutineActions: Bool
-    @Binding var liveMode: Bool
+    @Binding var policy: ActingPolicy
+    let allowedApps: [String: String]
+    let onRemoveAllowedApp: (String) -> Void
     @Binding var holdToTalk: Bool
     @Binding var voiceEngine: VoiceEngineKind
     @Binding var customWordsText: String
@@ -763,22 +772,39 @@ private struct SettingsView: View {
                 .font(.callout)
 
                 Divider()
+                sectionTitle("When Skyfall finds an action")
+                Picker("When Skyfall finds an action", selection: $policy) {
+                    ForEach(ActingPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                Label(
+                    "Move the mouse or press a key to pause Skyfall. ⇧⌘Esc stops it.",
+                    systemImage: "hand.raised"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                if policy == .ask, !allowedApps.isEmpty {
+                    Text("Always allowed")
+                        .font(.callout)
+                    ForEach(allowedApps.sorted { $0.value < $1.value }, id: \.key) { bundleId, name in
+                        HStack {
+                            Text(name)
+                            Spacer()
+                            Button("Remove") { onRemoveAllowedApp(bundleId) }
+                                .controlSize(.small)
+                                .accessibilityLabel("Stop allowing \(name)")
+                        }
+                    }
+                }
+
+                Divider()
                 sectionTitle("Confirm before")
                 Toggle("Also ask before opening or switching apps", isOn: $confirmAppLaunches)
                 Toggle("Also ask before routine clicks, typing, and scrolling", isOn: $confirmRoutineActions)
                 Label("Potentially irreversible actions always require confirmation, including deleting, sending, buying, or publishing. So do changing a default, giving a permission, or installing something you did not ask for.", systemImage: "lock.shield")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-
-                Divider()
-                sectionTitle("Live control")
-                Toggle("Live mode", isOn: $liveMode)
-                Label(
-                    "Live mode lets Skyfall perform actions. You can pause it by taking over the mouse or keyboard, and stop it at any time. Irreversible actions need a physical click or key press.",
-                    systemImage: "hand.raised"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
                 Divider()
                 sectionTitle("Voice")
@@ -1095,6 +1121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.stopRequested = { [weak self] in self?.stopRequest() }
         PanelController.revealRequested = { [weak self] in self?.revealTarget() }
         PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
+        PanelController.permissionAnswered = { [weak self] in self?.answerPermission($0) }
         PanelController.answerRequested = { [weak self] in self?.answerQuestion(yes: $0) }
         PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }
         PanelController.resumeRequested = { [weak self] in self?.resumeAction() }
@@ -1117,9 +1144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.confirmAppLaunches = confirmApps
             real.confirmRoutineActions = confirmRoutine
         }
-        settings.liveMode = liveSettings.liveMode
-        settings.onLiveModeToggle = { [weak self] enabled in
-            self?.requestLiveModeChange(enabled)
+        settings.policy = liveSettings.policy
+        settings.onPolicyChange = { [weak self] policy in
+            self?.requestPolicyChange(policy)
         }
         settings.onHoldToTalkChange = { [weak self] enabled in
             (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
@@ -1232,12 +1259,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The scripted demo simulates a live microphone so the waveform moves;
         // the real session starts muted until the voice engine reports in.
         if demo { initialSnapshot.micEnabled = true }
+        initialSnapshot.policy = liveSettings.policy
         store.snapshot = initialSnapshot
         voiceHealth.reset()
         let checkVoice = !demo
         eventTask = Task { [weak self] in
             for await event in newSession.events {
                 self?.store.snapshot.apply(event)
+                // The session may refuse "all apps" and go back to asking.
+                if case .actingPolicy(let policy) = event, let self, !demo {
+                    self.settings.policy = policy
+                    self.settings.refresh()
+                }
                 if VoiceSettings().speakReplies {
                     self?.speakEvent(event)
                 }
@@ -1290,8 +1323,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default:
                 break
             }
+        case .permissionRequest(let app):
+            replySpeaker.speak(app.question)
         case .responseDone(let status):
-            guard status == .completed,
+            guard status == .completed, !store.snapshot.shownOnly,
                   let action = store.snapshot.proposedAction,
                   !Self.isConversational(action.kind)
             else { return }
@@ -1335,6 +1370,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = session?.confirmPendingRequest()
     }
 
+    private func answerPermission(_ answer: PermissionAnswer) {
+        _ = session?.answerPermission(answer)
+        settings.refresh()
+    }
+
     private func answerQuestion(yes: Bool) {
         session?.answerQuestion(yes: yes)
     }
@@ -1370,6 +1410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let card = SkyfallCardView(
             snapshot: snapshot,
             confirm: { [weak self] in self?.confirmAction() },
+            permit: { [weak self] in self?.answerPermission($0) },
             answer: { [weak self] in self?.answerQuestion(yes: $0) },
             cancel: { [weak self] in self?.session?.cancelCurrentRequest() },
             undo: { [weak self] in self?.undoAction() },
@@ -1386,7 +1427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bar: bar, card: card, pointer: pointer,
             targetPid: snapshot.target?.pid ?? 0, hasPointer: hasPointer
         )
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.liveMode {
+        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy == .always {
             panels.showBar()
         }
         if snapshot.isActive() {
@@ -1504,8 +1545,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Global stop hotkey (⇧⌘Esc), Esc while acting in live mode, and the
-    /// existing double-Esc cancel in preview.
+    /// Global stop hotkey (⇧⌘Esc), Esc during a request that may act,
+    /// and double-Esc when Skyfall only shows.
     @discardableResult
     private func handleEscapeKey(modifiers: NSEvent.ModifierFlags) -> Bool {
         let hotkey = modifiers.contains(.command) && modifiers.contains(.shift)
@@ -1513,7 +1554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stopRequest()
             return true
         }
-        if store.snapshot.liveMode && store.snapshot.isActive() {
+        if store.snapshot.policy != .showOnly && store.snapshot.isActive() {
             stopRequest()
             return true
         }
@@ -1539,7 +1580,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Mute microphone", action: #selector(toggleMute), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Live mode", action: #selector(toggleLiveMode), keyEquivalent: "").target = self
+        let policyMenu = NSMenu()
+        for policy in ActingPolicy.allCases {
+            let choice = policyMenu.addItem(
+                withTitle: policy.title, action: #selector(choosePolicy(_:)), keyEquivalent: ""
+            )
+            choice.target = self
+            choice.representedObject = policy.rawValue
+        }
+        menu.addItem(withTitle: Self.policyMenuTitle, action: nil, keyEquivalent: "").submenu = policyMenu
         menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -1563,8 +1612,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mute.title = snapshot.micEnabled ? "Mute microphone" : "Unmute microphone"
             mute.state = snapshot.micEnabled ? .off : .on
         }
-        if let liveItem = menu.items.first(where: { $0.title == "Live mode" }) {
-            liveItem.state = snapshot.liveMode ? .on : .off
+        for choice in menu.item(withTitle: Self.policyMenuTitle)?.submenu?.items ?? [] {
+            choice.state = choice.representedObject as? String == snapshot.policy.rawValue ? .on : .off
         }
         if let stopItem = menu.items.first(where: { $0.title == "Stop" }) {
             stopItem.isEnabled = snapshot.request != nil || snapshot.paused
@@ -1587,39 +1636,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setMicEnabled(!store.snapshot.micEnabled)
     }
 
-    // MARK: Live control
+    // MARK: Acting policy
 
-    private func requestLiveModeChange(_ enabled: Bool) {
-        if !enabled {
-            applyLiveMode(false)
-            return
-        }
-        if liveSettings.explanationSeen {
-            applyLiveMode(true)
+    private static let policyMenuTitle = "When Skyfall finds an action"
+
+    private func requestPolicyChange(_ policy: ActingPolicy) {
+        guard policy == .always, !liveSettings.explanationSeen else {
+            applyPolicy(policy)
             return
         }
         openSettings()
         let alert = NSAlert()
-        alert.messageText = "Turn on live mode?"
+        alert.messageText = "Let Skyfall act in all apps?"
         alert.informativeText = """
-        Live mode lets Skyfall perform actions on your Mac.
+        It will click and type without asking about each app. It still asks before sending, deleting or buying.
 
-        • Take over the mouse or keyboard at any time to pause it.
-        • Stop it with the Stop button, Esc while acting, or ⇧⌘Esc.
-        • Irreversible actions need a physical click or key press.
-        • Undo is offered after actions where the app allows it.
-        • Every action is logged locally on this Mac only.
+        Move the mouse or press a key to pause it. ⇧⌘Esc stops it.
         """
-        alert.addButton(withTitle: "Turn On")
+        alert.addButton(withTitle: "Allow in All Apps")
         alert.addButton(withTitle: "Cancel")
         alert.alertStyle = .warning
         let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            let accepted = response == .alertFirstButtonReturn
-            if accepted {
+            if response == .alertFirstButtonReturn {
                 self?.liveSettings.explanationSeen = true
-                self?.applyLiveMode(true)
+                self?.applyPolicy(.always)
             } else {
-                self?.settings.liveMode = false
+                // The picker shows the choice that still holds.
                 self?.settings.refresh()
             }
         }
@@ -1630,20 +1672,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func applyLiveMode(_ enabled: Bool) {
-        liveSettings.liveMode = enabled
-        settings.liveMode = enabled
+    private func applyPolicy(_ policy: ActingPolicy) {
+        liveSettings.policy = policy
+        settings.policy = policy
         settings.refresh()
-        if let session {
-            session.setLiveMode(enabled)
-        } else {
-            store.snapshot.liveMode = enabled
-        }
+        store.snapshot.policy = policy
+        // The session has the last word: its event corrects the above.
+        session?.setActingPolicy(policy)
         updateMenuState(snapshot: store.snapshot)
     }
 
-    @objc private func toggleLiveMode() {
-        requestLiveModeChange(!store.snapshot.liveMode)
+    @objc private func choosePolicy(_ sender: NSMenuItem) {
+        guard let policy = (sender.representedObject as? String).flatMap(ActingPolicy.init) else { return }
+        requestPolicyChange(policy)
     }
 
     @objc private func menuStop() {
@@ -1675,7 +1716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
-        settings.liveMode = store.snapshot.liveMode
+        settings.policy = store.snapshot.policy
         settings.threshold = (driver as? RealSession)?.threshold ?? 0.5
         let performance = (driver as? RealSession)?.performanceSummary
         settings.lastActionMs = performance?.lastMs

@@ -137,6 +137,10 @@ import Testing
         let (harness, _) = try harness()
         let lastAck = FrontAppBox(pid: 0, name: "")
         harness.driver.settleTimeoutMs = 1500
+        // Far longer than the 40 ms between notifications: on a busy machine
+        // those arrive late.
+        harness.driver.settleQuietMs = 400
+        harness.driver.settleNoisyMs = 5000
         harness.driver.liveEventPostedHook = { _, _, _ in
             harness.probe.ack()
             Task {
@@ -205,7 +209,7 @@ import Testing
     func speculationOnLargeScreen() async throws {
         let large = (0..<90).map { control("Row \($0)", "AXButton", y: Double($0)) }
         let (harness, model) = try harness(first: "Row 3", elements: large)
-        harness.session.setLiveMode(false)
+        harness.session.setActingPolicy(.showOnly)
         #expect(try await speculate(harness, "Open the weather forecast") == .completed)
         #expect(speculation(harness) == "hit")
         #expect(model.decideCalls == 1)
@@ -215,7 +219,7 @@ import Testing
     @Test("A request that needs vision is decided again after a speculation")
     func speculationNeverReplacesVision() async throws {
         let (harness, model) = try harness()
-        harness.session.setLiveMode(false)
+        harness.session.setActingPolicy(.showOnly)
         harness.driver.visionImageOverride = SkyfallCore.repoRoot()
             .appendingPathComponent("tests/fixtures/bench-ui.png")
         model.picker = { _, _ in nil }

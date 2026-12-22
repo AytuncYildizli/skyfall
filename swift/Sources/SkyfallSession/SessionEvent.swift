@@ -262,8 +262,12 @@ public enum SessionEvent: Sendable {
     case confirmDetails(ConfirmationDetails?)
     case responseDone(ResponseStatus)
     case error(String)
-    /// Live mode was switched on or off.
-    case liveMode(Bool)
+    /// What Skyfall does with an action it found (at start and on change).
+    case actingPolicy(ActingPolicy)
+    /// The next step needs a yes for this app (`confirmDetails` names it).
+    case permissionRequest(AppPermissionRequest)
+    /// The proposed action stays on screen and is not performed.
+    case shownOnly
     /// Live execution paused (reason non-nil) or resumed (nil).
     case livePaused(LivePauseInfo?)
     /// The undo affordance after the latest live action (nil hides it).

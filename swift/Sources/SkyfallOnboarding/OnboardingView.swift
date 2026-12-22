@@ -348,7 +348,7 @@ public struct OnboardingRootView: View {
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 16) {
                 infoRow("lock.shield", "Private by default", "Everything stays on your Mac.")
-                infoRow("eye", "Review before action", "Skyfall starts in preview mode: it shows, it does not click.")
+                infoRow("eye", "You stay in control", "It asks before it uses an app, and again before sending, deleting or buying.")
                 infoRow("mic", "Voice or text", "Choose how you ask. Voice is optional.")
             }
         }
@@ -684,7 +684,7 @@ public struct OnboardingRootView: View {
             )
             VStack(alignment: .leading, spacing: 16) {
                 infoRow("sparkles", "Ask for something", "Click the sparkle in the menu bar and choose “Type a request…”, or un-mute the microphone and speak.")
-                infoRow("eye", "Skyfall starts in preview", "It shows what it would do but does not do it. To let it act, turn on Live mode in the menu bar menu or in Settings. Irreversible actions still ask first.")
+                infoRow("cursorarrow.click", "You decide where it acts", "The first time it wants to click or type in an app, Skyfall asks. Allow it once, always, or have it just show you. Sending, deleting and buying always ask.")
                 infoRow("escape", "Cancel a request", "Press Esc twice, quickly.")
             }
             card {

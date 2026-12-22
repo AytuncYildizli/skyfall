@@ -98,9 +98,12 @@ final class FakeModel: Model, @unchecked Sendable {
         defaults.removePersistentDomain(forName: suiteName)
         let logDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("skyfall-session-log-\(UUID().uuidString)")
+        let settings = LiveSettings(defaults: defaults)
+        // No tap and no poster here: these sessions must never act.
+        settings.policy = .showOnly
         let driver = RealSession(
             micEnabled: false,
-            liveSettings: LiveSettings(defaults: defaults),
+            liveSettings: settings,
             actionLog: ActionLog(directory: logDir)
         )
         driver.treeFileOverride = repoRoot.appendingPathComponent("bench/everyday/safari_tree.txt")
@@ -254,26 +257,20 @@ final class FakeModel: Model, @unchecked Sendable {
 
     // MARK: Confirmation
 
-    @Test("An irreversible task asks for confirmation, then completes")
-    func confirmation() async throws {
+    @Test("Only showing: a risky action is flagged, shown and never asked about")
+    func showOnlyNeverConfirms() async throws {
         let model = FakeModel()
         model.decideResult = ModelDecision(index: 0, p: 0.97)
         model.shuffledResult = ModelDecision(index: 0, p: 0.97)
         let (session, driver) = makeSession(model: model)
         let collector = startCollecting(session)
 
-        // "delete" is irreversible → the proposed action needs confirmation.
         driver.submitRequest("Delete the Q3 receipts")
-        try await collector.waitUntil { $0.contains { if case .confirmRequest = $0 { true } else { false } } }
-
-        let events = collector.all
-        let action = events.lastProposedAction()!
-        #expect(action.needsConfirmation)
-        #expect(events.lastResponse() == nil) // pending, not done
-
-        session.confirmPendingRequest()
         try await collector.waitUntil { $0.lastResponse() != nil }
+        #expect(collector.all.lastProposedAction()?.needsConfirmation == true)
+        #expect(!collector.all.contains { if case .confirmRequest = $0 { true } else { false } })
         #expect(collector.all.lastResponse() == .completed)
+        #expect(session.snapshot.shownOnly)
     }
 
     // MARK: Mic state
@@ -289,7 +286,7 @@ final class FakeModel: Model, @unchecked Sendable {
         try await collector.waitUntil {
             $0.state { $0 == .micMuted } != nil
         }
-        #expect(collector.all.first?.state { $0 == .micMuted } != nil)
+        #expect(!collector.all.contains { if case .state(.listening) = $0 { true } else { false } })
         #expect(session.currentDriver === driver)
     }
 
@@ -399,8 +396,6 @@ final class FakeModel: Model, @unchecked Sendable {
         #expect(model.decideCalls == 0)
 
         driver.submitRequest("Delete the Q3 receipts")
-        try await collector.waitUntil { $0.contains { if case .confirmRequest = $0 { true } else { false } } }
-        session.confirmPendingRequest()
         try await collector.waitUntil { $0.lastResponse() != nil }
         #expect(collector.all.lastResponse() == .completed)
         #expect(model.decideCalls == 1)
@@ -607,32 +602,6 @@ final class FakeModel: Model, @unchecked Sendable {
             events.contains { if case .requestStarted = $0 { true } else { false } }
         }
         #expect(requestTexts(collector.all) == ["Show me"])
-    }
-
-    @Test("A yes/no final answers a pending confirmation instead of starting a request")
-    func answerToConfirmation() async throws {
-        // Preview: a spoken yes accepts the preview (nothing runs), "no"
-        // cancels. Both go through the voice path, which in live mode
-        // refuses irreversible actions (round 12, LiveControlTests).
-        for (answer, expected) in [("Yeah.", ResponseStatus.completed), ("No", .cancelled)] {
-            let model = FakeModel()
-            model.decideResult = ModelDecision(index: 0, p: 0.97)
-            model.shuffledResult = ModelDecision(index: 0, p: 0.97)
-            let (session, driver) = makeSession(model: model)
-            driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
-            let collector = startCollecting(session)
-
-            // "delete" is irreversible: the request waits on confirmation.
-            driver.submitRequest("Delete the Q3 receipts")
-            try await collector.waitUntil { events in
-                events.contains { if case .confirmRequest = $0 { true } else { false } }
-            }
-            // The yes/no final is the answer, not a second request.
-            #expect(driver.consumeAnswer(answer))
-            try await collector.waitUntil { $0.lastResponse() != nil }
-            #expect(collector.all.lastResponse() == expected)
-            #expect(requestTexts(collector.all).count == 1)
-        }
     }
 
     @Test("An ask's question stays pending: the next yes/no is its answer")

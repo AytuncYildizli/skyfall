@@ -273,7 +273,7 @@ func runTask(
     driver.liveURLOpener = { [world] in world.openURL($0) }
 
     let session = SkyfallSession(driver: driver)
-    session.setLiveMode(true)
+    session.setActingPolicy(.always)
     _ = model.takeCalls()
     let started = LiveClock.nowMs()
     driver.submitRequest(task.request)

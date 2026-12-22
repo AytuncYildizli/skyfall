@@ -109,6 +109,7 @@ import SkyfallCore
             model.shuffledResult = ModelDecision(index: 1, p: 0.97)
             let tree = SkyfallCore.repoRoot().appendingPathComponent("bench/everyday/safari_tree.txt")
             let harness = LiveHarness(tree: tree, elements: try parseTreeFile(tree), appName: "Safari", model: model)
+            harness.session.setActingPolicy(.showOnly)
             harness.driver.submitRequest("Open the weather forecast")
             try await done(harness, 1)
             #expect(isYesNoQuestion(harness.collector.all.lastProposedAction()?.question ?? ""))

@@ -159,8 +159,8 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
                     }
                 }
             }
-            session.setLiveMode(true)
-            try #require(driver.liveMode, "live mode was refused")
+            session.setActingPolicy(.always)
+            try #require(driver.actingPolicy == .always, "the event tap was refused")
             driver.submitRequest(scenario.request)
             let limit = Date().addingTimeInterval(15)
             while !log.isEnded, !log.isWaiting, Date() < limit {
@@ -174,7 +174,7 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
                 interruptions += 1
                 print("LIVE interrupted \(scenario.request) | \(log.all.last ?? "")")
                 #expect(!log.all.contains { $0.hasSuffix("status Done") })
-                driver.setLiveMode(false)
+                driver.setActingPolicy(.showOnly)
                 reader.cancel()
                 queue.insert(scenario, at: 0)
                 try await Task.sleep(nanoseconds: 1_500_000_000)
@@ -187,7 +187,7 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
             passed += ok ? 1 : 0
             print("LIVE \(ok ? "ok  " : "MISS") \(scenario.request) | window \(fixture.value("Result")); \(fixture.value("Name Field")); \(fixture.value("Items Count")) | confirm \(log.isWaiting) done \(claimed)")
             for line in log.all { print("LIVE        \(line)") }
-            session.setLiveMode(false)
+            session.setActingPolicy(.showOnly)
             reader.cancel()
             #expect(ok, "\(scenario.request)")
         }

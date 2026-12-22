@@ -595,9 +595,12 @@ public final class LiveInputController: @unchecked Sendable {
 
 // MARK: - Settings
 
-/// Live-mode preferences persisted in UserDefaults. Live mode is OFF by
-/// default; the explanation sheet is shown on the first enable only.
+/// Whether Skyfall may act, and where, persisted in UserDefaults. The default
+/// is to ask; the explanation sheet for "all apps" is shown once.
 public struct LiveSettings {
+    public static let policyKey = "skyfall.actingPolicy"
+    public static let allowedAppsKey = "skyfall.allowedApps"
+    /// Up to 0.2.3: the on/off switch the policy replaced.
     public static let liveModeKey = "skyfall.liveMode"
     public static let explanationSeenKey = "skyfall.liveExplanationSeen"
 
@@ -607,9 +610,46 @@ public struct LiveSettings {
         self.defaults = defaults
     }
 
-    public var liveMode: Bool {
-        get { defaults.bool(forKey: Self.liveModeKey) }
-        nonmutating set { defaults.set(newValue, forKey: Self.liveModeKey) }
+    /// Whoever had live mode on keeps acting everywhere; everyone else is
+    /// asked.
+    public var policy: ActingPolicy {
+        get {
+            if let policy = defaults.string(forKey: Self.policyKey).flatMap(ActingPolicy.init) {
+                return policy
+            }
+            return defaults.bool(forKey: Self.liveModeKey) ? .always : .ask
+        }
+        nonmutating set {
+            defaults.set(newValue.rawValue, forKey: Self.policyKey)
+            // An older version opened later must not act on a stale switch.
+            defaults.set(newValue == .always, forKey: Self.liveModeKey)
+        }
+    }
+
+    /// The apps allowed for good: bundle identifier to name.
+    public var allowedApps: [String: String] {
+        defaults.dictionary(forKey: Self.allowedAppsKey) as? [String: String] ?? [:]
+    }
+
+    public func allowApp(bundleId: String, name: String) {
+        var apps = allowedApps
+        apps[bundleId] = name
+        defaults.set(apps, forKey: Self.allowedAppsKey)
+    }
+
+    public func removeAllowedApp(bundleId: String) {
+        var apps = allowedApps
+        apps[bundleId] = nil
+        defaults.set(apps, forKey: Self.allowedAppsKey)
+    }
+
+    /// Settings that only ever show, kept apart from the user's own
+    /// (benchmarks and checks, which must never act).
+    public static func showOnly() -> LiveSettings {
+        let suite = NSTemporaryDirectory() + "skyfall.show-only.\(ProcessInfo.processInfo.processIdentifier)"
+        let settings = LiveSettings(defaults: UserDefaults(suiteName: suite)!)
+        settings.policy = .showOnly
+        return settings
     }
 
     public var explanationSeen: Bool {

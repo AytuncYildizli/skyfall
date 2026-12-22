@@ -246,7 +246,9 @@ struct Filler: AsyncParsableCommand {
         // The real session: mic off (WAV replay feeds it), the fixture trees,
         // one model spawn reused across every file.
         let modelsRoot = paths.repoRoot.appendingPathComponent("models")
-        let driver = RealSession(micEnabled: false, modelsRoot: modelsRoot, voiceEngine: .parakeet)
+        let driver = RealSession(
+            micEnabled: false, modelsRoot: modelsRoot, liveSettings: .showOnly(), voiceEngine: .parakeet
+        )
         // The report compares request texts: keep the text.
         StageLog.shared.textOverride = true
         driver.vadSilenceMs = vadSilenceMs

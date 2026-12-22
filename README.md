@@ -37,8 +37,8 @@
 > **Skyfall is alpha software.** It runs on nightly builds of
 > [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) and its Apple Core AI
 > support, not on a stable release. Expect bugs, wrong actions and breaking
-> changes. Live mode clicks and types for real, so stay in preview mode for
-> anything you can't afford to lose. The exact versions are pinned in
+> changes. Skyfall clicks and types for real in the apps you allow, so choose
+> "Just Show Me" for anything you can't afford to lose. The exact versions are pinned in
 > [`config/runtime.lock`](config/runtime.lock).
 
 Skyfall lives in the menu bar. Choose a window or page, speak or type a
@@ -49,7 +49,7 @@ uses Parakeet TDT with Silero VAD, or Apple's SpeechAnalyzer.
 
 | Private by default | Review before action | Voice or text |
 | --- | --- | --- |
-| Screen frames, prompts, transcripts, and logs stay on this Mac. | Starts in preview mode; irreversible actions always ask first. | Use the menu bar, with optional on-device speech input. |
+| Screen frames, prompts, transcripts, and logs stay on this Mac. | Asks before it acts in an app; irreversible actions always ask first. | Use the menu bar, with optional on-device speech input. |
 
 ## Design goals
 
@@ -57,8 +57,8 @@ uses Parakeet TDT with Silero VAD, or Apple's SpeechAnalyzer.
   reject hosted inference.
 - Keep screen frames, prompts, transcripts and action logs on the Mac.
 - Never call a hosted model API or accept a non-loopback inference endpoint.
-- Start in preview mode: show proposed actions without injecting mouse or
-  keyboard events; live input is a separate explicit switch.
+- Ask before acting: no mouse or keyboard event reaches an app the user has
+  not allowed, and only a physical click or a spoken yes allows one.
 - Keep a global stop shortcut, and confirm irreversible actions.
 
 Model downloads may use the internet. Once downloaded, inference is local, and
@@ -85,14 +85,15 @@ flowchart TD
     router -->|answer, decline, ask| reply(["Reply to you"])
 ```
 
-In preview mode it ends there. In live mode Skyfall performs the action, looks
-at the screen again and plans the next step until the request is finished:
+The first time it wants to act in an app, Skyfall asks: Allow Once, Always
+Allow or Just Show Me. When it may act, it performs the action, looks at the
+screen again and plans the next step until the request is finished:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 220, "nodeSpacing": 30, "rankSpacing": 40}}}%%
 flowchart LR
-    action(["Proposed action"]) -->|"preview (default)"| shown(["Shown only"])
-    action -->|live| check["Check the target again,<br/>confirm if irreversible"]
+    action(["Proposed action"]) -->|"just show me"| shown(["Shown only"])
+    action -->|"app allowed"| check["Check the target again,<br/>confirm if irreversible"]
     check --> act["Click, type<br/>or press"]
     act --> settle["Wait until the<br/>screen settles"]
     settle -->|"something left:<br/>plan the next step"| action
@@ -129,11 +130,12 @@ a first-time user through:
 Settings holds the confidence presets (Cautious, Balanced, Faster) with an
 advanced slider, the confirmation toggles ("also ask before opening or
 switching apps", "also ask before routine clicks, typing, and scrolling";
-irreversible actions always confirm), the live-mode switch (off by default),
-the voice-input toggle, a last/recent-median response readout, model
-management ("Manage downloads…", "Remove downloaded models…") and the fixed
-shortcut list. While live mode is on, the bar shows a Live badge, a Stop
-button, and Undo when the last action can be undone.
+irreversible actions always confirm), what to do when Skyfall finds an action
+(ask for each app, the default; only show; allow in all apps) with the list of
+apps always allowed, the voice-input toggle, a last/recent-median response
+readout, model management ("Manage downloads…", "Remove downloaded models…") and the fixed
+shortcut list. A red dot on the bar means every app is allowed. During a request
+the card has a Stop button, and Undo when the last action can be undone.
 
 The bar and the card never take focus: showing, updating and clicking keeps
 the user's frontmost app frontmost, and Skyfall never appears in its own screen
@@ -262,7 +264,7 @@ regardless of confidence. So do a button or Return that agrees to a dialog whose
 message has such a word, and Return in a text field of a web page. While macOS
 shows a password or permission prompt no step is performed (`SystemPrompts`).
 
-**Live loop.** In live mode every step is checked against the current screen
+**Live loop.** When Skyfall acts, every step is checked against the current screen
 right before it is posted: a target that moved is followed when its match is
 unique, and the step stops when it is not. After a step the loop waits for the
 app's notifications to pause (and for a web page to load), then plans the next
@@ -449,13 +451,14 @@ run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 
 ## Status
 
-Preview is the default: the cascade proposes an element and a click point
-and the overlay shows them. Live mode is an explicit switch in Settings and
-the menu bar. When it is on, Skyfall performs the proposed action, re-reads
+Asking is the default: the cascade proposes an element and a click point, the
+overlay shows them, and an app that is not allowed yet gets a question. A task
+that moves to another app asks again. Settings and the menu bar can switch to
+only showing, or to all apps. Once allowed, Skyfall performs the proposed action, re-reads
 the screen, and decides the next step until the request is done, the cascade
 asks a question, the same step would repeat, or the 20-action limit is
 reached. Complete instant commands such as `scroll down` still stop after
-their plan. Live mode pauses on physical mouse or keyboard takeover, and
+their plan. It pauses on physical mouse or keyboard takeover, and
 stops on Esc, the action card's Stop button, or ⇧⌘Esc. Irreversible actions
 need a hardware click or key press. Every performed action is logged locally under
 `~/Library/Application Support/Skyfall`.

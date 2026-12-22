@@ -64,6 +64,21 @@ enum Snapshots {
             to: dir, name: "model-decision-pointer"
         )
 
+        // The question about a new app, and the same action only shown.
+        var permissionSnapshot = modelSnapshot
+        permissionSnapshot.apply(.confirmDetails(ConfirmationDetails(
+            action: "Click", target: "\"Weather forecast\"", app: "Safari")))
+        permissionSnapshot.apply(.permissionRequest(
+            AppPermissionRequest(bundleId: "com.apple.Safari", name: "Safari")))
+        var shownSnapshot = modelSnapshot
+        shownSnapshot.apply(.shownOnly)
+        shownSnapshot.apply(.responseDone(.completed))
+        for dark in [false, true] {
+            let suffix = dark ? "dark" : "light"
+            try renderInWindow(barAndCard(permissionSnapshot), size: NSSize(width: 860, height: 380), dark: dark, to: dir, name: "permission-\(suffix)")
+            try renderInWindow(barAndCard(shownSnapshot), size: NSSize(width: 860, height: 340), dark: dark, to: dir, name: "shown-only-\(suffix)")
+        }
+
         // Vision fallback: the model missed, grounding proposed the point.
         let visionAction = ProposedAction(
             kind: .click, label: "weather forecast",
@@ -429,6 +444,33 @@ enum Snapshots {
         let url = dir.appendingPathComponent("\(file).png")
         try data.write(to: url)
         print("wrote \(url.path) (\(composited.width)×\(composited.height))")
+    }
+
+    /// For views holding AppKit controls, which ImageRenderer leaves blank.
+    @MainActor
+    private static func renderInWindow(
+        _ view: some View, size: NSSize, dark: Bool, to dir: URL, name: String
+    ) throws {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: snapshotContent(
+            view.frame(width: size.width, height: size.height), dark: dark))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw SnapshotsError.renderFailed(name)
+        }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        window.close()
+        guard let image = rep.cgImage, let composited = backdropComposited(under: image),
+              let data = NSBitmapImageRep(cgImage: composited).representation(using: .png, properties: [:])
+        else { throw SnapshotsError.renderFailed(name) }
+        try data.write(to: dir.appendingPathComponent("\(name).png"))
+        print("wrote \(name).png")
     }
 
     /// Card above bar, the live stacking (the card anchors above the bar).

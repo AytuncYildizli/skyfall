@@ -173,6 +173,7 @@ final class LiveHarness: @unchecked Sendable {
         driver.confirmationTimeoutMs = 2_000
         driver.targetOverride = TargetInfo(appName: appName, pid: pid)
         driver.frontAppOverride = FrontAppInfo(name: appName, bundleId: nil)
+        driver.appIdentifierProvider = { _ in "test.fixture" }
         driver.liveFrontAppProvider = { [front] in front.current }
         if let model { driver.modelOverride = model }
         session = SkyfallSession(driver: driver)
@@ -184,7 +185,7 @@ final class LiveHarness: @unchecked Sendable {
     }
 
     func enableLive() {
-        session.setLiveMode(true)
+        session.setActingPolicy(.always)
     }
 
     func postedAnything() -> Bool { !poster.events.isEmpty }
@@ -220,23 +221,29 @@ final class LiveHarness: @unchecked Sendable {
 
     // MARK: Defaults
 
-    @Test("Live mode is off by default")
-    func liveModeOffByDefault() throws {
+    @Test("Asking is the default; an old live mode switch that was on stays on")
+    func askingIsTheDefault() throws {
         // A path, not a name: a named suite leaves a file in ~/Library/Preferences
         // even after its domain is removed.
         let suite = NSTemporaryDirectory() + "skyfall.live.default.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         let settings = LiveSettings(defaults: defaults)
-        #expect(!settings.liveMode)
-        let harness = try makeFixtureHarness()
-        #expect(!harness.driver.liveMode)
-        #expect(!LiveSettings(defaults: defaults).liveMode)
+        #expect(settings.policy == .ask)
+        #expect(try makeFixtureHarness().driver.actingPolicy == .ask)
+        defaults.set(false, forKey: LiveSettings.liveModeKey)
+        #expect(settings.policy == .ask)
+        defaults.set(true, forKey: LiveSettings.liveModeKey)
+        #expect(settings.policy == .always)
+        settings.policy = .showOnly
+        #expect(settings.policy == .showOnly)
+        #expect(!defaults.bool(forKey: LiveSettings.liveModeKey))
     }
 
-    @Test("Preview mode posts nothing when live mode is off")
-    func previewPostsNothing() async throws {
+    @Test("Only showing posts nothing")
+    func showOnlyPostsNothing() async throws {
         let harness = try makeFixtureHarness()
+        harness.session.setActingPolicy(.showOnly)
         harness.driver.submitRequest("Search")
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .completed)
@@ -534,7 +541,7 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.postedAnything())
     }
 
-    @Test("Live mode refuses to turn on when the event tap is refused")
+    @Test("Without the event tap nothing acts, in any policy")
     func liveModeNeedsTheTap() async throws {
         let harness = try makeFixtureHarness()
         harness.tap.refuseStart = true
@@ -542,8 +549,8 @@ final class LiveHarness: @unchecked Sendable {
         try await harness.collector.waitUntil { events in
             events.contains { if case let .statusText(t) = $0 { t.contains("Input Monitoring") } else { false } }
         }
-        #expect(harness.session.snapshot.liveMode == false)
-        // A request runs as a preview: nothing is posted.
+        #expect(harness.session.snapshot.policy == .ask)
+        // Asking needs the tap as well: it proves the answer.
         harness.driver.submitRequest("type hello")
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
         #expect(!harness.postedAnything())
@@ -588,7 +595,7 @@ final class LiveHarness: @unchecked Sendable {
             $0.contains { if case .confirmRequest = $0 { true } else { false } }
         }
         #expect(harness.driver.timeline != nil)
-        harness.session.setLiveMode(false)
+        harness.session.setActingPolicy(.showOnly)
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
         #expect(harness.driver.timeline == nil)
     }
@@ -1020,8 +1027,8 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.poster.events.filter { $0.hasPrefix("scroll") }.count == 1)
     }
 
-    @Test("Preview still proposes only the first step of a longer request")
-    func previewDoesNotFollowUp() async throws {
+    @Test("Only showing proposes just the first step of a longer request")
+    func showOnlyDoesNotFollowUp() async throws {
         let model = FakeModel()
         model.decideResult = ModelDecision(index: 6, p: 0.97)
         model.shuffledResult = ModelDecision(index: 6, p: 0.97)
@@ -1034,6 +1041,7 @@ final class LiveHarness: @unchecked Sendable {
                 actions: [.decline(reason: "done")]
             ))
         }
+        harness.session.setActingPolicy(.showOnly)
         harness.driver.submitRequest("Copy the newest receipts into a folder")
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .completed)

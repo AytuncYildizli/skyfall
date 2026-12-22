@@ -13,7 +13,7 @@ import SkyfallVoice
 // so the overlay shows the request's *actual* stages: Understand (request
 // received) → Find target (rule / model / vision) → Preview action (the
 // proposed click shown on screen). Stages that did not run never become
-// steps. Preview is the default: nothing is injected unless live mode is on.
+// steps. Nothing is injected in an app nobody allowed (see ActingPolicy).
 // ---------------------------------------------------------------------------
 
 /// One in-flight request's mutable state (request pipeline + live plan).
@@ -52,7 +52,7 @@ final class ActiveRequest: @unchecked Sendable {
     var actionCount = 0
     var currentTaskText: String
     var continuationText: String?
-    /// Live mode re-reads the screen after a non-instant plan and decides
+    /// The live loop re-reads the screen after a non-instant plan and decides
     /// the next step from the original request.
     var screenFollowUp = false
     var performedSummaries: [String] = []
@@ -67,9 +67,14 @@ final class ActiveRequest: @unchecked Sendable {
     var paused = false
     var executing = false
     var executionGeneration = 0
+    /// The app the pending confirmation asks permission for; nil when it
+    /// confirms an action.
+    var permissionApp: AppPermissionRequest?
+    /// Apps allowed until this request ends (`AppPermissionRequest.key`).
+    var allowedApps: Set<String> = []
 
     /// A preview-only request (the onboarding practice request) shows the
-    /// proposed action and completes without executing it, even in live mode.
+    /// proposed action and completes without executing it, whatever the acting policy.
     let previewOnly: Bool
     /// The question this request answers by naming one of several controls.
     let choice: PendingChoice?
@@ -315,7 +320,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     // MARK: Live control injectables (round 12)
 
-    /// Live-mode preferences (persisted; OFF by default).
+    /// The acting policy and the allowed apps (persisted).
     public let liveSettings: LiveSettings
     /// The local action log (Application Support/Skyfall).
     public let actionLog: ActionLog
@@ -354,6 +359,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var screenFollowUpProvider: (@Sendable (String, [String]) async -> LiveNextStep)?
     /// Confirmation auto-cancel timeout (15 s in production).
     public var confirmationTimeoutMs: Double = 15_000
+    /// The question about an app is new to the reader: it waits longer.
+    public var permissionTimeoutMs: Double = 60_000
+    /// Tests: the bundle identifier of the app a step acts in.
+    public var appIdentifierProvider: (@Sendable (_ pid: Int32) -> String?)?
     /// How recent a hardware event must be to confirm (500 ms).
     public var hardwareProofWindowMs: Double = 500
     /// Wait for an AX notification after each step (1.5 s at most).
@@ -390,7 +399,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var micStarting = false
     private var request: ActiveRequest?
     private var recentResponseTimesMs: [Double] = []
-    private var liveModeValue: Bool
+    private var policyValue: ActingPolicy
     private var liveInputStorage: LiveInputController?
     private var liveTap: EventTapInstalling?
     private var tapInstalled = false
@@ -493,12 +502,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         self.modelsRoot = modelsRoot ?? SkyfallCore.modelRoot()
         self.liveSettings = liveSettings
         self.actionLog = actionLog
-        self.liveModeValue = liveSettings.liveMode
+        self.policyValue = liveSettings.policy
         self.voiceEngineKind = voiceEngine ?? VoiceSettings().engine
     }
 
-    /// True while live mode is on.
-    public var liveMode: Bool { withLock { liveModeValue } }
+    /// What this session does with an action it found.
+    public var actingPolicy: ActingPolicy { withLock { policyValue } }
+
+    /// True when an action may be performed, if need be after asking.
+    private var canAct: Bool { actingPolicy != .showOnly }
 
     private func send(_ event: SessionEvent) {
         session?.send(event)
@@ -517,12 +529,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     public func start() async {
         KeyboardLayout.shared.startObserving()
-        if liveMode {
-            if configureLiveTap() {
-                send(.liveMode(true))
-            } else {
-                refuseLiveMode()
-            }
+        // Asking installs the tap when there is something to ask about: a
+        // new user has not granted anything yet.
+        if actingPolicy == .always, !configureLiveTap() {
+            refuseAlways()
+        } else {
+            send(.actingPolicy(actingPolicy))
         }
         if micEnabled {
             await startMic()
@@ -533,32 +545,30 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     public func cancelCurrentRequest() {
         guard let active = withLock({ request }) else { return }
-        if liveMode {
+        if canAct {
             globalStop()
             return
         }
         vadDebugLog("cancel: \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
-        if active.withLock({ $0.pendingConfirm }) {
-            // Preview: nothing is in flight; the pending confirmation is cancelled.
-            finish(active, .cancelled)
-            return
-        }
         active.cancelled.set()
         send(.state(.stopping))
     }
 
-    public func setLiveMode(_ enabled: Bool) {
+    public func setActingPolicy(_ policy: ActingPolicy) {
         withLock {
-            liveModeValue = enabled
-            liveSettings.liveMode = enabled
+            policyValue = policy
+            liveSettings.policy = policy
         }
-        if enabled {
+        switch policy {
+        case .always:
             if configureLiveTap() {
-                send(.liveMode(true))
+                send(.actingPolicy(.always))
             } else {
-                refuseLiveMode()
+                refuseAlways()
             }
-        } else {
+        case .ask:
+            send(.actingPolicy(.ask))
+        case .showOnly:
             if let tap = withLock({ () -> EventTapInstalling? in
                 let tap = liveTap
                 tapInstalled = false
@@ -567,7 +577,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 tap.stop()
             }
             let released = withLock { liveInputStorage?.releaseAllHeld() }?.count ?? 0
-            if released > 0 { vadDebugLog("live off: released \(released) held input(s)") }
+            if released > 0 { vadDebugLog("show only: released \(released) held input(s)") }
             if let active = withLock({ request }) {
                 active.withLock {
                     $0.cancelled.set()
@@ -584,9 +594,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // so the next request does not reuse this utterance's timeline.
             withLock {
                 undoState = nil
-                sealTimelineLocked(reason: "live-off", force: true)
+                sealTimelineLocked(reason: "show-only", force: true)
             }
-            send(.liveMode(false))
+            send(.actingPolicy(.showOnly))
             send(.undoOffer(nil))
         }
     }
@@ -594,7 +604,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Global stop: cancels any in-flight request (including during model
     /// inference), releases held inputs, and ends the plan at once.
     public func globalStop() {
-        if !liveMode {
+        if !canAct {
             cancelCurrentRequest()
             return
         }
@@ -678,34 +688,65 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) else {
             return false
         }
-        if !liveMode {
-            // Preview: confirmation completes the request; nothing is injected.
-            withLock { request = nil }
+        guard hasHardwareProof(active) else { return false }
+        return accept(active, byClick: true)
+    }
+
+    /// Answer "Let Skyfall click and type in …?". Allowing takes the same
+    /// proof as a risky action: software must not grant itself an app.
+    @discardableResult
+    public func answerPermission(_ answer: PermissionAnswer) -> Bool {
+        guard let active = withLock({ request }),
+            let app = active.withLock({ $0.pendingConfirm ? $0.permissionApp : nil })
+        else { return false }
+        if case .showOnly = answer {
             active.withLock {
                 $0.pendingConfirm = false
-                $0.confirmationTask?.cancel()
-                $0.confirmationTask = nil
+                $0.permissionApp = nil
+                $0.confirmationGeneration += 1
+                $0.executionGeneration += 1
             }
-            send(.progress(1.0))
-            send(.responseDone(.completed))
+            withLock { sealTimelineLocked(reason: "shown-only", force: true) }
+            send(.shownOnly)
+            finish(active, .completed)
             return true
         }
-        let now = LiveClock.nowMs()
+        guard hasHardwareProof(active) else { return false }
+        if case .always = answer, let bundleId = app.bundleId {
+            liveSettings.allowApp(bundleId: bundleId, name: app.name)
+        }
+        return accept(active, byClick: true)
+    }
+
+    private func hasHardwareProof(_ active: ActiveRequest) -> Bool {
         let proof = active.withLock { $0.hardwareProof }
-        guard let proof, now - proof.timestampMs <= hardwareProofWindowMs else {
+        guard let proof, LiveClock.nowMs() - proof.timestampMs <= hardwareProofWindowMs else {
             send(.statusText("Confirmation needs a physical click or key press"))
             send(.error("Confirmation refused: hardware input required"))
             return false
         }
+        return true
+    }
+
+    /// The pending confirmation was accepted. A yes for an app allows its
+    /// routine steps; it never stands in for confirming a risky one.
+    private func accept(_ active: ActiveRequest, byClick: Bool) -> Bool {
         active.withLock {
-            $0.hardwareProof = nil
             $0.pendingConfirm = false
             $0.confirmationTask?.cancel()
             $0.confirmationTask = nil
-            $0.approvedIndex = $0.planIndex
+            if let app = $0.permissionApp {
+                $0.allowedApps.insert(app.key)
+                $0.permissionApp = nil
+            } else {
+                $0.approvedIndex = $0.planIndex
+            }
             $0.confirmationGeneration += 1
-            $0.confirmedByClickAtMs = now
-            $0.confirmClickHeld = true
+            if byClick {
+                $0.hardwareProof = nil
+                $0.confirmedByClickAtMs = LiveClock.nowMs()
+                $0.confirmClickHeld = true
+            }
         }
         send(.confirmResolved)
         return startOrResumeConfirmed(active)
@@ -721,26 +762,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.statusText("Irreversible actions need a click or key press"))
             return false
         }
-        active.withLock {
-            $0.pendingConfirm = false
-            $0.confirmationTask?.cancel()
-            $0.confirmationTask = nil
-            $0.approvedIndex = $0.planIndex
-            $0.confirmationGeneration += 1
-        }
-        if !liveMode {
-            withLock { request = nil }
-            send(.progress(1.0))
-            send(.responseDone(.completed))
-            return true
-        }
-        send(.confirmResolved)
-        return startOrResumeConfirmed(active)
+        return accept(active, byClick: false)
     }
 
     /// Resume a paused live plan. Only an explicit call does this.
     public func resumeLiveRequest() {
-        guard liveMode, let active = withLock({ request }) else { return }
+        guard canAct, let active = withLock({ request }) else { return }
         let canResume: Int? = active.withLock {
             guard $0.paused, !$0.pendingConfirm, !$0.cancelled.isSet else { return nil }
             $0.paused = false
@@ -762,7 +789,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Undo the latest live action where the platform allows it.
     @discardableResult
     public func undoLastAction() -> Bool {
-        guard liveMode else { return false }
+        guard canAct else { return false }
         guard let state = withLock({ undoState }) else { return false }
         // The undo shortcut goes to the frontmost app: it must be the app the
         // action happened in, or ⌘Z would undo something else.
@@ -1415,7 +1442,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if confirming {
             // A spoken yes goes through the voice path: it confirms
             // reversible actions only (round 12), never the hardware one.
-            if negative { cancelCurrentRequest() } else { _ = confirmPendingRequestByVoice() }
+            if !negative {
+                _ = confirmPendingRequestByVoice()
+            } else if !answerPermission(.showOnly) {
+                cancelCurrentRequest()
+            }
             withLock { clearQuestionLocked() }
             return true
         }
@@ -1597,7 +1628,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 // A live plan awaiting a confirmation, paused for takeover or
                 // sleeping between steps keeps the timeline open: handleLiveOutcome
                 // (or stop/timeout) seals it after input_ack is recorded.
-                if liveModeValue, request != nil, timeline?.sealed == false {
+                if policyValue != .showOnly, request != nil, timeline?.sealed == false {
                     return
                 }
                 sealTimelineLocked(reason: "request")
@@ -1723,15 +1754,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             withLock { timeline?.speculationDiffers = differs }
         }
         // The router places a request in one step; "create a note that says
-        // milk" is several, and it gives up on it. In live mode the planner
+        // milk" is several, and it gives up on it. When it can act the planner
         // gets to look for a first step before the person is asked.
-        if liveMode, !active.previewOnly, active.choice == nil,
+        if canAct, !active.previewOnly, active.choice == nil,
             let step = await firstPlannedStep(active, after: decision, target: target) {
             decision = step
         }
-        // "open Mail and quit" is flagged for its ⌘Q. Live mode asks when it
+        // "open Mail and quit" is flagged for its ⌘Q. The live plan asks when it
         // gets to that step, so it does not ask about opening the app too.
-        if liveMode, !active.previewOnly, case .open? = decision.actions.first {
+        if canAct, !active.previewOnly, case .open? = decision.actions.first {
             decision.needsConfirmation = false
         }
         // Capture whether the cascade's first action is inherently
@@ -1801,8 +1832,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.progress(0.75))
         send(.statusText(actionSummary(first)))
 
-        if liveMode, !active.previewOnly,
+        if canAct, !active.previewOnly,
            let first = decision.actions.first, !isConversational(first) {
+            // Before any question: the tap is what proves the answer.
+            guard configureLiveTap() else {
+                fail(active, Self.liveTapUnavailableMessage)
+                return
+            }
             active.withLock {
                 $0.plan = decision.actions
                 $0.planIndex = 0
@@ -1821,6 +1857,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.planNeedsConfirm = false
                 $0.planIrreversible = false
                 $0.approvedIndex = nil
+                $0.permissionApp = nil
                 $0.paused = false
                 $0.executing = false
             }
@@ -1847,11 +1884,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             await handleLiveOutcome(outcome, active: active)
             return
         }
-        if decision.needsConfirmation, !active.previewOnly {
-            active.withLock { $0.pendingConfirm = true }
-            send(.confirmRequest)
-            return
-        }
+        // Nothing to confirm: the action is shown, never performed.
+        if !isConversational(first) { send(.shownOnly) }
         send(.progress(1.0))
         finish(active, .completed)
     }
@@ -1916,7 +1950,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     /// Install the listen-only tap; false when macOS refuses it (no Input
-    /// Monitoring / Accessibility grant). Live mode never runs without it:
+    /// Monitoring / Accessibility grant). Skyfall never acts without it:
     /// takeover, Esc and hardware confirmation all depend on the tap.
     @discardableResult
     private func configureLiveTap() -> Bool {
@@ -1940,15 +1974,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// The message when the tap cannot be installed.
     static let liveTapUnavailableMessage =
-        "Live mode is off: Skyfall needs Input Monitoring (System Settings › Privacy & Security) to notice when you take over."
+        "Skyfall can't click or type yet: it needs Input Monitoring (System Settings › Privacy & Security) to notice when you take over."
 
-    /// Turn live mode back off after a refused tap, and say why.
-    private func refuseLiveMode() {
+    /// Without the tap "all apps" cannot hold: go back to asking, and say why.
+    private func refuseAlways() {
         withLock {
-            liveModeValue = false
-            liveSettings.liveMode = false
+            policyValue = .ask
+            liveSettings.policy = .ask
         }
-        send(.liveMode(false))
+        send(.actingPolicy(.ask))
         send(.statusText(Self.liveTapUnavailableMessage))
         send(.error(Self.liveTapUnavailableMessage))
     }
@@ -1957,8 +1991,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// plan at once and releases every held input; a hardware click/key
     /// press while a confirmation is pending is the only valid proof.
     private func handleTapEvent(_ event: TapEvent) {
-        let live = liveMode
-        guard live else { return }
+        guard canAct else { return }
         guard let active = withLock({ request }) else { return }
         trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
@@ -2077,8 +2110,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func scheduleConfirmationTimeout(_ active: ActiveRequest) {
-        let generation = active.withLock { $0.confirmationGeneration }
-        let timeoutMs = confirmationTimeoutMs
+        let (generation, permission) = active.withLock { ($0.confirmationGeneration, $0.permissionApp != nil) }
+        let timeoutMs = permission ? permissionTimeoutMs : confirmationTimeoutMs
         active.withLock { $0.confirmationTask?.cancel() }
         let task = Task.detached(priority: .utility) { [weak self] in
             let nanos = UInt64(max(1, timeoutMs) * 1_000_000)
@@ -2098,7 +2131,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.pendingConfirm = false
             $0.confirmationTask = nil
         }
-        send(.statusText("Confirmation timed out"))
+        let permission = active.withLock { $0.permissionApp != nil }
+        send(.statusText(permission ? "No answer, so nothing was done" : "Confirmation timed out"))
         withLock { sealTimelineLocked(reason: "confirm-timeout", force: true) }
         finish(active, .cancelled)
     }
@@ -2158,6 +2192,50 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         default:
             return false
         }
+    }
+
+    /// The app this step needs a yes for; nil when it touches none.
+    private func permissionApp(
+        for action: PlannedAction, expectedName: String, expectedPid: Int32
+    ) -> AppPermissionRequest? {
+        switch action {
+        case .point, .highlight, .answer, .decline, .ask:
+            return nil
+        case .open(let app):
+            return AppPermissionRequest(
+                bundleId: app.bundleId.isEmpty ? nil : app.bundleId, name: app.name, opens: true
+            )
+        case .openURL(let url, let browser):
+            if let browser {
+                return AppPermissionRequest(
+                    bundleId: browser.bundleId.isEmpty ? nil : browser.bundleId,
+                    name: browser.name, opens: true
+                )
+            }
+            let handler = URL(string: url).flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+            return AppPermissionRequest(
+                bundleId: handler.flatMap { Bundle(url: $0)?.bundleIdentifier },
+                name: handler?.deletingPathExtension().lastPathComponent ?? "the browser", opens: true
+            )
+        case .click, .clickPoint, .press, .type, .scroll:
+            let bundleId: String?
+            if let provider = appIdentifierProvider {
+                bundleId = provider(expectedPid)
+            } else if let override = frontAppOverride {
+                bundleId = override.bundleId
+            } else {
+                bundleId = NSRunningApplication(processIdentifier: pid_t(expectedPid))?.bundleIdentifier
+            }
+            return AppPermissionRequest(
+                bundleId: bundleId, name: expectedName.isEmpty ? "the front app" : expectedName
+            )
+        }
+    }
+
+    private func isAllowed(_ app: AppPermissionRequest, active: ActiveRequest) -> Bool {
+        if actingPolicy == .always { return true }
+        if active.withLock({ $0.allowedApps.contains(app.key) }) { return true }
+        return app.bundleId.map { liveSettings.allowedApps[$0] != nil } ?? false
     }
 
     private func livePrefRequiresConfirmation(_ action: PlannedAction) -> Bool {
@@ -2298,6 +2376,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 send(.confirmDetails(details))
                 send(.statusText("Confirm: \(details.summary)"))
                 send(.confirmRequest)
+                return .waitingConfirmation
+            }
+
+            // Every step, not only the first: a task can move to another app.
+            // A step confirmed on its own already has its yes.
+            if !approved,
+                let app = permissionApp(for: action, expectedName: expectedName, expectedPid: expectedPid),
+                !isAllowed(app, active: active) {
+                active.withLock {
+                    $0.pendingConfirm = true
+                    $0.permissionApp = app
+                    $0.confirmationIrreversible = false
+                    $0.hardwareProof = nil
+                    $0.confirmationGeneration += 1
+                    $0.executing = false
+                }
+                scheduleConfirmationTimeout(active)
+                send(.confirmDetails(liveConfirmationDetails(action, appName: expectedName)))
+                send(.statusText(app.question))
+                send(.permissionRequest(app))
                 return .waitingConfirmation
             }
 
@@ -3275,7 +3373,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // A live plan is still acting (or waiting for its confirmation):
             // keep the timeline open until the plan finishes so the AX
             // acknowledge lands on this utterance.
-            if liveModeValue, request != nil {
+            if policyValue != .showOnly, request != nil {
                 return
             }
             sealTimelineLocked(reason: "rendered")

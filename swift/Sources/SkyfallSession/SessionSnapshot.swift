@@ -34,8 +34,12 @@ public struct SessionSnapshot: Sendable {
     public var responseDoneAt: Date?
 
     // Live control (round 12).
-    /// True while live mode is on (the bar always shows the Live badge).
-    public var liveMode: Bool = false
+    /// What Skyfall does with an action it found.
+    public var policy: ActingPolicy = .ask
+    /// The app the pending question is about; nil for any other confirmation.
+    public var permission: AppPermissionRequest?
+    /// The proposed action was shown and not performed.
+    public var shownOnly: Bool = false
     /// True when a live plan paused for physical takeover; needs an explicit
     /// resume action.
     public var paused: Bool = false
@@ -60,7 +64,8 @@ public struct SessionSnapshot: Sendable {
         if confirming || paused { return true }
         guard let responseDoneAt else { return true }
         // A question waits for its answer.
-        let linger = proposedAction?.kind == .ask ? max(linger, 30) : linger
+        // An action that was only shown stays while the person finds it.
+        let linger = proposedAction?.kind == .ask ? max(linger, 30) : (shownOnly ? max(linger, 10) : linger)
         return now.timeIntervalSince(responseDoneAt) < linger
     }
 
@@ -97,6 +102,8 @@ public struct SessionSnapshot: Sendable {
             proposedAction = nil
             confirming = false
             confirmDetails = nil
+            permission = nil
+            shownOnly = false
             response = nil
             responseDoneAt = nil
             paused = false
@@ -119,6 +126,7 @@ public struct SessionSnapshot: Sendable {
         case .confirmResolved:
             confirming = false
             confirmDetails = nil
+            permission = nil
         case let .confirmDetails(details):
             confirmDetails = details
         case let .responseDone(status):
@@ -126,14 +134,20 @@ public struct SessionSnapshot: Sendable {
             responseDoneAt = Date()
             confirming = false
             confirmDetails = nil
+            permission = nil
             paused = false
             pausedReason = nil
             progress = nil
         case let .error(message):
             statusText = message
             statusIsError = true
-        case let .liveMode(enabled):
-            liveMode = enabled
+        case let .actingPolicy(policy):
+            self.policy = policy
+        case let .permissionRequest(app):
+            permission = app
+            confirming = true
+        case .shownOnly:
+            shownOnly = true
         case let .livePaused(info):
             if let info {
                 paused = true

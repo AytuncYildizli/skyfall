@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Live mode is gone; Skyfall asks instead.** The first time it wants to click
+  or type in an app, the card asks: Allow Once, Always Allow or Just Show Me.
+  Before, it only showed the action unless a switch in Settings was on, and
+  Confirm did nothing without it. Sending, deleting and buying still need their
+  own confirmation. Settings and the menu bar have "When Skyfall finds an
+  action": ask for each app, only show me, or allow in all apps. If you had
+  Live mode on, you keep "allow in all apps"; if not, Skyfall now asks.
+- **Fix (spoken replies):** Skyfall said "Done" for an action it had only shown.
 - **Setup:** the Download button is always on screen. It sat at the end of the
   scrolling model list; now every step keeps its main button in the bar at the
   bottom, with the download's progress, speed and time left, and says why when

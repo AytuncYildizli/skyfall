@@ -20,9 +20,9 @@ public protocol SessionDriver: AnyObject {
     func cancelCurrentRequest()
     /// Microphone on/off (menu bar extra, settings).
     func setMicEnabled(_ enabled: Bool)
-    /// Confirm the pending proposed action (preview mode: nothing is
-    /// injected, the request simply completes). Live mode requires hardware
-    /// proof from the event tap; returns whether the confirmation was accepted.
+    /// Confirm the pending proposed action. Requires hardware proof from the
+    /// event tap; returns whether the confirmation was accepted. For a
+    /// permission question this is "allow once".
     @discardableResult
     func confirmPendingRequest() -> Bool
     /// Voice "yes": confirms reversible confirmations only. Irreversible ones
@@ -39,8 +39,11 @@ public protocol SessionDriver: AnyObject {
     /// Undo the latest live action where the platform allows it.
     @discardableResult
     func undoLastAction() -> Bool
-    /// Live mode on/off.
-    func setLiveMode(_ enabled: Bool)
+    /// What to do with an action once it is found.
+    func setActingPolicy(_ policy: ActingPolicy)
+    /// Answer the pending permission question; allowing needs hardware proof.
+    @discardableResult
+    func answerPermission(_ answer: PermissionAnswer) -> Bool
 }
 
 public extension SessionDriver {
@@ -54,7 +57,9 @@ public extension SessionDriver {
     func resumeLiveRequest() {}
     @discardableResult
     func undoLastAction() -> Bool { false }
-    func setLiveMode(_ enabled: Bool) {}
+    func setActingPolicy(_ policy: ActingPolicy) {}
+    @discardableResult
+    func answerPermission(_ answer: PermissionAnswer) -> Bool { false }
 }
 
 /// Thread-safe by construction: the snapshot lives behind an NSLock, the
@@ -119,7 +124,7 @@ public final class SkyfallSession: @unchecked Sendable {
         driver?.setMicEnabled(enabled)
     }
 
-    /// Confirm the pending proposed action (hardware-only in live mode).
+    /// Confirm the pending proposed action (hardware only).
     @discardableResult
     public func confirmPendingRequest() -> Bool {
         driver?.confirmPendingRequest() ?? false
@@ -153,9 +158,15 @@ public final class SkyfallSession: @unchecked Sendable {
         driver?.undoLastAction() ?? false
     }
 
-    /// Switch live mode on/off.
-    public func setLiveMode(_ enabled: Bool) {
-        driver?.setLiveMode(enabled)
+    /// What to do with an action once it is found.
+    public func setActingPolicy(_ policy: ActingPolicy) {
+        driver?.setActingPolicy(policy)
+    }
+
+    /// Answer the pending permission question.
+    @discardableResult
+    public func answerPermission(_ answer: PermissionAnswer) -> Bool {
+        driver?.answerPermission(answer) ?? false
     }
 
     /// The active driver (nil only before the first send).

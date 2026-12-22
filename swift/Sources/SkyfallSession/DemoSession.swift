@@ -231,7 +231,7 @@ public final class DemoSession: SessionDriver, @unchecked Sendable {
     @discardableResult
     public func undoLastAction() -> Bool { false }
 
-    public func setLiveMode(_ enabled: Bool) {
-        session?.send(.liveMode(enabled))
+    public func setActingPolicy(_ policy: ActingPolicy) {
+        session?.send(.actingPolicy(policy))
     }
 }
