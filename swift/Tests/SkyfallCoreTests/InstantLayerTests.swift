@@ -182,6 +182,25 @@ struct AppIndexTests {
         #expect(index.resolve("fake calc").singleApp?.bundleId == "com.fake.calc")
         #expect(index.resolve("no such app") == .none)
     }
+
+    @Test("An article is no app name, whatever is installed")
+    func articlesNameNoApp() {
+        let index = AppIndex(scanDirs: [], running: [
+            AppRef(bundleId: "com.fake.unarchiver", name: "The Unarchiver", url: nil),
+            AppRef(bundleId: "com.fake.anki", name: "Anki", url: nil),
+        ])
+        for word in ["the", "The", "a", "an", "my"] { #expect(index.resolve(word) == .none) }
+        #expect(index.resolve("the unarchiver").singleApp?.name == "The Unarchiver")
+        #expect(index.resolve("unarchiver").singleApp?.name == "The Unarchiver")
+    }
+
+    @Test("Helpers that run inside other apps are not apps to open")
+    func helpersAreNotApps() {
+        #expect(AppIndex.isHelper(URL(fileURLWithPath: "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/ThemeWidgetControlViewService.xpc")))
+        #expect(AppIndex.isHelper(URL(fileURLWithPath: "/System/Library/ExtensionKit/Extensions/Trackpad.appex")))
+        #expect(!AppIndex.isHelper(URL(fileURLWithPath: "/Applications/Safari.app")))
+        #expect(!AppIndex.isHelper(nil))
+    }
 }
 
 struct InstantStepTests {
