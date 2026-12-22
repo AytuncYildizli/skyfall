@@ -90,7 +90,7 @@ public func keymapCommand(_ command: Command) -> (name: String, verb: String)? {
 
 /// Parse a request into instant commands. `nil` when nothing matches.
 public func parseRequest(_ text: String) -> InstantParse? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = withoutPoliteOpening(text)
     guard !trimmed.isEmpty else { return nil }
     let lowered = normalizeGrammarText(trimmed)
     if let url = parseOpenURL(trimmed) {
@@ -235,7 +235,7 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
     }
     for prefix in ["quit ", "exit ", "close "] {
         if lowered.hasPrefix(prefix) {
-            let rest = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            let rest = withoutPoliteEnding(String(lowered.dropFirst(prefix.count)))
             guard !rest.isEmpty else { break }
             return .quitApp(name: rest)
         }
@@ -311,9 +311,12 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
     }
 
     // Open / launch / switch to / go to / start / show <apps>.
-    for prefix in ["open ", "launch ", "switch to ", "go to ", "start ", "show "] {
+    for prefix in [
+        "open up ", "open ", "launch ", "switch to ", "go to ", "start ", "show ",
+        "bring up ", "pull up ", "take me to ", "get me to ",
+    ] {
         if lowered.hasPrefix(prefix) {
-            let rest = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            let rest = withoutPoliteEnding(String(lowered.dropFirst(prefix.count)))
             guard !rest.isEmpty else { break }
             // "show me the X" / "show the X" ask to display something on
             // screen, not to open an app; "show me a map" still opens Maps.

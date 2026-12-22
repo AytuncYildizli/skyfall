@@ -452,7 +452,7 @@ final class RouteTestModel: Model, @unchecked Sendable {
         } else {
             Issue.record("quit plan should end with the quit shortcut")
         }
-        #expect(decision.needsConfirmation)
+        #expect(!decision.needsConfirmation)
     }
 
     @Test("Class 2: 'exit mail' exits the named app")
@@ -466,7 +466,7 @@ final class RouteTestModel: Model, @unchecked Sendable {
         } else {
             Issue.record("quit plan should end with the quit shortcut")
         }
-        #expect(decision.needsConfirmation)
+        #expect(!decision.needsConfirmation)
     }
 
     @Test("Class 2: a bare 'quit' presses the frontmost app's quit shortcut")
@@ -495,12 +495,12 @@ final class RouteTestModel: Model, @unchecked Sendable {
 
     @Test("Class 2: 'close safari' quits Safari instead of opening something")
     func closeSafari() throws {
-        // Safari is frontmost: the quit shortcut alone, still confirmed.
+        // Safari is frontmost: the quit shortcut alone, and that is what was asked.
         let decision = try run(task: "close safari", tree: "safari_tree.txt", front: safari, model: RouteTestModel())
         #expect(decision.stage == .rule)
         #expect(decision.actions.count == 1)
         #expect(pressedCombo(decision)?.keys == "cmd+q")
-        #expect(decision.needsConfirmation)
+        #expect(!decision.needsConfirmation)
     }
 
     @Test("Class 2: an open-list resolves quit tokens left to right")
@@ -774,7 +774,7 @@ final class RouteTestModel: Model, @unchecked Sendable {
             .open(app: AppRef(bundleId: "com.apple.Calculator", name: "Calculator")),
             .press(KeyCombo(machine: "cmd+q")!),
         ], task: "quit calculator")
-        #expect(quit == true)
+        #expect(quit == false)
         let closeWindow = instantConfirmation([.press(KeyCombo(machine: "cmd+w")!)], task: "close window")
         #expect(closeWindow == false)
         // A destructive phrasing on the same shortcut keeps the check.

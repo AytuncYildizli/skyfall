@@ -367,7 +367,7 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
         if !steps.isEmpty {
             return InstantPlan(
                 steps: steps, continues: false, note: nil,
-                confirmation: instantConfirmation(steps, task: args.task)
+                confirmation: instantConfirmation(steps, task: args.task, frontAppName: frontApp?.name)
             )
         }
         return InstantPlan(steps: [], continues: false, note: "session control (\(command))")
@@ -376,7 +376,7 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
         for command in commands {
             if case .open(let names) = command {
                 for name in names {
-                    guard case .found(let app) = AppIndex.shared.resolve(name) else { return nil }
+                    guard let app = heardApp(name, elements: elements) else { return nil }
                     steps.append(.open(app: app))
                 }
             } else {
@@ -386,7 +386,7 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
         guard !steps.isEmpty else { return nil }
         return InstantPlan(
             steps: steps, continues: false, note: nil,
-            confirmation: instantConfirmation(steps, task: args.task)
+            confirmation: instantConfirmation(steps, task: args.task, frontAppName: frontApp?.name)
         )
     case .openList(let names):
         // Resolve names left to right; the first unresolved name ends the
@@ -394,20 +394,16 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
         var steps: [PlannedAction] = []
         var stopIndex = names.count
         for (index, name) in names.enumerated() {
-            switch AppIndex.shared.resolve(name) {
-            case .found(let app):
+            if let app = heardApp(name, elements: elements) {
                 steps.append(.open(app: app))
-            case .ambiguous, .none:
+            } else if let quit = quitStepsIfQuitToken(name, frontApp: frontApp) {
                 // "open calculator and quit safari": the quit verb resolves
                 // left to right like the open names.
-                if let quit = quitStepsIfQuitToken(name, frontApp: frontApp) {
-                    steps.append(contentsOf: quit)
-                    break
-                }
+                steps.append(contentsOf: quit)
+            } else {
                 stopIndex = index
                 break
             }
-            if stopIndex == index { break }
         }
         guard !steps.isEmpty else { return nil }
         var continues = false
@@ -418,9 +414,18 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
         }
         return InstantPlan(
             steps: steps, continues: continues, note: note,
-            confirmation: instantConfirmation(steps, task: args.task)
+            confirmation: instantConfirmation(steps, task: args.task, frontAppName: frontApp?.name)
         )
     }
+}
+
+/// The app a spoken name means. A name that only sounds like an app's is left
+/// alone when something on the screen carries it.
+func heardApp(_ name: String, elements: [Element]) -> AppRef? {
+    if let app = AppIndex.shared.resolve(name).singleApp { return app }
+    guard case .found(let app) = AppIndex.shared.resolveHeard(name) else { return nil }
+    let heard = AppIndex.joined(name)
+    return elements.contains { $0.enabled && AppIndex.joined($0.label) == heard } ? nil : app
 }
 
 /// Point or underline a target without clicking. A unique AX match wins;
@@ -472,16 +477,26 @@ func guidancePlan(target: String, elements: [Element], highlight: Bool) -> Insta
 }
 
 /// The instant plan's confirmation override: a plan carrying ⌘Q confirms by
-/// design - the quit check must not be fooled by the leading open step - and
+/// design - the quit check must not be fooled by the leading open step -
+/// unless the request says to quit the very app the ⌘Q lands in, and
 /// a benign "close window"/"close tab" plan presses ⌘W without confirming.
 /// `nil` keeps the first-action check, so a destructive phrasing that lands
 /// on the same shortcut ("delete this page") still confirms.
-func instantConfirmation(_ steps: [PlannedAction], task: String) -> Bool? {
+func instantConfirmation(
+    _ steps: [PlannedAction], task: String, frontAppName: String? = nil
+) -> Bool? {
+    var front = frontAppName
+    var quits = false
     for action in steps {
-        if case .press(let combo) = action, combo.keys == "cmd+q" { return true }
+        if case .open(let app) = action { front = app.name }
+        if case .press(let combo) = action, combo.keys == "cmd+q" {
+            guard requestsQuit(of: front, task: task) else { return true }
+            quits = true
+        }
     }
+    if quits { return false }
     if steps.count == 1, case .press(let combo)? = steps.first, combo.keys == "cmd+w" {
-        return words(task).first == "close" ? false : nil
+        return words(withoutPoliteOpening(task)).first == "close" ? false : nil
     }
     return nil
 }
@@ -728,7 +743,10 @@ func keyComboFromReply(_ reply: String) -> KeyCombo? {
 
 /// The open-type verbs: the open route may only produce `open` when the
 /// request carries one of them.
-let OPEN_VERB_PREFIXES = ["open ", "launch ", "start ", "switch to ", "go to ", "show "]
+let OPEN_VERB_PREFIXES = [
+    "open up ", "open ", "launch ", "start ", "switch to ", "go to ", "show ",
+    "bring up ", "pull up ", "take me to ", "get me to ",
+]
 /// The close/quit verbs: "quit calculator" quits instead of opening.
 let QUIT_VERB_PREFIXES = ["quit ", "exit ", "close "]
 
@@ -763,7 +781,7 @@ func displayTarget(_ task: String) -> String? {
 }
 
 public func openVerbPrefix(_ task: String) -> (verb: String, rest: String)? {
-    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = withoutPoliteOpening(task)
     let lowered = trimmed.lowercased()
     for prefix in OPEN_VERB_PREFIXES where lowered.hasPrefix(prefix) {
         let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
@@ -1798,14 +1816,24 @@ func routeTurn(
                     frontApp: frontApp, totalStarted: totalStarted
                 )
             }
-            for prefix in QUIT_VERB_PREFIXES where args.task.lowercased().hasPrefix(prefix) {
-                let name = String(args.task.dropFirst(prefix.count))
+            let request = withoutPoliteOpening(args.task)
+            for prefix in QUIT_VERB_PREFIXES where request.lowercased().hasPrefix(prefix) {
+                let name = withoutPoliteEnding(String(request.dropFirst(prefix.count)))
                 var result = baseDecision(
                     task: args.task, stage: .model, element: nil, click: nil, p: nil,
                     timings: timings, note: note
                 )
                 result.route = route.rawValue
                 result.actions = quitSteps(for: name, frontApp: frontApp)
+                return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+            }
+            if let app = appToOpen(in: args.task) {
+                var result = baseDecision(
+                    task: args.task, stage: .model, element: nil, click: nil, p: nil,
+                    timings: timings, note: note
+                )
+                result.route = route.rawValue
+                result.actions = [.open(app: app)]
                 return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
             }
             return ask("Which app did you mean?")
@@ -1815,7 +1843,7 @@ func routeTurn(
         var apps: [AppRef] = []
         var firstUnresolved: String?
         for name in names {
-            switch AppIndex.shared.resolve(name) {
+            switch AppIndex.shared.resolveHeard(name) {
             case .found(let app):
                 apps.append(app)
             case .ambiguous(let candidates):

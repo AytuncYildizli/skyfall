@@ -289,13 +289,13 @@ struct InstantStepTests {
         } else {
             Issue.record("last step is not a press")
         }
-        #expect(plan?.confirmation == true)
+        #expect(plan?.confirmation == false)
 
-        // Frontmost: the shortcut alone, still confirmed.
+        // Frontmost: the shortcut alone.
         let safari = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
         let frontmost = instantPlan(actArgs("quit safari"), elements: [], keymap: nil, frontApp: safari)
         #expect(frontmost?.steps.count == 1)
-        #expect(frontmost?.confirmation == true)
+        #expect(frontmost?.confirmation == false)
 
         // Close window: the shortcut alone, no confirmation.
         let closeWindow = instantPlan(actArgs("close window"), elements: [], keymap: nil, frontApp: safari)
@@ -312,7 +312,7 @@ struct InstantStepTests {
         #expect(info?.name == "Safari")
         let plan = instantPlan(args, elements: [], keymap: nil, frontApp: info)
         #expect(plan?.steps.count == 1)
-        #expect(plan?.confirmation == true)
+        #expect(plan?.confirmation == false)
     }
 
     @Test func deletePageKeepsTheConfirmationCheck() throws {

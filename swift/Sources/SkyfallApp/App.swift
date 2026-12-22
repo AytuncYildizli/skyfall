@@ -766,7 +766,7 @@ private struct SettingsView: View {
                 sectionTitle("Confirm before")
                 Toggle("Also ask before opening or switching apps", isOn: $confirmAppLaunches)
                 Toggle("Also ask before routine clicks, typing, and scrolling", isOn: $confirmRoutineActions)
-                Label("Potentially irreversible actions always require confirmation, including deleting, sending, buying, publishing, or quitting.", systemImage: "lock.shield")
+                Label("Potentially irreversible actions always require confirmation, including deleting, sending, buying, or publishing. So do changing a default, giving a permission, or installing something you did not ask for.", systemImage: "lock.shield")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

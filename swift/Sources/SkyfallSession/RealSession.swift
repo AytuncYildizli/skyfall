@@ -37,6 +37,10 @@ final class ActiveRequest: @unchecked Sendable {
     var confirmationTask: Task<Void, Never>?
     var hardwareProof: HardwareProof?
     var approvedIndex: Int?
+    /// When a click confirmed the plan, until something else is confirmed:
+    /// its release and the hand leaving the button are not a takeover.
+    var confirmedByClickAtMs: Double?
+    var confirmClickHeld = false
 
     // Live plan.
     var plan: [PlannedAction] = []
@@ -698,6 +702,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.confirmationTask = nil
             $0.approvedIndex = $0.planIndex
             $0.confirmationGeneration += 1
+            $0.confirmedByClickAtMs = now
+            $0.confirmClickHeld = true
         }
         send(.confirmResolved)
         return startOrResumeConfirmed(active)
@@ -1724,6 +1730,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let step = await firstPlannedStep(active, after: decision, target: target) {
             decision = step
         }
+        // "open Mail and quit" is flagged for its ⌘Q. Live mode asks when it
+        // gets to that step, so it does not ask about opening the app too.
+        if liveMode, !active.previewOnly, case .open? = decision.actions.first {
+            decision.needsConfirmation = false
+        }
         // Capture whether the cascade's first action is inherently
         // irreversible before preference confirmations are layered on: voice
         // "yes" may confirm reversible actions only.
@@ -1973,6 +1984,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return
         }
         guard event.isPhysicalTakeoverInput else { return }
+        if isRestOfConfirmingClick(event, active: active) { return }
         if event.type == .mouseMoved, !isDeliberateMovement(event) { return }
         let shouldPause = active.withLock { $0.executing && !$0.paused && !$0.cancelled.isSet }
         guard shouldPause else { return }
@@ -2009,6 +2021,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if takeoverAnchor == nil || !executing { takeoverAnchor = event.location }
         }
     }
+
+    /// The confirming click still has to be released, and the hand then moves
+    /// off the button. Neither takes over. Any new click, a key, a scroll and
+    /// movement after the grace period do.
+    private func isRestOfConfirmingClick(_ event: TapEvent, active: ActiveRequest) -> Bool {
+        let (held, confirmedAt) = active.withLock { ($0.confirmClickHeld, $0.confirmedByClickAtMs) }
+        if event.type == .leftMouseUp, held {
+            active.withLock { $0.confirmClickHeld = false }
+            return true
+        }
+        guard event.type == .mouseMoved || (event.type == .leftMouseDragged && held),
+            let confirmedAt, event.timestampMs - confirmedAt < Self.confirmMovementGraceMs
+        else { return false }
+        // Movement after the grace period counts from here.
+        withLock { takeoverAnchor = event.location }
+        return true
+    }
+
+    /// How long the pointer may move after a click on Confirm.
+    static let confirmMovementGraceMs: Double = 1_500
 
     private func isDeliberateMovement(_ event: TapEvent) -> Bool {
         withLock { () -> Bool in
@@ -2113,8 +2145,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // "close tab"/"close window" is reversible (the undo offer reopens
             // the tab); "delete this page" and other destructive phrasings
             // still need a hardware confirmation.
-            let first = task.lowercased().split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+            let first = SkyfallCore.withoutPoliteOpening(task).lowercased()
+                .split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
             return first != "close"
+        case .press(let combo) where combo.keys == "cmd+q":
+            return !SkyfallCore.requestsQuit(of: frontAppName, task: task)
         case .click, .clickPoint, .press, .type:
             return SkyfallCore.needsConfirmationAction(
                 task: task, action: action, frontAppName: frontAppName,
@@ -2987,8 +3022,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.currentTaskText = snapshot.goal
             $0.continuationText = continuationRemainder(decision)
             $0.approvedIndex = nil
-            $0.planNeedsConfirm = decision.needsConfirmation
-            $0.planIrreversible = decision.needsConfirmation
+            // Opening an app is only ever flagged for a later step, and that
+            // step asks for itself.
+            var flagged = decision.needsConfirmation
+            if case .open = first { flagged = false }
+            $0.planNeedsConfirm = flagged
+            $0.planIrreversible = flagged
         }
         send(.proposedAction(ProposedAction(
             action: first, p: decision.p, stage: decision.stage,

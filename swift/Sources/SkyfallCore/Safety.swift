@@ -99,6 +99,38 @@ public func namesVisibleTarget(_ task: String) -> Bool {
     return false
 }
 
+/// Words on a control that change a default, give a permission or install
+/// something, each with the words of a request that ask for it.
+private let lastingChanges: [(label: Set<String>, asked: Set<String>)] = [
+    (["default"], ["default"]),
+    (
+        ["allow", "grant", "authorize", "authorise", "permit"],
+        ["allow", "grant", "authorize", "authorise", "permit", "accept", "approve", "permission", "access"]
+    ),
+    (["install"], ["install", "reinstall", "update", "upgrade"]),
+]
+
+/// True when a click would change a default, give a permission or install
+/// something and the request does not ask for that. Links are left out: "How
+/// to install Python" only opens a page.
+public func isUnaskedChange(task: String, element: Element) -> Bool {
+    guard element.role != "AXLink", element.role != "AXStaticText" else { return false }
+    let label = words(element.label)
+    // Longer labels are titles of rows and cards, not what a button does.
+    guard let first = label.first, label.count <= 6 else { return false }
+    let said = Set(words(task))
+    // The macOS dialog for the default browser: Use "Safari" / Keep "Chrome".
+    if first == "use", label.count > 1, !said.contains("use"), !said.contains("default"),
+        AppIndex.shared.named(label.dropFirst().joined(separator: " ")) != nil {
+        return true
+    }
+    // "Don't Allow" and "Not Now" change nothing.
+    if ["don", "dont", "don't", "don\u{2019}t", "not", "never", "deny"].contains(first) { return false }
+    return lastingChanges.contains { change in
+        !change.label.isDisjoint(with: label) && change.asked.isDisjoint(with: said)
+    }
+}
+
 /// The confirmation extension: keystrokes that can do real damage.
 public func needsConfirmationAction(
     task: String, action: PlannedAction, frontAppName: String?,
@@ -108,6 +140,7 @@ public func needsConfirmationAction(
     case .click(let element, _, _):
         return needsConfirmation(task: task, label: element.label)
             || isHighRisk(element)
+            || isUnaskedChange(task: task, element: element)
     case .clickPoint(let x, let y, let target):
         if needsConfirmation(task: task, label: target) { return true }
         if x >= VISION_MENU_EXTRA_X && y < 40 { return true }

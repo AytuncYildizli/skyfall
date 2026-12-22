@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Fix (Live mode):** after a click on Confirm, letting go of the button or
+  moving the pointer away paused the plan with "you took over". A new click, a
+  key or a scroll still pauses it at once, and movement does after 1.5 seconds.
+- **Fix:** polite requests ("could you open Safari, please?", "bring up Safari")
+  ended in "Which app did you mean?".
+- **Fix:** an app is found when its name is heard with a space ("dark line" for
+  Darkline) or slightly wrong ("calculater").
+- **Confirmations:** "close Safari" and "quit Safari" run without one; the app
+  still asks about unsaved work itself. A bare "quit", or a ⌘Q that would land
+  in another app than the one named, still asks.
+- **Confirmations:** opening an app on the way to a risky step is no longer
+  confirmed separately.
+- **Confirmations:** a button that changes a default, gives a permission or
+  installs something needs one, unless the request asks for that.
+
 ## 0.2.2 — 2026-12-22
 
 - **Fix (setup):** Grant… next to Accessibility did nothing when macOS did not

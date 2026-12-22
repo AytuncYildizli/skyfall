@@ -574,6 +574,106 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.postedAnything())
     }
 
+    /// A harness whose apps open by name, after `openMs`.
+    private func finderHarness(openMs: UInt64 = 0) throws -> LiveHarness {
+        let (url, elements) = try finderTree()
+        let harness = LiveHarness(tree: url, elements: elements, appName: "Finder")
+        harness.enableLive()
+        harness.driver.liveAppOpener = { app in
+            try? await Task.sleep(nanoseconds: openMs * 1_000_000)
+            harness.front.set(pid: 6001, name: app.name)
+            harness.probe.ack()
+            return LiveOpenedApp(ok: true, pid: 6001, message: "opened")
+        }
+        return harness
+    }
+
+    private func confirmations(_ harness: LiveHarness) -> Int {
+        harness.collector.all.filter { if case .confirmRequest = $0 { true } else { false } }.count
+    }
+
+    @Test("Closing a named app runs without a confirmation")
+    func closeNamedApp() async throws {
+        let harness = try finderHarness()
+        harness.driver.submitRequest("could you close safari please")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(confirmations(harness) == 0)
+        #expect(harness.poster.events.contains("keyDown cmd+q"))
+    }
+
+    @Test("A ⌘Q that lands in another app than the one named asks, once")
+    func quitInAnotherAppAsksOnce() async throws {
+        let harness = try finderHarness()
+        harness.driver.submitRequest("open calculator and quit finder")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        #expect(!harness.postedAnything())
+        // The app is open already: what is asked about is the ⌘Q itself.
+        #expect(harness.front.current.name == "Calculator")
+        harness.tap.firePhysical(type: .leftMouseDown)
+        #expect(harness.session.confirmPendingRequest())
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(confirmations(harness) == 1)
+    }
+
+    /// A plan confirmed by a click at (700, 60) and still running.
+    private func confirmedByClick() async throws -> LiveHarness {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.autoAck = false
+        harness.driver.settleTimeoutMs = 1_500
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        harness.tap.firePhysical(type: .leftMouseDown, location: CGPoint(x: 700, y: 60))
+        #expect(harness.session.confirmPendingRequest())
+        return harness
+    }
+
+    @Test("Releasing the click on Confirm and moving away does not pause the plan")
+    func confirmingClickIsNoTakeover() async throws {
+        let harness = try await confirmedByClick()
+        harness.tap.firePhysical(type: .leftMouseDragged, location: CGPoint(x: 703, y: 61))
+        harness.tap.firePhysical(type: .leftMouseUp, location: CGPoint(x: 703, y: 61))
+        harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 500, y: 400))
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(!harness.session.snapshot.paused)
+        #expect(harness.collector.all.lastResponse() == .completed)
+    }
+
+    @Test("Right after a confirmation, a new click, a scroll or a key still takes over", arguments: [
+        CGEventType.leftMouseDown, .scrollWheel, .keyDown,
+    ])
+    func takeoverAfterConfirming(type: CGEventType) async throws {
+        let harness = try await confirmedByClick()
+        harness.tap.firePhysical(type: .leftMouseUp, location: CGPoint(x: 700, y: 60))
+        harness.tap.firePhysical(type: type, location: CGPoint(x: 700, y: 60))
+        try await harness.collector.waitUntil { events in
+            events.contains { if case .livePaused(let info) = $0 { info != nil } else { false } }
+        }
+        #expect(harness.session.snapshot.paused)
+    }
+
+    @Test("Movement takes over again after the grace period")
+    func movementAfterGrace() async throws {
+        let harness = try await confirmedByClick()
+        harness.tap.firePhysical(type: .leftMouseUp, location: CGPoint(x: 700, y: 60))
+        harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 600, y: 200))
+        #expect(!harness.session.snapshot.paused)
+        harness.tap.fire(TapEvent(
+            type: .mouseMoved, location: CGPoint(x: 400, y: 400), userData: 0,
+            sourceStateID: SKYFALL_HID_EVENT_SOURCE_STATE, keyCode: 0,
+            timestampMs: LiveClock.nowMs() + RealSession.confirmMovementGraceMs
+        ))
+        try await harness.collector.waitUntil { events in
+            events.contains { if case .livePaused(let info) = $0 { info != nil } else { false } }
+        }
+        #expect(harness.session.snapshot.paused)
+    }
+
     @Test("A confirmation cancels itself after the timeout")
     func confirmationTimesOut() async throws {
         let harness = try makeFixtureHarness()

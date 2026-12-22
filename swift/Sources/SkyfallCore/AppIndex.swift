@@ -200,11 +200,17 @@ public struct AppIndex: Sendable {
             return .found(app)
         }
         var exact: [AppRef] = []
+        // "text edit" is TextEdit and "dark line" is Darkline: speech puts
+        // the spaces where it likes.
+        let joinedQuery = AppIndex.joined(query)
+        var joined: [AppRef] = []
         var partial: [AppRef] = []
         for app in apps {
             let nameWords = app.name.lowercased().split(separator: " ").map(String.init)
             if nameWords == queryWords {
                 exact.append(app)
+            } else if !joinedQuery.isEmpty, AppIndex.joined(app.name) == joinedQuery {
+                joined.append(app)
             } else if queryWords.count == 1, let queryWord = queryWords.first, queryWord.count >= 3 {
                 for nameWord in nameWords where nameWord.count >= 3 {
                     // "maps" finds Map, but "appearance" is not the App Store.
@@ -228,12 +234,51 @@ public struct AppIndex: Sendable {
                 if matched { partial.append(app) }
             }
         }
-        let best = exact.isEmpty ? partial : exact
+        let best = [exact, joined, partial].first { !$0.isEmpty } ?? []
         switch best.count {
         case 0: return .none
         case 1: return .found(best[0])
         default: return .ambiguous(best)
         }
+    }
+
+    /// Letters and digits only: "What's App" and "WhatsApp" are one name.
+    static func joined(_ name: String) -> String {
+        String(name.lowercased().filter { $0.isLetter || $0.isNumber })
+    }
+
+    /// The app with exactly this name or alias, give or take the spaces.
+    /// Unlike `resolve`, the start of a name is not enough.
+    func named(_ raw: String) -> AppRef? {
+        let query = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        let key = AppIndex.joined(AppIndex.aliases[query] ?? query)
+        guard key.count >= 3 else { return nil }
+        let hits = apps.filter { AppIndex.joined($0.name) == key }
+        return hits.count == 1 ? hits[0] : nil
+    }
+
+    /// `resolve` for a name that was said: when nothing has the name, the one
+    /// app that sounds closest ("calculater"). Only for opening, which does
+    /// no harm when it is wrong.
+    func resolveHeard(_ raw: String) -> AppResolution {
+        let name = withoutPoliteEnding(raw)
+        var resolution = resolve(name)
+        for suffix in [" app", " application"] where resolution == .none && name.lowercased().hasSuffix(suffix) {
+            resolution = resolve(String(name.dropLast(suffix.count)))
+        }
+        guard resolution == .none else { return resolution }
+        let key = AppIndex.joined(name)
+        guard key.count >= 5 else { return .none }
+        let allowed = key.count >= 8 ? 2 : 1
+        let near = apps.compactMap { app -> (app: AppRef, distance: Int)? in
+            let other = AppIndex.joined(app.name)
+            guard other.count >= 5 else { return nil }
+            let distance = editDistance(key, other)
+            return distance <= allowed ? (app, distance) : nil
+        }
+        guard let best = near.map(\.distance).min() else { return .none }
+        let closest = near.filter { $0.distance == best }
+        return closest.count == 1 ? .found(closest[0].app) : .none
     }
 
     /// Resolve by bundle id (frontmost-app keymap lookup).
