@@ -115,6 +115,12 @@ private let lastingChanges: [(label: Set<String>, asked: Set<String>)] = [
 /// to install Python" only opens a page.
 public func isUnaskedChange(task: String, element: Element) -> Bool {
     guard element.role != "AXLink", element.role != "AXStaticText" else { return false }
+    // A switch that is on is being turned off, and "turn on notifications"
+    // asks for the one called "Allow notifications".
+    if element.on == true { return false }
+    if ["AXCheckBox", "AXSwitch"].contains(element.role), requestNamesElement(task: task, element: element) {
+        return false
+    }
     let label = words(element.label)
     // Longer labels are titles of rows and cards, not what a button does.
     guard let first = label.first, label.count <= 6 else { return false }

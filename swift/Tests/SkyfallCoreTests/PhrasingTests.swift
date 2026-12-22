@@ -111,5 +111,10 @@ private func actArgs(_ task: String) -> ActArgs {
             #expect(!isUnaskedChange(task: "open github", element: button(label)), "\(label)")
         }
         #expect(!isUnaskedChange(task: "open github", element: button("Install Python", role: "AXLink")))
+        var toggle = button("Allow notifications", role: "AXCheckBox")
+        #expect(!isUnaskedChange(task: "turn on notifications for Mail", element: toggle))
+        #expect(isUnaskedChange(task: "open github", element: toggle))
+        toggle.on = true
+        #expect(!isUnaskedChange(task: "mute Mail", element: toggle))
     }
 }
