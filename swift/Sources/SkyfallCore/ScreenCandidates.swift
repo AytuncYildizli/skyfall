@@ -177,6 +177,23 @@ private func distance(_ a: Element, _ b: Element) -> Double {
     return (dx * dx + dy * dy).squareRoot() + abs(a.center.y - b.center.y) / 2
 }
 
+/// The twins by how well they fit a label, the best first. In a list of cards
+/// each name stands above its own button, and may well be closer to the button
+/// of the card before: unless that one is much closer, the next one down is
+/// meant.
+private func ranked(_ twins: [Element], for row: Element) -> [(index: Int, distance: Double)] {
+    var near = twins.indices.map { (index: $0, distance: distance(twins[$0], row)) }.sorted { $0.distance < $1.distance }
+    func sharesColumn(_ twin: Element) -> Bool { twin.x < row.x + row.width && row.x < twin.x + twin.width }
+    let first = twins[near[0].index]
+    guard first.y + first.height <= row.y, sharesColumn(first),
+        let below = near.firstIndex(where: { twins[$0.index].y >= row.y + row.height && sharesColumn(twins[$0.index]) }),
+        near[0].distance * 2 > near[below].distance
+    else { return near }
+    let own = near.remove(at: below)
+    // The buttons above are out; only another one below can compete.
+    return [own] + near.filter { twins[$0.index].y >= row.y }
+}
+
 /// Less than this between the two nearest controls is a guess.
 private let twinMargin = 8.0
 
@@ -204,12 +221,13 @@ func settleTwin(_ picked: Element, in elements: [Element], task: String) -> Twin
     guard let best = scored.map(\.score).max(), best > 0 else { return .ambiguous(twins.count) }
     var choice: (index: Int, row: Element)?
     for (row, _) in scored.filter({ $0.score == best }) {
-        let near = twins.indices.sorted { distance(twins[$0], row) < distance(twins[$1], row) }
+        let near = ranked(twins, for: row)
         // Equally close to two of them, or two rows that point at different
         // ones: the request does not say.
-        guard distance(twins[near[1]], row) - distance(twins[near[0]], row) >= twinMargin, choice.map({ $0.index == near[0] }) ?? true
+        guard near.count == 1 || near[1].distance - near[0].distance >= twinMargin,
+            choice.map({ $0.index == near[0].index }) ?? true
         else { return .ambiguous(twins.count) }
-        choice = (near[0], row)
+        choice = (near[0].index, row)
     }
     guard let choice else { return .ambiguous(twins.count) }
     var element = twins[choice.index]

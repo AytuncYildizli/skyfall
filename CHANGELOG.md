@@ -10,6 +10,8 @@
   follow-up even without an "it" or "that one". It clicked the first control
   sharing a word with the request, skipped "Which one did you mean?", and
   reported requests with two parts as done after the first.
+- **Fix:** on a page of cards with the button under each name, a request that
+  names one of them clicked the button of the card above.
 - **Benchmark:** `skyfall bench tasks --after-another` runs every task right
   after another request.
 

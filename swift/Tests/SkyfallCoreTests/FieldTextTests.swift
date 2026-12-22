@@ -140,6 +140,29 @@ private final class SilentModel: Model, @unchecked Sendable {
         #expect(choice?.context == "Blue sandals")
     }
 
+    /// A results page of cards: the name on top, the button further down,
+    /// closer to the name of the next card than to its own.
+    @Test("In a list of cards the button below the name is meant, not the closer one above")
+    func cards() {
+        let page = [("Over-Ear Headphones, Black", 318.0, 474.0), ("Over-Ear Headphones - White", 576, 709), ("Travel Headphones, Blue", 804, 960)]
+            .flatMap { name, title, button in
+                [Element(id: name, role: "AXLink", label: name, x: 834, y: title - 12, width: 466, height: 24, enabled: true),
+                 Element(id: "add " + name, role: "AXLink", label: "Add to cart", x: 834, y: button - 16, width: 266, height: 32, enabled: true)]
+            }
+        #expect(settled("Add the white headphones to the cart", page, page[1])?.id == "add Over-Ear Headphones - White")
+        #expect(settled("Add the black headphones to the cart", page, page[1])?.id == "add Over-Ear Headphones, Black")
+        #expect(settled("Add the blue headphones to the cart", page, page[1])?.id == "add Travel Headphones, Blue")
+        #expect(settled("Add the headphones to the cart", page, page[1]) == nil)
+    }
+
+    @Test("A caption right under its button keeps that button")
+    func captions() {
+        let page = ["Red", "Blue", "Green"].enumerated().flatMap { index, name in
+            [item("Add to Cart", x: 60, y: 100 + Double(index) * 200), item(name, "AXStaticText", x: 60, y: 126 + Double(index) * 200)]
+        }
+        #expect(settled("Add the blue one to the cart", page, page[0])?.y == 300)
+    }
+
     @Test("Without a row to go by it is ambiguous, not the first one")
     func ambiguous() {
         #expect(settled("Click Add to Cart", shop, shop[1]) == nil)
