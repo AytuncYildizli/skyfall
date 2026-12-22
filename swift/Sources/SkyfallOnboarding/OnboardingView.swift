@@ -770,6 +770,14 @@ public struct OnboardingRootView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 6) {
+                Text("Skyfall starts in preview")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("It shows what it would do but does not do it. To let it act, turn on Live mode in the menu bar menu or in Settings. Irreversible actions still ask first.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Shortcuts")
                     .font(.system(size: 12, weight: .semibold))
                 shortcutRow("Type a request…", "Menu bar → Type a request…")

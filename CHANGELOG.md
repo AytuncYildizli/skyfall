@@ -6,6 +6,8 @@
   show its dialog. It now opens the Settings pane in that case, and on every
   further click. The step also names the pane as macOS 27 does ("Device
   Control and Data Access") and says what to do when Skyfall is not listed.
+- **Setup:** the last step says that Skyfall starts in preview and only acts
+  once Live mode is on.
 
 ## 0.2.1 — 2026-12-22
 
