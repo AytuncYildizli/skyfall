@@ -85,6 +85,41 @@ import Testing
         try await ask(harness, "Search", count: 2)
     }
 
+    @Test("Never ask: a risky click runs with no question; allowing all apps still asks")
+    func neverAsk() async throws {
+        let harness = try makeHarness()
+        harness.driver.confirmRoutineActions = true
+        harness.driver.setActingPolicy(.neverAsk)
+        #expect(harness.driver.liveSettings.policy == .neverAsk)
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil { _ in responses(harness).count == 1 }
+        #expect(responses(harness) == [.completed])
+        #expect(harness.postedAnything())
+        #expect(harness.collector.all.lastProposedAction()?.needsConfirmation == false)
+        #expect(confirmations(harness) == 0)
+        #expect(questions(harness).isEmpty)
+
+        let asking = try makeHarness()
+        asking.driver.setActingPolicy(.always)
+        asking.driver.submitRequest("Click Move to Trash")
+        try await asking.collector.waitUntil { _ in confirmations(asking) == 1 }
+        #expect(!asking.postedAnything())
+    }
+
+    private final class RefusedTap: EventTapInstalling, @unchecked Sendable {
+        let isInstalled = false
+        func start(handler: @escaping @Sendable (TapEvent) -> Void) -> Bool { false }
+        func stop() {}
+    }
+
+    @Test("Never ask still needs the way to take over")
+    func neverAskWithoutTap() async throws {
+        let harness = try makeHarness()
+        harness.driver.eventTapOverride = RefusedTap()
+        harness.driver.setActingPolicy(.neverAsk)
+        #expect(harness.driver.actingPolicy == .ask)
+    }
+
     @Test("An app without an identifier is never remembered")
     func namelessApp() async throws {
         let harness = try makeHarness()

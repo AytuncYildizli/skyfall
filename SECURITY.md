@@ -1,14 +1,14 @@
 # Security
 
 Skyfall's security story is a boundary, not a service: one Mac, one model,
-nothing leaving it except model downloads.
+and no network use except model downloads and update checks.
 
 ## The local-only boundary
 
 - **Inference is local.** The model runs in-process through `liblitert-lm.dylib`
   (Apple Neural Engine decode, GPU vision encoder). There is no server, no
   HTTP client and no subprocess on the hot path; the only network use is the
-  onboarding download of the model files.
+  onboarding download of the model files and the update check below.
 - **Loopback only.** Anything that could talk to an inference endpoint is
   pinned to loopback or in-process; a non-loopback endpoint is rejected.
 - **Nothing leaves the machine.** Screen frames, prompts, transcripts and
@@ -33,11 +33,21 @@ nothing leaving it except model downloads.
   the bundle and its ticket (docs/RELEASING.md, "Verifying a downloaded
   build").
 
+## Updates
+
+At launch and once a day the app asks the GitHub API for the list of Skyfall
+releases; the request carries nothing about the user, and Settings turns it
+off. A click on "Update and Relaunch" downloads the DMG. It is installed only
+if it is signed with the same Developer ID team and has the same bundle id as
+the running app, and the old version is put back if the new one does not start.
+
 ## Confirmation gate
 
 Irreversible words in a task or an element label (`delete`, `submit`,
 `empty trash`, …) set `needs_confirmation`; the cascade reports it and never
-auto-acts, whatever the confidence.
+auto-acts, whatever the confidence. The app asks for a physical click before
+such an action, unless the user chose "Never ask" in Settings: that turns off
+every confirmation, is off by default and is explained each time it is chosen.
 
 ## Reporting
 

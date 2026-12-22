@@ -5,7 +5,8 @@ import Foundation
 //
 // The default is to ask, once per app, at the moment there is something to
 // do. The answer covers routine steps only: a risky action (sending,
-// deleting, buying…) keeps its own confirmation whatever the policy is.
+// deleting, buying…) keeps its own confirmation, unless the person turned
+// every confirmation off (`neverAsk`).
 // ---------------------------------------------------------------------------
 
 /// What Skyfall does with an action it found.
@@ -14,14 +15,20 @@ public enum ActingPolicy: String, CaseIterable, Sendable {
     case ask
     /// Point at it, never act.
     case showOnly
-    /// Act in every app.
+    /// Act in every app; risky actions still ask.
     case always
+    /// Act in every app and confirm nothing, risky actions included.
+    case neverAsk
+
+    /// No app needs a yes first.
+    public var actsEverywhere: Bool { self == .always || self == .neverAsk }
 
     public var title: String {
         switch self {
         case .ask: return "Ask for each app"
         case .showOnly: return "Only show me"
         case .always: return "Allow in all apps"
+        case .neverAsk: return "Never ask, not even before sending or deleting"
         }
     }
 }

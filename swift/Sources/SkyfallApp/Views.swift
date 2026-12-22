@@ -87,7 +87,7 @@ public struct SkyfallBarView: View {
     }
 
     public var body: some View {
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy == .always {
+        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere {
             bar
         } else {
             SkyfallOrbView(state: snapshot.state)
@@ -100,7 +100,7 @@ public struct SkyfallBarView: View {
         HStack(spacing: 14) {
             // Identity: app icon orb with mic level waveform inside.
             AppIconView(
-                actsEverywhere: snapshot.policy == .always,
+                actsEverywhere: snapshot.policy.actsEverywhere,
                 level: snapshot.inputLevel,
                 muted: !snapshot.micEnabled,
                 working: snapshot.state == .acting || snapshot.state == .stopping

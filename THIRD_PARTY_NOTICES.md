@@ -9,6 +9,8 @@ are not.
 | Package | License | Use |
 |---|---|---|
 | [swift-argument-parser](https://github.com/apple/swift-argument-parser) (Apple, 1.5.0) | Apache-2.0 | The `skyfall` CLI and the app's command surface |
+| [AppUpdater](https://github.com/mxcl/AppUpdater) (Max Howell, 4.2.2) | Unlicense | Updates from GitHub releases |
+| [Version](https://github.com/mxcl/Version) (Max Howell, 2.2.4) | Apache-2.0 | Used by AppUpdater |
 
 ## Runtime libraries (bundled, pinned in `config/runtime.lock`)
 

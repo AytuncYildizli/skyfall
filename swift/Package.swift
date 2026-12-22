@@ -16,7 +16,9 @@ let package = Package(
         .executable(name: "SkyfallFixtureApp", targets: ["SkyfallFixtureApp"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0")
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
+        // Replaces the installed app: exact, so a new version is read first.
+        .package(url: "https://github.com/mxcl/AppUpdater", exact: "4.2.2"),
     ],
     targets: [
         .target(name: "SkyfallLiteRT"),
@@ -63,7 +65,10 @@ let package = Package(
         ),
         // Round 7: the session layer and the agent app.
         .target(name: "SkyfallSession", dependencies: ["SkyfallCore", "SkyfallVoice"]),
-        .executableTarget(name: "SkyfallApp", dependencies: ["SkyfallSession", "SkyfallOnboarding", "SkyfallVoice"]),
+        .executableTarget(name: "SkyfallApp", dependencies: [
+            "SkyfallSession", "SkyfallOnboarding", "SkyfallVoice",
+            .product(name: "AppUpdater", package: "AppUpdater"),
+        ]),
         // Round 12: the test fixture app for live control (buttons, text
         // field, list, delete needing confirmation, undo stack). Never driven
         // by the unit tests unless a gated real-input run explicitly targets it.

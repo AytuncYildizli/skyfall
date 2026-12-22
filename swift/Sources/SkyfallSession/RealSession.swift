@@ -512,6 +512,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// True when an action may be performed, if need be after asking.
     private var canAct: Bool { actingPolicy != .showOnly }
 
+    /// False when the person turned every confirmation off.
+    private var confirms: Bool { actingPolicy != .neverAsk }
+
     private func send(_ event: SessionEvent) {
         session?.send(event)
     }
@@ -531,7 +534,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         KeyboardLayout.shared.startObserving()
         // Asking installs the tap when there is something to ask about: a
         // new user has not granted anything yet.
-        if actingPolicy == .always, !configureLiveTap() {
+        if actingPolicy.actsEverywhere, !configureLiveTap() {
             refuseAlways()
         } else {
             send(.actingPolicy(actingPolicy))
@@ -560,9 +563,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             liveSettings.policy = policy
         }
         switch policy {
-        case .always:
+        case .always, .neverAsk:
             if configureLiveTap() {
-                send(.actingPolicy(.always))
+                send(.actingPolicy(policy))
             } else {
                 refuseAlways()
             }
@@ -1782,6 +1785,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 break
             }
         }
+        if !confirms { decision.needsConfirmation = false }
         if case .ask(let question)? = decision.actions.first {
             noteQuestion(
                 question, label: decision.element?.label, goal: active.goal,
@@ -1861,7 +1865,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.paused = false
                 $0.executing = false
             }
-            if decision.needsConfirmation || cascadeIrreversible {
+            if confirms, decision.needsConfirmation || cascadeIrreversible {
                 active.withLock {
                     $0.pendingConfirm = true
                     $0.confirmationIrreversible = cascadeIrreversible
@@ -2233,7 +2237,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func isAllowed(_ app: AppPermissionRequest, active: ActiveRequest) -> Bool {
-        if actingPolicy == .always { return true }
+        if actingPolicy.actsEverywhere { return true }
         if active.withLock({ $0.allowedApps.contains(app.key) }) { return true }
         return app.bundleId.map { liveSettings.allowedApps[$0] != nil } ?? false
     }
@@ -2363,7 +2367,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             )
             let prefConfirm = flagged.needs || livePrefRequiresConfirmation(action)
             let approved = active.withLock { $0.approvedIndex == index }
-            if !approved && (irreversible || prefConfirm) {
+            if confirms, !approved, irreversible || prefConfirm {
                 let details = liveConfirmationDetails(action, appName: expectedName)
                 active.withLock {
                     $0.pendingConfirm = true
@@ -3156,7 +3160,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         send(.proposedAction(ProposedAction(
             action: first, p: decision.p, stage: decision.stage,
-            needsConfirmation: decision.needsConfirmation
+            needsConfirmation: confirms && decision.needsConfirmation
         )))
         send(.statusText(actionSummary(first)))
         return nil

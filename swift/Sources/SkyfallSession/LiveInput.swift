@@ -622,7 +622,7 @@ public struct LiveSettings {
         nonmutating set {
             defaults.set(newValue.rawValue, forKey: Self.policyKey)
             // An older version opened later must not act on a stale switch.
-            defaults.set(newValue == .always, forKey: Self.liveModeKey)
+            defaults.set(newValue.actsEverywhere, forKey: Self.liveModeKey)
         }
     }
 

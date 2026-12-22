@@ -567,6 +567,7 @@ final class SettingsController {
     var onMicToggle: ((Bool) -> Void)?
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
     var onPolicyChange: ((ActingPolicy) -> Void)?
+    var onCheckForUpdates: (() -> Void)?
     var onHoldToTalkChange: ((Bool) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
@@ -641,6 +642,11 @@ final class SettingsController {
                 LiveSettings().removeAllowedApp(bundleId: bundleId)
                 self?.refresh()
             },
+            checksForUpdates: Binding(get: { UpdateModel.checksAutomatically }, set: {
+                UpdateModel.checksAutomatically = $0
+                self.refresh()
+            }),
+            onCheckForUpdates: { [weak self] in self?.onCheckForUpdates?() },
             holdToTalk: Binding(get: { self.holdToTalk }, set: {
                 self.holdToTalk = $0
                 self.onHoldToTalkChange?($0)
@@ -692,6 +698,8 @@ private struct SettingsView: View {
     @Binding var policy: ActingPolicy
     let allowedApps: [String: String]
     let onRemoveAllowedApp: (String) -> Void
+    @Binding var checksForUpdates: Bool
+    let onCheckForUpdates: () -> Void
     @Binding var holdToTalk: Bool
     @Binding var voiceEngine: VoiceEngineKind
     @Binding var customWordsText: String
@@ -778,6 +786,14 @@ private struct SettingsView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                if policy == .neverAsk {
+                    Label(
+                        "Skyfall sends, deletes and buys without asking, also when it misheard you or picked the wrong button.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                }
                 Label(
                     "Move the mouse or press a key to pause Skyfall. ⇧⌘Esc stops it.",
                     systemImage: "hand.raised"
@@ -800,9 +816,12 @@ private struct SettingsView: View {
 
                 Divider()
                 sectionTitle("Confirm before")
-                Toggle("Also ask before opening or switching apps", isOn: $confirmAppLaunches)
-                Toggle("Also ask before routine clicks, typing, and scrolling", isOn: $confirmRoutineActions)
-                Label("Potentially irreversible actions always require confirmation, including deleting, sending, buying, or publishing. So do changing a default, giving a permission, or installing something you did not ask for.", systemImage: "lock.shield")
+                Group {
+                    Toggle("Also ask before opening or switching apps", isOn: $confirmAppLaunches)
+                    Toggle("Also ask before routine clicks, typing, and scrolling", isOn: $confirmRoutineActions)
+                }
+                .disabled(policy == .neverAsk)
+                Label(policy == .neverAsk ? "Off, because Skyfall is set to never ask." : "Potentially irreversible actions always require confirmation, including deleting, sending, buying, or publishing. So do changing a default, giving a permission, or installing something you did not ask for.", systemImage: policy == .neverAsk ? "lock.open" : "lock.shield")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -862,6 +881,19 @@ private struct SettingsView: View {
                 }
                 if let removalMessage {
                     Text(removalMessage).font(.caption).foregroundStyle(.secondary)
+                }
+
+                Divider()
+                sectionTitle("Updates")
+                Toggle("Check for updates automatically", isOn: $checksForUpdates)
+                Text("When it starts and once a day, Skyfall asks GitHub for a newer version. It installs one only when you say so.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Button("Check Now") { onCheckForUpdates() }
+                    if let version = UpdateModel.installedVersion {
+                        Text("Version \(version)").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 Divider()
@@ -1083,6 +1115,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings = SettingsController()
     private var history = HistoryController()
     private var liveSettings = LiveSettings()
+    private let updates = UpdateController(model: .gitHub())
+    private var updateMenuItem: NSMenuItem?
     private var focusTestRunner: FocusTest?
     /// Round 9: first-run onboarding (live launches only).
     private var onboarding: OnboardingController?
@@ -1148,6 +1182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onPolicyChange = { [weak self] policy in
             self?.requestPolicyChange(policy)
         }
+        settings.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
         settings.onHoldToTalkChange = { [weak self] enabled in
             (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
         }
@@ -1173,6 +1208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // and "Manage downloads…" only when the controller exists.
         installOnboarding()
         installMenuBar()
+        installUpdates()
 
         // --onboarding-autopilot: walk the onboarding steps without a user
         // and exit at the Permissions step.
@@ -1427,7 +1463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bar: bar, card: card, pointer: pointer,
             targetPid: snapshot.target?.pid ?? 0, hasPointer: hasPointer
         )
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy == .always {
+        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere {
             panels.showBar()
         }
         if snapshot.isActive() {
@@ -1600,6 +1636,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
+        let updateItem = menu.addItem(withTitle: "", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        updateMenuItem = updateItem
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
@@ -1636,30 +1675,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setMicEnabled(!store.snapshot.micEnabled)
     }
 
+    // MARK: Updates
+
+    private func installUpdates() {
+        let model = updates.model
+        model.beforeInstall = { [weak self] in
+            // Nothing may be clicked, typed or heard while the app is replaced.
+            self?.session?.globalStop()
+            self?.session?.setMicEnabled(false)
+        }
+        model.installFailed = { [weak self] in
+            guard let self, self.settings.micEnabled else { return }
+            self.session?.setMicEnabled(true)
+        }
+        model.$available
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] version in
+                self?.updateMenuItem?.title = version.map { "Update to \($0)…" } ?? "Check for Updates…"
+            }
+            .store(in: &subscriptions)
+        guard !demo, !focusTest, !autopilot, requestText == nil else { return }
+        // A regular app has a window open: setup or Settings.
+        updates.startAutomaticChecks { [weak self] in
+            self?.store.snapshot.request == nil && NSApp.activationPolicy() != .regular
+        }
+    }
+
+    @objc private func checkForUpdates() {
+        updates.checkNow()
+    }
+
     // MARK: Acting policy
 
     private static let policyMenuTitle = "When Skyfall finds an action"
 
     private func requestPolicyChange(_ policy: ActingPolicy) {
-        guard policy == .always, !liveSettings.explanationSeen else {
+        let current = store.snapshot.policy
+        // Turning every confirmation off is explained each time.
+        guard policy != current,
+              policy == .neverAsk || (policy == .always && !liveSettings.explanationSeen)
+        else {
             applyPolicy(policy)
             return
         }
         openSettings()
         let alert = NSAlert()
-        alert.messageText = "Let Skyfall act in all apps?"
-        alert.informativeText = """
-        It will click and type without asking about each app. It still asks before sending, deleting or buying.
+        if policy == .neverAsk {
+            alert.messageText = "Turn off every confirmation?"
+            alert.informativeText = """
+            Skyfall will send, delete, buy and close things in any app without asking first. If it mishears you or picks the wrong button, you may not be able to undo it.
 
-        Move the mouse or press a key to pause it. ⇧⌘Esc stops it.
-        """
-        alert.addButton(withTitle: "Allow in All Apps")
-        alert.addButton(withTitle: "Cancel")
+            Move the mouse or press a key to pause it. ⇧⌘Esc stops it.
+            """
+            // Return must not agree to this: Cancel comes first.
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Never Ask").hasDestructiveAction = true
+        } else {
+            alert.messageText = "Let Skyfall act in all apps?"
+            alert.informativeText = """
+            It will click and type without asking about each app. It still asks before sending, deleting or buying.
+
+            Move the mouse or press a key to pause it. ⇧⌘Esc stops it.
+            """
+            alert.addButton(withTitle: "Allow in All Apps")
+            alert.addButton(withTitle: "Cancel")
+        }
+        let agreed: NSApplication.ModalResponse =
+            policy == .neverAsk ? .alertSecondButtonReturn : .alertFirstButtonReturn
         alert.alertStyle = .warning
         let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            if response == .alertFirstButtonReturn {
+            if response == agreed {
                 self?.liveSettings.explanationSeen = true
-                self?.applyPolicy(.always)
+                self?.applyPolicy(policy)
             } else {
                 // The picker shows the choice that still holds.
                 self?.settings.refresh()

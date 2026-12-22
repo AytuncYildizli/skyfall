@@ -130,11 +130,14 @@ a first-time user through:
 Settings holds the confidence presets (Cautious, Balanced, Faster) with an
 advanced slider, the confirmation toggles ("also ask before opening or
 switching apps", "also ask before routine clicks, typing, and scrolling";
-irreversible actions always confirm), what to do when Skyfall finds an action
-(ask for each app, the default; only show; allow in all apps) with the list of
+irreversible actions always confirm, except with "never ask"), what to do when Skyfall finds an action
+(ask for each app, the default; only show; allow in all apps; never ask, which
+turns every confirmation off) with the list of
 apps always allowed, the voice-input toggle, a last/recent-median response
 readout, model management ("Manage downloads…", "Remove downloaded models…") and the fixed
-shortcut list. A red dot on the bar means every app is allowed. During a request
+shortcut list. A red dot on the bar means every app is allowed.
+It also has the update check: at launch and once a day Skyfall asks GitHub for a
+newer release, and installs it only after a click on Update and Relaunch. During a request
 the card has a Stop button, and Undo when the last action can be undone.
 
 The bar and the card never take focus: showing, updating and clicking keeps
@@ -175,7 +178,8 @@ warm engine the model loads in ~2–3 s from the persistent cache under
 Requirements: an Apple silicon Mac on macOS 27 or later (the Neural Engine
 runtime needs it), a Swift 6.4+ toolchain (Xcode 27+), **Accessibility**
 permission for your terminal (live tree walk) and **Screen Recording** for
-capture. `swift-argument-parser` is the only third-party package dependency.
+capture. The package dependencies are `swift-argument-parser` and
+[`AppUpdater`](https://github.com/mxcl/AppUpdater) (updates from GitHub releases).
 
 ```sh
 cd swift

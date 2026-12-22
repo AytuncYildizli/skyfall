@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Updates:** Skyfall looks for a new version on GitHub when it starts and once
+  a day, and offers it in a small window. Update and Relaunch installs it. Settings
+  turns the check off; the menu has "Check for Updates…".
+- **Never ask:** a new choice under "When Skyfall finds an action" turns off every
+  confirmation, also before sending, deleting and buying. It is off by default.
+
 ## 0.2.4 — 2026-12-22
 
 - **Live mode is gone; Skyfall asks instead.** The first time it wants to click
