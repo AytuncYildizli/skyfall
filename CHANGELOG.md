@@ -10,6 +10,7 @@
   "press 7, 8, 9" presses all three keys.
 - **Settings in tabs:** General, Actions, Voice, Models and About replace the one
   long page.
+- **Fix (typing):** "Type a request…" puts the cursor in the field right away.
 
 ## 0.2.6 — 2026-12-22
 

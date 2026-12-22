@@ -452,12 +452,17 @@ final class RequestFieldController {
     }
 
     func open(above panelController: PanelController) {
+        if panel.isVisible {
+            // Already open: only take the keyboard back.
+            focusField()
+            return
+        }
         previousFrontmost = NSWorkspace.shared.frontmostApplication
         place(above: panelController)
         // A non-activating panel can become key without activating the app:
         // the field takes key status, Finder stays frontmost.
         panel.orderFrontRegardless()
-        panel.makeKey()
+        focusField()
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible else { return event }
@@ -482,6 +487,13 @@ final class RequestFieldController {
         }
         previousFrontmost?.activate()
         previousFrontmost = nil
+    }
+
+    /// Key status alone leaves the panel as first responder, and typing
+    /// would go nowhere until a click.
+    private func focusField() {
+        panel.makeKey()
+        panel.makeFirstResponder(field)
     }
 
     /// Keep the field glued to the bar while the HUD is dragged.
