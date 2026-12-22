@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 — 2026-12-22
 
+- **Fix (voice, Live mode):** saying "no", "nope" or "nah" to a confirmation
+  approved the action when it was one that can be undone. Any reply with a no in
+  it, such as "yeah, no" or "don't do it", now cancels. Found by @Kimsclub85
+  ([#1](https://github.com/PycKamil/skyfall/issues/1)).
+- **Confirmations:** Return and ⌘Return in Outlook and Teams need one.
+- **Fix:** "the" and helper programs inside other apps are no longer taken for
+  an app.
 - **Fix (Live mode):** after a click on Confirm, letting go of the button or
   moving the pointer away paused the plan with "you took over". A new click, a
   key or a scroll still pauses it at once, and movement does after 1.5 seconds.
