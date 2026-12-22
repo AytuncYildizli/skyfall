@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 — 2026-12-22
 
 - **Fix (setup):** Grant… next to Accessibility did nothing when macOS did not
   show its dialog. It now opens the Settings pane in that case, and on every
