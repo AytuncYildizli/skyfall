@@ -77,6 +77,17 @@ public final class OnboardingState: ObservableObject {
     @Published public var downloadStatuses: [String: DownloadArtifactStatus] = [:]
     @Published public var prepareDone = false
 
+    // The running download (not persisted), shared by setup and Settings.
+    /// The ids of the artifacts in the current run; empty when none runs.
+    @Published public internal(set) var downloading: Set<String> = []
+    @Published public internal(set) var downloadProgress: [String: DownloadProgress] = [:]
+    @Published public internal(set) var downloadPhase: DownloadPhase?
+
+    /// Packages waiting for the current run to end, in order.
+    @Published public internal(set) var queued: [ModelPackage] = []
+
+    public var isDownloading: Bool { !downloading.isEmpty }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if defaults.integer(forKey: Keys.schema) == Self.schemaVersion {

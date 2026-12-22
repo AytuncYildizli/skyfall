@@ -11,7 +11,7 @@ import SkyfallVoice
 //
 //   * the voice models are missing: the session reports a terse error and
 //     stays muted. The bar says which part is missing and points to
-//     "Manage downloads…" in the Skyfall menu.
+//     Settings › Models.
 //   * the microphone delivers digital silence (every level exactly 0.0):
 //     the default input is off — typically the built-in microphone with the
 //     MacBook lid closed. The bar names the device and points to Sound
@@ -64,7 +64,7 @@ final class VoiceHealth {
 
     static func missingMessage(_ parts: [String]) -> String {
         let list = ListFormatter.localizedString(byJoining: parts)
-        return "\(missingPrefix)\(list) not installed. Skyfall menu › Manage downloads…"
+        return "\(missingPrefix)\(list) not installed. Download in Settings › Models"
     }
 
     // MARK: Event hook

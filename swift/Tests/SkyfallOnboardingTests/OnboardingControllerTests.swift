@@ -338,4 +338,132 @@ final class OnboardingControllerTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: voiceStaging.path))
         XCTAssertTrue(label.contains("freed"), "got \(label)")
     }
+
+    // MARK: Packages (Settings › Models)
+
+    /// The bug: removed files kept their recorded "verified", so setup said
+    /// "Installed" and offered no download.
+    func testRemovedPackageCanBeDownloadedAgain() async throws {
+        let body = Data([7])
+        let file = modelsRoot.appendingPathComponent("thing.bin")
+        try body.write(to: file)
+        let sha = try XCTUnwrap(DownloadManager.sha256OfFile(file))
+        let other = modelsRoot.appendingPathComponent("voice.bin")
+        try body.write(to: other)
+        let cache = modelsRoot.appendingPathComponent("litert-cache")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try body.write(to: cache.appendingPathComponent("compiled"))
+        let subject = try controller([
+            artifact(dest: "thing.bin", sha256: sha),
+            artifact(id: "voice", group: "voice", dest: "voice.bin", sha256: sha),
+        ])
+        subject.state.setAcceptedTerms(true)
+        _ = await subject.runDownloads(artifacts: subject.lock.artifacts)
+        let language = try XCTUnwrap(subject.packages.first { $0.kind == .language })
+        let voice = try XCTUnwrap(subject.packages.first { $0.kind == .voice })
+        XCTAssertEqual(subject.status(of: language), .installed)
+        var announced = 0
+        subject.modelsRemoved = { announced += 1 }
+
+        XCTAssertEqual(subject.remove(language), 2, "the model and what was compiled from it")
+        XCTAssertEqual(announced, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+        XCTAssertEqual(subject.status(of: language), .notInstalled)
+        XCTAssertEqual(subject.state.downloadStatuses["thing"], .pending)
+        XCTAssertEqual(subject.status(of: voice), .installed, "the other package stays")
+        XCTAssertEqual(subject.state.downloadStatuses["voice"], .verified)
+    }
+
+    func testFilesRemovedByHandAreOfferedAgain() throws {
+        let subject = try controller([artifact(dest: "thing.bin")])
+        subject.state.setDownloadStatus(.verified, for: "thing")
+        subject.reconcileStatuses()
+        XCTAssertEqual(subject.state.downloadStatuses["thing"], .pending)
+    }
+
+    func testPackageStatusFollowsTheFilesAndTheFailure() async throws {
+        let subject = try controller([
+            ModelArtifact(
+                id: "v", group: "voice", name: "v", dest: "v.bin", archive: nil,
+                url: "http://127.0.0.1:1/none.bin", sha256: "aa", bytes: 1000,
+                license: "MIT", licenseURL: "https://example.com", gated: false
+            ),
+        ])
+        let voice = try XCTUnwrap(subject.packages.first)
+        XCTAssertEqual(subject.status(of: voice), .notInstalled)
+        let staged = subject.manager.stagedURL(for: voice.artifacts[0], modelsRoot: modelsRoot)
+        try FileManager.default.createDirectory(
+            at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 400).write(to: staged)
+        XCTAssertEqual(subject.status(of: voice), .partial(received: 400))
+
+        _ = await subject.runDownloads(artifacts: voice.artifacts)
+        guard case .failed = subject.status(of: voice) else {
+            return XCTFail("got \(subject.status(of: voice))")
+        }
+        subject.remove(voice)
+        XCTAssertEqual(subject.status(of: voice), .notInstalled)
+    }
+
+    func testSecondDownloadAndRemovalWaitForTheFirst() async throws {
+        let url = "http://127.0.0.1:1/one.bin"
+        let body = Data(repeating: 7, count: 1000)
+        StubDownloadProtocol.reset()
+        StubDownloadProtocol.install(.init(url: url, body: body))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDownloadProtocol.self]
+        let manager = DownloadManager(session: URLSession(configuration: configuration))
+        let sha = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        let subject = try controller([
+            ModelArtifact(
+                id: "one", group: "voice", name: "one", dest: "one.bin", archive: nil, url: url,
+                sha256: sha, bytes: 1000, license: "MIT", licenseURL: "https://example.com", gated: false
+            ),
+        ], manager: manager)
+        let voice = try XCTUnwrap(subject.packages.first)
+        async let first = subject.runDownloads(artifacts: voice.artifacts)
+        while !subject.state.isDownloading { await Task.yield() }
+        let second = await subject.runDownloads(artifacts: voice.artifacts)
+        XCTAssertEqual(second.error as? DownloadStartError, .alreadyRunning)
+        let result = await first
+        XCTAssertTrue(result.verified)
+        XCTAssertFalse(subject.state.isDownloading)
+        XCTAssertEqual(StubDownloadProtocol.requestCount(for: url), 1)
+        XCTAssertEqual(subject.status(of: voice), .installed)
+    }
+
+    func testDownloadDuringAnotherWaitsAndThenRuns() async throws {
+        let body = Data(repeating: 7, count: 1000)
+        let sha = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        StubDownloadProtocol.reset()
+        func item(_ id: String, _ group: String) -> ModelArtifact {
+            let url = "http://127.0.0.1:1/\(id).bin"
+            StubDownloadProtocol.install(.init(url: url, body: body))
+            return ModelArtifact(
+                id: id, group: group, name: id, dest: "\(id).bin", archive: nil, url: url,
+                sha256: sha, bytes: 1000, license: "MIT", licenseURL: "https://example.com", gated: false
+            )
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDownloadProtocol.self]
+        let subject = try controller(
+            [item("lang", "model"), item("speech", "voice")],
+            manager: DownloadManager(session: URLSession(configuration: configuration)))
+        subject.state.setAcceptedTerms(true)
+        let language = subject.packages[0], voice = subject.packages[1]
+        async let first = subject.runDownloads(artifacts: language.artifacts)
+        while !subject.state.isDownloading { await Task.yield() }
+        subject.startDownload(voice)
+        XCTAssertEqual(subject.status(of: voice), .queued)
+        subject.cancelQueued(voice)
+        XCTAssertEqual(subject.status(of: voice), .notInstalled)
+        subject.startDownload(voice)
+        _ = await first
+        for _ in 0..<500 where subject.status(of: voice) != .installed {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(subject.status(of: language), .installed)
+        XCTAssertEqual(subject.status(of: voice), .installed)
+        XCTAssertTrue(subject.state.queued.isEmpty)
+    }
 }

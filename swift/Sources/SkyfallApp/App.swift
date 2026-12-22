@@ -793,8 +793,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             startSession(demo: demo || focusTest)
         }
-        // Onboarding first: the status menu offers "Run onboarding again…"
-        // and "Manage downloads…" only when the controller exists.
         installOnboarding()
         installMenuBar()
         installUpdates()
@@ -1218,10 +1216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
-        if onboarding != nil {
-            menu.addItem(withTitle: "Manage downloads…", action: #selector(manageDownloads), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Run onboarding again…", action: #selector(rerunOnboarding), keyEquivalent: "").target = self
-        }
         menu.addItem(.separator())
         let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
@@ -1418,19 +1412,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (self?.driver as? RealSession)?.submitRequest(text, previewOnly: true)
         }
         controller.openSettings = { [weak self] in self?.openSettings() }
-        controller.modelsInstalled = { [weak self] in self?.refreshVoice() }
+        controller.modelsInstalled = { [weak self] in
+            self?.refreshVoice()
+            // Setup warms the model itself, in its Prepare step.
+            if self?.onboarding?.isWindowVisible == false {
+                (self?.driver as? RealSession)?.warmModel()
+            }
+        }
+        // A new session: the old one keeps the removed model in memory.
+        controller.modelsRemoved = { [weak self] in
+            self?.stopRequest()
+            self?.startSession(demo: false)
+        }
         // An engine chosen in setup starts now, not at the next launch.
         state.$voiceEngine
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshVoice() }
             .store(in: &subscriptions)
-        settings.onRerunOnboarding = { [weak self] in
-            self?.onboarding?.show(startingAt: .download)
-        }
-        settings.onRemoveModels = { [weak self] in
-            self?.onboarding?.removeDownloadedModels() ?? "No models directory yet."
-        }
+        settings.models = controller
         if let step = controller.launchStep() { controller.show(startingAt: step) }
     }
 
@@ -1450,12 +1450,4 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.micEnabled { session?.setMicEnabled(true) }
     }
 
-    @objc private func rerunOnboarding() {
-        onboarding?.show()
-    }
-    /// The onboarding window at its download step: install or repair models
-    /// (the bar points here when voice models are missing).
-    @objc private func manageDownloads() {
-        onboarding?.show(startingAt: .download)
-    }
 }

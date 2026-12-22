@@ -10,6 +10,11 @@
   "press 7, 8, 9" presses all three keys.
 - **Settings in tabs:** General, Actions, Voice, Models and About replace the one
   long page.
+- **Models in Settings:** each model has its own Download, Pause, Resume and Remove.
+  A second download waits for the first.
+  Remove asks first, and setup no longer calls a removed model installed.
+- **Shorter menu:** "Manage downloads…" is gone and "Run onboarding again…" moved to
+  Settings › About.
 - **Fix (typing):** "Type a request…" puts the cursor in the field right away.
 
 ## 0.2.6 — 2026-12-22

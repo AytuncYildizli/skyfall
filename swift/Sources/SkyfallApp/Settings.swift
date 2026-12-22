@@ -37,8 +37,8 @@ enum SettingsTab: CaseIterable {
         case .general: return 470
         case .actions: return 470
         case .voice: return 540
-        case .models: return 290
-        case .about: return 290
+        case .models: return 470
+        case .about: return 410
         }
     }
 }
@@ -91,11 +91,9 @@ final class SettingsController {
     var onHoldToTalkChange: ((Bool) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
-    /// Round 9: onboarding re-run and model removal (nil when the app
-    /// launched without onboarding, e.g. demo/focus-test).
-    var onRerunOnboarding: (() -> Void)?
-    var onRemoveModels: (() -> String)?
-    var removalMessage: String?
+    /// Setup and the downloaded models (nil when the app launched without
+    /// onboarding, e.g. demo/focus-test).
+    var models: OnboardingController?
 
     /// The window a one-time explanation sheet attaches to.
     var sheetWindow: NSWindow? {
@@ -115,6 +113,7 @@ final class SettingsController {
 
     func show() {
         makeWindowIfNeeded()
+        models?.reconcileStatuses()
         refresh()
         guard let window else { return }
         WindowPresence.track(window)
@@ -201,13 +200,7 @@ final class SettingsController {
             lastActionMs: lastActionMs,
             medianActionMs: medianActionMs,
             demoMode: demoMode,
-            removalMessage: removalMessage,
-            onRerunOnboarding: { [weak self] in self?.onRerunOnboarding?() },
-            onRemoveModels: { [weak self] in
-                guard let self else { return }
-                self.removalMessage = self.onRemoveModels?()
-                self.refresh()
-            }
+            library: models
         )
     }
 }
@@ -241,9 +234,7 @@ private struct SettingsPane: View {
     let lastActionMs: Double?
     let medianActionMs: Double?
     let demoMode: Bool
-    let removalMessage: String?
-    let onRerunOnboarding: () -> Void
-    let onRemoveModels: () -> Void
+    let library: OnboardingController?
 
     @State private var advancedThreshold = false
 
@@ -436,17 +427,11 @@ private struct SettingsPane: View {
 
     @ViewBuilder
     private var models: some View {
-        Section("Downloads") {
-            LabeledContent("Manage downloads") {
-                Button("Manage…") { onRerunOnboarding() }
-                    .accessibilityLabel("Manage downloads")
-            }
-            LabeledContent("Remove downloaded models") {
-                Button("Remove…") { onRemoveModels() }
-                    .accessibilityLabel("Remove downloaded models")
-            }
-            if let removalMessage {
-                Text(removalMessage).font(.caption).foregroundStyle(.secondary)
+        if let library {
+            ModelsSections(controller: library, state: library.state)
+        } else {
+            Section("Downloads") {
+                Text("Models are not used in the demo.").foregroundStyle(.secondary)
             }
         }
         Section {
@@ -493,6 +478,17 @@ private struct SettingsPane: View {
                 Button("Check Now") { onCheckForUpdates() }
             }
         }
+        if let library {
+            Section("Setup") {
+                LabeledContent {
+                    Button("Run Again…") { library.rerun() }
+                        .accessibilityLabel("Run onboarding again")
+                } label: {
+                    Text("Onboarding")
+                    Text("Go through the first steps again: models, permissions and a practice request.")
+                }
+            }
+        }
     }
 
     // MARK: Pieces
@@ -531,5 +527,171 @@ private struct SettingsPane: View {
         milliseconds >= 1_000
             ? String(format: "%.1f s", milliseconds / 1_000)
             : String(format: "%.0f ms", milliseconds)
+    }
+}
+
+/// The download rows of the Models tab, one section per package.
+private struct ModelsSections: View {
+    let controller: OnboardingController
+    /// Downloads publish here, from Settings and from setup alike.
+    @ObservedObject var state: OnboardingState
+    @State private var removing: ModelPackage?
+
+    var body: some View {
+        ForEach(controller.packages) { package in
+            Section(package.kind == .language ? "Language model" : "Voice model") {
+                row(package, status: controller.status(of: package))
+            }
+        }
+        .alert(
+            "Remove \(removing.map(title) ?? "")?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { package in
+            Button("Remove", role: .destructive) { controller.remove(package) }
+            Button("Cancel", role: .cancel) {}
+        } message: { package in
+            Text(package.kind == .language
+                 ? "Skyfall cannot understand most requests without it. Getting it back is a \(size(package.bytes)) download."
+                 : "Parakeet speech recognition stops working. Getting it back is a \(size(package.bytes)) download.")
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ package: ModelPackage, status: ModelPackageStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title(package))
+                    Text(package.kind == .language
+                         ? "Understands your requests. Skyfall needs it."
+                         : "For the Parakeet speech engine. Apple SpeechAnalyzer needs no download.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                actions(package, status: status)
+            }
+            switch status {
+            case .downloading(let received):
+                ProgressView(value: Double(received), total: Double(max(package.bytes, 1)))
+                    .accessibilityLabel("\(title(package)) download")
+            case .finishing:
+                ProgressView().progressViewStyle(.linear)
+                    .accessibilityLabel("Checking \(title(package))")
+            default:
+                EmptyView()
+            }
+            HStack(spacing: 8) {
+                statusLine(package, status: status)
+                Spacer()
+                licenses(package)
+            }
+            .font(.caption)
+        }
+        if needsTerms(package), status != .installed {
+            Toggle("I accept the \(package.artifacts.first?.license ?? "") license", isOn: Binding(
+                get: { state.acceptedTerms }, set: { state.setAcceptedTerms($0) }
+            ))
+            .toggleStyle(.checkbox)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ package: ModelPackage, status: ModelPackageStatus) -> some View {
+        let name = title(package)
+        let blocked = needsTerms(package) && !state.acceptedTerms
+        switch status {
+        case .notInstalled:
+            Button("Download") { controller.startDownload(package) }
+                .disabled(blocked)
+                .accessibilityLabel("Download \(name)")
+        case .queued:
+            Button("Cancel") { controller.cancelQueued(package) }
+                .accessibilityLabel("Cancel the \(name) download")
+        case .partial, .failed:
+            Button("Discard") { controller.remove(package) }
+                .disabled(state.isDownloading)
+                .accessibilityLabel("Discard the \(name) download")
+            Button(isFailed(status) ? "Try Again" : "Resume") { controller.startDownload(package) }
+                .disabled(blocked)
+                .accessibilityLabel("Resume the \(name) download")
+        case .downloading, .finishing:
+            Button("Pause") { controller.manager.pause() }
+                .disabled(status == .finishing)
+                .accessibilityLabel("Pause the \(name) download")
+        case .installed:
+            Button("Remove…") { removing = package }
+                .disabled(state.isDownloading)
+                .accessibilityLabel("Remove \(name)")
+        }
+    }
+
+    @ViewBuilder
+    private func statusLine(_ package: ModelPackage, status: ModelPackageStatus) -> some View {
+        switch status {
+        case .notInstalled:
+            Text("Not downloaded · \(size(package.bytes))").foregroundStyle(.secondary)
+        case .queued:
+            Text("Waiting for the other download · \(size(package.bytes))").foregroundStyle(.secondary)
+        case .downloading(let received):
+            Text(progressText(package, received: received)).foregroundStyle(.secondary).monospacedDigit()
+        case .finishing:
+            Text("Checking and installing…").foregroundStyle(.secondary)
+        case .partial(let received):
+            Text("Paused · \(size(received)) of \(size(package.bytes))").foregroundStyle(.secondary)
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        case .installed:
+            Label("Installed · \(size(package.bytes))", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        }
+    }
+
+    @ViewBuilder
+    private func licenses(_ package: ModelPackage) -> some View {
+        if package.artifacts.count == 1, let only = package.artifacts.first, let url = URL(string: only.licenseURL) {
+            Link("License", destination: url)
+        } else {
+            Menu("Licenses") {
+                ForEach(package.artifacts) { artifact in
+                    if let url = URL(string: artifact.licenseURL) {
+                        Link("\(artifact.name): \(artifact.license)", destination: url)
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+    }
+
+    private func progressText(_ package: ModelPackage, received: Int64) -> String {
+        var parts = ["\(size(received)) of \(size(package.bytes))"]
+        let live = package.artifacts.compactMap { state.downloadProgress[$0.id] }.first {
+            $0.received < ($0.total ?? 0)
+        }
+        if let live, live.bytesPerSecond > 0 {
+            parts.append(String(format: "%.0f MB/s", live.bytesPerSecond / 1_000_000))
+            let left = Double(package.bytes - received) / live.bytesPerSecond
+            parts.append(left < 60 ? "less than a minute left" : "about \(Int((left / 60).rounded(.up))) min left")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func needsTerms(_ package: ModelPackage) -> Bool { package.kind == .language }
+
+    private func isFailed(_ status: ModelPackageStatus) -> Bool {
+        if case .failed = status { return true }
+        return false
+    }
+
+    private func title(_ package: ModelPackage) -> String {
+        package.kind == .language ? "Gemma 4 E2B Skyfall" : "Parakeet"
+    }
+
+    private func size(_ bytes: Int64) -> String {
+        bytes >= 1_000_000_000
+            ? String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
+            : String(format: "%.0f MB", Double(bytes) / 1_000_000)
     }
 }
