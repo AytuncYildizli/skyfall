@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-22
 
 - **Whole tasks:** a request the router cannot place in one step ("create a
   note that says …") goes to the step planner instead of ending in a question,
@@ -20,6 +20,10 @@
 - **Fix:** with System Settings open, "open the Trackpad settings" went to a
   helper process of the current pane and was reported as done.
 - **Fix:** "Go to Appearance" no longer opens the App Store.
+- **Setup:** Relaunch opens Skyfall again instead of only quitting, Pause stops
+  the whole download and Resume picks it up, a finished file is no longer
+  thrown away, the progress bar follows the download, and the Prepare step can
+  be skipped.
 - **Benchmark:** `skyfall bench tasks` runs whole requests through the live
   loop against simulated apps.
 
