@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.4 — 2026-12-22
 
 - **Live mode is gone; Skyfall asks instead.** The first time it wants to click
   or type in an app, the card asks: Allow Once, Always Allow or Just Show Me.
