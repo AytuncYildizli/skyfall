@@ -95,6 +95,7 @@ public enum TargetReader {
 
     /// The focused (or first) window's title, e.g. "Desktop".
     static func windowTitle(pid: Int32) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
         let appRef = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appRef, AXActions.messagingTimeout)
         func title(of window: AXUIElement) -> String? {

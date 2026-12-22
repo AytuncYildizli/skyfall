@@ -118,7 +118,8 @@ a first-time user through:
    hashes pinned in `config/models.lock`, with resume, checksum verification
    and disk-space checks.
 3. **Prepare** — first-run device compilation (~25 s cold, cached after).
-4. **Permissions** — Accessibility (tree walk), Screen Recording (capture,
+4. **Permissions** — Accessibility (tree walk; "System & App Protection
+   Override" from macOS 27.3), Screen Recording (capture,
    requested through ScreenCaptureKit) and an optional Microphone. A Screen
    Recording grant applies only to a new process, so the step offers a
    relaunch once it has been requested.

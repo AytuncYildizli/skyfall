@@ -106,6 +106,7 @@ public enum AXActions {
     }
 
     private static func unminimize(pid: pid_t) {
+        guard AXIsProcessTrusted() else { return }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
         var windows: CFTypeRef?

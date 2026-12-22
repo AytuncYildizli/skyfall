@@ -430,7 +430,7 @@ public func liveTree(excludePid: Int32? = nil, frontPid: pid_t? = nil) throws ->
     _ = axTimeoutOnce
     let started = DispatchTime.now().uptimeNanoseconds
     guard AXIsProcessTrusted() else {
-        throw SkyfallError("Accessibility permission required: system settings > Privacy & Security > Accessibility")
+        throw SkyfallError("Accessibility permission required: System Settings > Privacy & Security > \(AccessibilityAccess.paneName)")
     }
     // NSWorkspace names the frontmost app without the system-wide element;
     // the system-wide focused application is the fallback.
