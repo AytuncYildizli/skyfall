@@ -255,7 +255,7 @@ public final class UnifiedVoiceSession {
 
         switch kind {
         case .parakeet:
-            parakeetEngine?.vad.reset()
+            parakeetEngine?.segmenter.reset()
         case .appleSpeechAnalyzer:
             consumersTask?.cancel()
             consumersTask = nil
@@ -305,12 +305,12 @@ public final class UnifiedVoiceSession {
     private func acceptParakeet(_ samples: [Float]) {
         guard let engine = parakeetEngine else { return }
         let now = uptimeMs()
-        engine.vad.accept(samples)
+        let segments = engine.segmenter.accept(samples)
         audioSamplesProcessed += samples.count
 
-        if engine.vad.hasSegment {
-            while engine.vad.hasSegment, let segment = engine.vad.popSegment() {
-                emitEndpoint(start: segment.start, end: segment.start + segment.samples.count)
+        if !segments.isEmpty {
+            for segment in segments {
+                emitEndpoint(start: segment.start, end: segment.end)
                 enqueueParakeetFinal(segment.samples)
             }
             speechBuffered = false
@@ -318,7 +318,7 @@ public final class UnifiedVoiceSession {
             pendingSpeech.removeAll()
         } else {
             pendingSpeech.append(contentsOf: samples)
-            let nowSpeaking = engine.vad.isSpeaking
+            let nowSpeaking = engine.segmenter.isSpeaking
             setSpeaking(nowSpeaking)
             if nowSpeaking {
                 speechBuffered = true
@@ -385,8 +385,8 @@ public final class UnifiedVoiceSession {
 
     private func flushParakeet() {
         guard let engine = parakeetEngine else { return }
-        if let segment = engine.vad.flush(), !segment.samples.isEmpty {
-            emitEndpoint(start: segment.start, end: segment.start + segment.samples.count)
+        if let segment = engine.segmenter.flush(), segment.end > segment.start {
+            emitEndpoint(start: segment.start, end: segment.end)
             enqueueParakeetFinal(segment.samples)
         }
         pendingSpeech.removeAll()

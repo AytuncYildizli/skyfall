@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fix (voice):** the first word of a spoken request could be missing from the
+  transcript ("Go to Appearance" became "to Appearance"). The start of speech
+  no longer depends on the microphone's buffer size, and 200 ms of audio from
+  before it is kept.
+
 ## 0.2.0 — 2026-12-22
 
 - **Whole tasks:** a request the router cannot place in one step ("create a

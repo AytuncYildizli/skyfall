@@ -3191,7 +3191,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         withLock { voiceCheckFinals = [] }
         var offset = 0
         while offset < samples.count {
-            let end = min(offset + 320, samples.count)
+            // 100 ms at a time, like the microphone tap delivers it.
+            let end = min(offset + 1600, samples.count)
             injectAudio(samples: Array(samples[offset..<end]))
             offset = end
         }
