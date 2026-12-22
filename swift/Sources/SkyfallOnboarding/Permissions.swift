@@ -36,7 +36,7 @@ public final class Permissions: @unchecked Sendable {
 
     public func snapshot() -> PermissionSnapshot {
         PermissionSnapshot(
-            accessibility: AXIsProcessTrusted(),
+            accessibility: AccessibilityAccess.isGrantedForAllApps(),
             screenRecording: CGPreflightScreenCaptureAccess(),
             microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         )
@@ -45,16 +45,16 @@ public final class Permissions: @unchecked Sendable {
     // MARK: Requests
 
     /// Ask for Accessibility: the system dialog first, and the Settings pane
-    /// when that dialog does not come up (reported on macOS 27.3.1, not
-    /// reproduced on 27.2.1). macOS does not say whether it showed one, so
-    /// look for its window. Asking again goes straight to the pane: every further
+    /// when that dialog does not come up (macOS 27.3 shows none to apps
+    /// without Apple's assistive entitlement). macOS does not say whether it
+    /// showed one, so look for its window. Asking again goes straight to the pane: every further
     /// prompt would only queue one more copy of the dialog.
     @MainActor
     public func requestAccessibility() async {
         if !accessibilityRequested {
             accessibilityRequested = true
             promptForAccessibility()
-            for _ in 0..<10 {
+            for _ in 0..<dialogPolls {
                 try? await Task.sleep(for: dialogPollInterval)
                 if isAccessibilityDialogVisible() || isAccessibilityTrusted() { return }
             }
@@ -66,12 +66,10 @@ public final class Permissions: @unchecked Sendable {
 
     // The system's side of the request, replaced in tests.
     var dialogPollInterval: Duration = .milliseconds(200)
-    var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
-    var promptForAccessibility: () -> Void = {
-        // The literal is the C constant kAXTrustedCheckOptionPrompt; importing
-        // it as a var would trip Swift 6's shared-mutable-state check.
-        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-    }
+    /// Short on 27.3, where no dialog is expected and the click should answer.
+    var dialogPolls = AccessibilityAccess.isSplit ? 2 : 10
+    var isAccessibilityTrusted: () -> Bool = { AccessibilityAccess.isGrantedForAllApps() }
+    var promptForAccessibility: () -> Void = { AccessibilityAccess.requestForAllApps() }
     /// The dialog belongs to a system helper; window owner names are readable
     /// without any permission.
     var isAccessibilityDialogVisible: () -> Bool = {
@@ -104,6 +102,14 @@ public final class Permissions: @unchecked Sendable {
     }
 
     // MARK: Panes
+
+    /// What to do in the Accessibility pane. The one in 27.3 has no switches
+    /// and does not list an app before it is added.
+    static func accessibilitySteps(isSplit: Bool = AccessibilityAccess.isSplit) -> String {
+        isSplit
+            ? "In System & App Protection Override, click + and choose Skyfall. If macOS asks how much access to give, choose Override System Protections. Then click OK next to every item and Allow. Access to only some apps is not enough."
+            : "macOS lists this as Device Control and Data Access. Turn on Skyfall there. If it is missing, click + and add Skyfall.app; if it is on but not detected, remove it with − and add it again."
+    }
 
     public func openAccessibilitySettings() {
         openPane("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")

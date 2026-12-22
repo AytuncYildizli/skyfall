@@ -4,8 +4,13 @@
 
 - **Fix (setup):** Grant… next to Accessibility did nothing when macOS did not
   show its dialog. It now opens the Settings pane in that case, and on every
-  further click. The step also names the pane as macOS 27 does ("Device
-  Control and Data Access") and says what to do when Skyfall is not listed.
+  further click. macOS 27.3 never shows that dialog to an app like Skyfall.
+- **Setup:** the Accessibility step describes the pane this macOS has: "System &
+  App Protection Override" from 27.3, "Device Control and Data Access" before.
+- **Fix (setup):** on macOS 27.3, access to only some apps no longer counts as
+  granted; Skyfall needs access to all of them.
+- **Fix:** without the Accessibility permission, Skyfall no longer tries to read
+  other apps.
 - **Setup:** the last step says that Skyfall starts in preview and only acts
   once Live mode is on.
 

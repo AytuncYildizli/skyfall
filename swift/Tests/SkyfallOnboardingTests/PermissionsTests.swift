@@ -35,4 +35,10 @@ import Testing
         #expect(calls.prompts == 1)
         #expect(calls.panes.count == 1)
     }
+
+    @Test func theStepsMatchThePaneOfEachMacOS() {
+        #expect(Permissions.accessibilitySteps(isSplit: true).contains("System & App Protection Override"))
+        #expect(!Permissions.accessibilitySteps(isSplit: true).contains("Turn on"))
+        #expect(Permissions.accessibilitySteps(isSplit: false).contains("Device Control and Data Access"))
+    }
 }
