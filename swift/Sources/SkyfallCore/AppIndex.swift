@@ -157,15 +157,21 @@ public struct AppIndex: Sendable {
     public static func prewarm() {
         DispatchQueue.global(qos: .utility).async { _ = AppIndex.shared }
     }
+
+    /// Extensions and XPC services run as processes of their own, but have no
+    /// window to open: "Trackpad (System Settings)", or the
+    /// "ThemeWidgetControlViewService" of an app that is open.
+    static func isHelper(_ bundleURL: URL?) -> Bool {
+        ["appex", "xpc"].contains(bundleURL?.pathExtension ?? "")
+    }
+
     private static func runningApplications() -> [AppRef] {
         var result: [AppRef] = []
         var seen: Set<String> = []
         for application in NSWorkspace.shared.runningApplications {
             guard let bundleId = application.bundleIdentifier, !seen.contains(bundleId) else { continue }
             seen.insert(bundleId)
-            // The panes of System Settings run as processes of their own,
-            // "Trackpad (System Settings)". They have no window to open.
-            if application.bundleURL?.pathExtension == "appex" { continue }
+            if isHelper(application.bundleURL) { continue }
             let name = application.localizedName ?? URL(fileURLWithPath: application.bundleURL?.path ?? "")
                 .deletingPathExtension().lastPathComponent
             result.append(AppRef(bundleId: bundleId, name: name, url: application.bundleURL?.path))
@@ -182,7 +188,8 @@ public struct AppIndex: Sendable {
             query = String(query.dropFirst(prefix.count))
         }
         query = query.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return .none }
+        // "the" alone is no name, though it starts "The Unarchiver".
+        guard !query.isEmpty, !["my", "the", "an", "a"].contains(query) else { return .none }
         let queryWords = query.split(separator: " ").map(String.init)
         if let alias = AppIndex.aliases[query], !alias.isEmpty, alias != query {
             // Aliases resolve through the normal exact-match path.
