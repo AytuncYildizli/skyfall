@@ -706,6 +706,53 @@ struct SecondRequestTests {
         #expect(decision.element?.id == "4")
     }
 
+    private var chatPage: [Element] {
+        [
+            placed("1", "AXButton", "Chat with assistant", x: 1434, y: 136),
+            placed("2", "AXLink", "Issues", x: 100, y: 190),
+        ]
+    }
+
+    // "What" is one letter from "Chat": a question about the page, asked soon
+    // after another request, clicked a page's chat button.
+    @Test(arguments: [
+        "what this page is about?", "What is this page about?", "what is on this page?",
+        "what is this?", "what's it for?", "and what does that do?", "who made it?",
+        "how does this work?", "is it free?", "can you explain this?", "tell me about it",
+        "summarize it", "close this tab", "print this page",
+    ])
+    func aQuestionOrThisPageIsNotAFollowUp(task: String) {
+        let elements = chatPage
+        #expect(!isFollowUpReference(task))
+        for previous in ["go to Safari", "open the issues"] {
+            #expect(
+                followUpPlan(
+                    context(previous), task: task, elements: elements,
+                    frontApp: front("Safari")
+                ) == nil
+            )
+        }
+    }
+
+    @Test func aQuestionWordIsNotAMisheardButton() {
+        let elements = chatPage
+        // It does refer back, and to the issues.
+        let steps = followUpPlan(
+            context("open the issues"), task: "what about that one?", elements: elements,
+            frontApp: front("Safari")
+        )
+        guard case .click(let element, _, _)? = steps?.first else {
+            Issue.record("expected a click, got \(String(describing: steps))")
+            return
+        }
+        #expect(element.label == "Issues")
+    }
+
+    @Test(arguments: ["can you star it?", "do that one", "close this one", "open this", "how about this one?"])
+    func aRequestInTheFormOfAQuestionStillRefersBack(task: String) {
+        #expect(isFollowUpReference(task))
+    }
+
     @Test func aFollowUpAsksWhenNothingSaysWhichOne() throws {
         let decision = try #require(rules("Add it to the cart", after: "Go back", on: shop))
         guard case .ask? = decision.actions.first else {
