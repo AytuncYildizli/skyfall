@@ -197,7 +197,9 @@ public struct AppIndex: Sendable {
                 exact.append(app)
             } else if queryWords.count == 1, let queryWord = queryWords.first, queryWord.count >= 3 {
                 for nameWord in nameWords where nameWord.count >= 3 {
-                    if nameWord.hasPrefix(queryWord) || queryWord.hasPrefix(nameWord) {
+                    // "maps" finds Map, but "appearance" is not the App Store.
+                    if nameWord.hasPrefix(queryWord)
+                        || (queryWord.hasPrefix(nameWord) && queryWord.count - nameWord.count <= 2) {
                         partial.append(app)
                         break
                     }

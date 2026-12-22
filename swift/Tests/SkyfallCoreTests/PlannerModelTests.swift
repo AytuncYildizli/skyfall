@@ -121,7 +121,8 @@ import Testing
                 case .complete: step = "done"
                 case .stuck: step = "stuck"
                 case .click(let element): step = "click \(element.label)"
-                case .type(let text): step = "type \(text)"
+                case .ask(let question): step = "ask \(question)"
+                case .type(let text, _): step = "type \(text)"
                 case .press(let combo): step = "press \(combo.keys)"
                 case .open(let app): step = "open \(app.name)"
                 }

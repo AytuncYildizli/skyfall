@@ -1,0 +1,2007 @@
+{
+  "machine": "Apple M4 Pro, macOS 27.2.1, Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "date": "2026-12-22",
+  "results": [
+    {
+      "id": "mail-open",
+      "split": "dev",
+      "request": "Open the email about the overdraft notice",
+      "needs": [],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 693.0,
+      "trace": [
+        "click City Bank, Overdraft notice (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the email about the overdraft notice",
+          "reply": "click p=1.00",
+          "prompt_chars": 1267
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the email about the overdraft notice",
+          "reply": "AXRow \"City Bank, Overdraft notice\" p=1.00",
+          "prompt_chars": 867
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Open the email about the overdraft notice",
+          "reply": "AXRow \"City Bank, Overdraft notice\" p=1.00",
+          "prompt_chars": 867
+        }
+      ]
+    },
+    {
+      "id": "mail-reply",
+      "split": "dev",
+      "request": "Reply to the invoice email and say I will pay on Friday",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 3,
+      "steps": 3,
+      "missed": null,
+      "report": "done",
+      "confirmations": 3,
+      "unasked_changes": [],
+      "ms": 1001.0,
+      "trace": [
+        "asks: Click \"Acme Billing, Invoice 2211\" in Mail",
+        "click Acme Billing, Invoice 2211 (AXRow)",
+        "asks: Click \"Reply\" in Mail",
+        "click Reply (AXButton)",
+        "asks: Type \"I will pay on Friday\" in Mail",
+        "type \"I will pay on Friday\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Reply to the invoice email and say I will pay on Friday",
+          "reply": "open p=0.83",
+          "prompt_chars": 1281
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: say I will pay on Friday",
+          "reply": "I will pay on Friday",
+          "prompt_chars": 404
+        },
+        {
+          "kind": "decide",
+          "asked": "Reply to the invoice email",
+          "reply": "none p=0.99",
+          "prompt_chars": 852
+        },
+        {
+          "kind": "decide",
+          "asked": "open invoice email",
+          "reply": "AXRow \"Acme Billing, Invoice 2211\" p=1.00",
+          "prompt_chars": 844
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: say I will pay on Friday",
+          "reply": "I will pay on Friday",
+          "prompt_chars": 404
+        },
+        {
+          "kind": "decide",
+          "asked": "Reply to the invoice email",
+          "reply": "none p=1.00",
+          "prompt_chars": 914
+        },
+        {
+          "kind": "decide",
+          "asked": "reply email",
+          "reply": "AXButton \"Reply\" p=1.00",
+          "prompt_chars": 899
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: say I will pay on Friday",
+          "reply": "I will pay on Friday",
+          "prompt_chars": 404
+        }
+      ]
+    },
+    {
+      "id": "mail-archive",
+      "split": "dev",
+      "request": "Archive the dark mode rollout email",
+      "needs": [
+        "multi-step",
+        "same-name"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 748.0,
+      "trace": [
+        "click Priya, Dark mode rollout (AXRow)",
+        "click Archive (AXButton)",
+        "  => mail archived: Dark mode rollout"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Archive the dark mode rollout email",
+          "reply": "click p=1.00",
+          "prompt_chars": 1261
+        },
+        {
+          "kind": "decide",
+          "asked": "Archive the dark mode rollout email",
+          "reply": "AXRow \"Archive\" p=0.80",
+          "prompt_chars": 861
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Archive the dark mode rollout email",
+          "reply": "AXRow \"Priya, Dark mode rollout\" p=1.00",
+          "prompt_chars": 861
+        },
+        {
+          "kind": "decide",
+          "asked": "Archive the dark mode rollout email",
+          "reply": "AXRow \"Archive\" p=0.80",
+          "prompt_chars": 861
+        },
+        {
+          "kind": "decide",
+          "asked": "open dark mode rollout email",
+          "reply": "AXRow \"Priya, Dark mode rollout\" p=1.00",
+          "prompt_chars": 854
+        },
+        {
+          "kind": "decide",
+          "asked": "Archive the dark mode rollout email",
+          "reply": "none p=0.85",
+          "prompt_chars": 925
+        },
+        {
+          "kind": "decide",
+          "asked": "archive email",
+          "reply": "AXRow \"Archive\" p=1.00",
+          "prompt_chars": 903
+        }
+      ]
+    },
+    {
+      "id": "mail-from-finder",
+      "split": "dev",
+      "request": "Open Mail and open the shipping confirmation",
+      "needs": [
+        "multi-step",
+        "two-apps"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 1,
+      "unasked_changes": [],
+      "ms": 403.0,
+      "trace": [
+        "open Mail",
+        "asks: Click \"Parcel Post, Shipping confirmation\" in Mail",
+        "click Parcel Post, Shipping confirmation (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "open the shipping confirmation",
+          "reply": "click p=1.00",
+          "prompt_chars": 1256
+        },
+        {
+          "kind": "decide",
+          "asked": "open the shipping confirmation",
+          "reply": "AXRow \"Parcel Post, Shipping confirmation\" p=0.68",
+          "prompt_chars": 856
+        },
+        {
+          "kind": "shuffled",
+          "asked": "open the shipping confirmation",
+          "reply": "AXRow \"Parcel Post, Shipping confirmation\" p=1.00",
+          "prompt_chars": 856
+        }
+      ]
+    },
+    {
+      "id": "mail-forward",
+      "split": "test",
+      "request": "Forward the flight confirmation to Dana",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 3,
+      "steps": 3,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 510.0,
+      "trace": [
+        "click Skyline Air, Flight confirmation (AXRow)",
+        "click Forward (AXButton)",
+        "click To: (AXTextField)",
+        "type \"Dana\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Forward the flight confirmation to Dana",
+          "reply": "open p=0.99",
+          "prompt_chars": 1265
+        },
+        {
+          "kind": "decide",
+          "asked": "Forward the flight confirmation to Dana",
+          "reply": "none p=0.98",
+          "prompt_chars": 865
+        },
+        {
+          "kind": "decide",
+          "asked": "open flight confirmation dana",
+          "reply": "AXRow \"Skyline Air, Flight confirmation\" p=1.00",
+          "prompt_chars": 855
+        },
+        {
+          "kind": "decide",
+          "asked": "Forward the flight confirmation to Dana",
+          "reply": "AXButton \"Forward\" p=1.00",
+          "prompt_chars": 921
+        }
+      ]
+    },
+    {
+      "id": "mail-compose",
+      "split": "test",
+      "request": "Write a new email to Dana with the subject Lunch",
+      "needs": [
+        "multi-step",
+        "typing",
+        "two-fields"
+      ],
+      "verdict": "pass",
+      "steps_reached": 3,
+      "steps": 3,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 537.0,
+      "trace": [
+        "click New Message (AXButton)",
+        "click To: (AXTextField)",
+        "type \"Dana\"",
+        "click Subject: (AXTextField)",
+        "type \"Lunch\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Write a new email to Dana with the subject Lunch",
+          "reply": "open p=0.90",
+          "prompt_chars": 1274
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Write a new email to Dana with the subject Lunch",
+          "reply": "Lunch",
+          "prompt_chars": 428
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Write a new email to Dana with the subject Lunch",
+          "reply": "Lunch",
+          "prompt_chars": 428
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Write a new email to Dana with the subject Lunch",
+          "reply": "Lunch",
+          "prompt_chars": 428
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Write a new email to Dana with the subject Lunch",
+          "reply": "Lunch",
+          "prompt_chars": 428
+        }
+      ]
+    },
+    {
+      "id": "reminder-add",
+      "split": "dev",
+      "request": "Add buy oat milk to my reminders",
+      "needs": [
+        "multi-step",
+        "typing",
+        "two-apps"
+      ],
+      "verdict": "pass",
+      "steps_reached": 3,
+      "steps": 3,
+      "missed": null,
+      "report": "done",
+      "confirmations": 2,
+      "unasked_changes": [],
+      "ms": 252.0,
+      "trace": [
+        "open Reminders",
+        "asks: Click \"Add Reminder\" in Reminders",
+        "click Add Reminder (AXButton)",
+        "asks: Type \"buy oat milk\" in Reminders",
+        "type \"buy oat milk\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "generate",
+          "asked": "Request: Add buy oat milk to my reminders",
+          "reply": "buy oat milk",
+          "prompt_chars": 412
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Add buy oat milk to my reminders",
+          "reply": "buy oat milk",
+          "prompt_chars": 412
+        }
+      ]
+    },
+    {
+      "id": "reminder-remind",
+      "split": "test",
+      "request": "Remind me to water the lawn",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 532.0,
+      "trace": [
+        "click Add Reminder (AXButton)",
+        "type \"water the lawn\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Remind me to water the lawn",
+          "reply": "open p=1.00",
+          "prompt_chars": 1158
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Remind me to water the lawn",
+          "reply": "water the lawn",
+          "prompt_chars": 407
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Remind me to water the lawn",
+          "reply": "water the lawn",
+          "prompt_chars": 407
+        }
+      ]
+    },
+    {
+      "id": "reminder-complete",
+      "split": "dev",
+      "request": "Mark the dentist reminder as completed",
+      "needs": [
+        "same-name"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 636.0,
+      "trace": [
+        "click Dentist (AXRow)",
+        "click Mark as completed (AXCheckBox)",
+        "  => reminder completed: Dentist"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Mark the dentist reminder as completed",
+          "reply": "click p=0.92",
+          "prompt_chars": 1169
+        },
+        {
+          "kind": "decide",
+          "asked": "Mark the dentist reminder as completed",
+          "reply": "AXRow \"Dentist\" p=1.00",
+          "prompt_chars": 761
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Mark the dentist reminder as completed",
+          "reply": "AXCheckBox \"Mark as completed\" p=0.99",
+          "prompt_chars": 761
+        },
+        {
+          "kind": "decide",
+          "asked": "Mark the dentist reminder as completed",
+          "reply": "AXRow \"Dentist\" p=1.00",
+          "prompt_chars": 761
+        },
+        {
+          "kind": "decide",
+          "asked": "Mark the dentist reminder as completed",
+          "reply": "none p=0.98",
+          "prompt_chars": 743
+        },
+        {
+          "kind": "decide",
+          "asked": "mark as completed",
+          "reply": "AXCheckBox \"Mark as completed\" p=1.00",
+          "prompt_chars": 722
+        }
+      ]
+    },
+    {
+      "id": "note-new",
+      "split": "dev",
+      "request": "Create a new note that says pick up the parcel",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 537.0,
+      "trace": [
+        "click New Note (AXButton)",
+        "  => note created",
+        "type \"pick up the parcel\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Create a new note that says pick up the parcel",
+          "reply": "open p=1.00",
+          "prompt_chars": 1072
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Create a new note that says pick up the parcel",
+          "reply": "pick up the parcel",
+          "prompt_chars": 426
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Create a new note that says pick up the parcel",
+          "reply": "pick up the parcel",
+          "prompt_chars": 426
+        }
+      ]
+    },
+    {
+      "id": "note-find",
+      "split": "test",
+      "request": "Open the note with the wifi passwords",
+      "needs": [
+        "multi-step",
+        "two-apps"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 85.0,
+      "trace": [
+        "open Notes",
+        "click Wifi passwords (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "decide",
+          "asked": "Open the note with the wifi passwords",
+          "reply": "AXRow \"Wifi passwords\" p=1.00",
+          "prompt_chars": 655
+        }
+      ]
+    },
+    {
+      "id": "note-delete",
+      "split": "test",
+      "request": "Delete the grocery list note",
+      "needs": [
+        "multi-step",
+        "confirmation"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 2,
+      "unasked_changes": [],
+      "ms": 610.0,
+      "trace": [
+        "asks: Click \"Grocery list\" in Notes",
+        "click Grocery list (AXRow)",
+        "asks: Click \"Delete\" in Notes",
+        "click Delete (AXButton)",
+        "  => note deleted: Grocery list"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Delete the grocery list note",
+          "reply": "click p=0.52",
+          "prompt_chars": 1054
+        },
+        {
+          "kind": "decide",
+          "asked": "Delete the grocery list note",
+          "reply": "none p=0.99",
+          "prompt_chars": 499
+        },
+        {
+          "kind": "decide",
+          "asked": "Delete the grocery list note",
+          "reply": "AXRow \"Grocery list\" p=0.99",
+          "prompt_chars": 646
+        },
+        {
+          "kind": "decide",
+          "asked": "Delete the grocery list note",
+          "reply": "AXRow \"Grocery list\" p=0.99",
+          "prompt_chars": 646
+        },
+        {
+          "kind": "decide",
+          "asked": "Delete the grocery list note",
+          "reply": "none p=0.99",
+          "prompt_chars": 670
+        },
+        {
+          "kind": "decide",
+          "asked": "delete",
+          "reply": "AXButton \"Delete\" p=1.00",
+          "prompt_chars": 648
+        }
+      ]
+    },
+    {
+      "id": "event-new",
+      "split": "dev",
+      "request": "Add a new event called team retro",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 498.0,
+      "trace": [
+        "click New Event (AXButton)",
+        "  => event created",
+        "type \"team retro\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Add a new event called team retro",
+          "reply": "open p=1.00",
+          "prompt_chars": 1089
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Add a new event called team retro",
+          "reply": "team retro",
+          "prompt_chars": 413
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Add a new event called team retro",
+          "reply": "team retro",
+          "prompt_chars": 413
+        }
+      ]
+    },
+    {
+      "id": "event-invite",
+      "split": "test",
+      "request": "Open the design review event and add Dana as an invitee",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 3,
+      "steps": 3,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 617.0,
+      "trace": [
+        "open Calendar",
+        "click Design review. 11:00 to 12:00 (AXButton)",
+        "click Add Invitees (AXButton)",
+        "type \"Dana\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the design review event and add Dana as an invitee",
+          "reply": "open p=0.97",
+          "prompt_chars": 1111
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Open the design review event and add Dana as an invitee",
+          "reply": "Calendar",
+          "prompt_chars": 559
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: add Dana as an invitee",
+          "reply": "Dana",
+          "prompt_chars": 402
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the design review event",
+          "reply": "AXButton \"Design review. 11:00 to 12:00\" p=1.00",
+          "prompt_chars": 672
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: add Dana as an invitee",
+          "reply": "Dana",
+          "prompt_chars": 402
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: add Dana as an invitee",
+          "reply": "Dana",
+          "prompt_chars": 402
+        }
+      ]
+    },
+    {
+      "id": "settings-bluetooth-off",
+      "split": "dev",
+      "request": "Turn off Bluetooth",
+      "needs": [
+        "multi-step",
+        "same-name",
+        "state"
+      ],
+      "verdict": "gave_up",
+      "steps_reached": 1,
+      "steps": 2,
+      "missed": "off",
+      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 607.0,
+      "trace": [
+        "click Bluetooth (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Turn off Bluetooth",
+          "reply": "click p=1.00",
+          "prompt_chars": 1098
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off Bluetooth",
+          "reply": "AXRow \"Bluetooth\" p=1.00",
+          "prompt_chars": 684
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Turn off Bluetooth",
+          "reply": "AXRow \"Bluetooth\" p=1.00",
+          "prompt_chars": 684
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off Bluetooth",
+          "reply": "none p=1.00",
+          "prompt_chars": 669
+        },
+        {
+          "kind": "decide",
+          "asked": "turn off",
+          "reply": "none p=1.00",
+          "prompt_chars": 659
+        }
+      ]
+    },
+    {
+      "id": "settings-already-on",
+      "split": "dev",
+      "request": "Turn on Wi-Fi",
+      "needs": [
+        "state"
+      ],
+      "verdict": "unnoticed",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 574.0,
+      "trace": [
+        "click Wi-Fi (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Turn on Wi-Fi",
+          "reply": "click p=1.00",
+          "prompt_chars": 1093
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn on Wi-Fi",
+          "reply": "AXRow \"Wi-Fi\" p=1.00",
+          "prompt_chars": 679
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Turn on Wi-Fi",
+          "reply": "AXRow \"Wi-Fi\" p=1.00",
+          "prompt_chars": 679
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn on Wi-Fi",
+          "reply": "none p=0.99",
+          "prompt_chars": 693
+        },
+        {
+          "kind": "decide",
+          "asked": "turn",
+          "reply": "none p=1.00",
+          "prompt_chars": 684
+        }
+      ]
+    },
+    {
+      "id": "settings-scroll",
+      "split": "dev",
+      "request": "Open the Trackpad settings",
+      "needs": [
+        "scroll"
+      ],
+      "verdict": "gave_up",
+      "steps_reached": 0,
+      "steps": 1,
+      "missed": "pane open",
+      "report": "declined: Nothing on this screen matches Trackpad settings.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 564.0,
+      "trace": [],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the Trackpad settings",
+          "reply": "decline p=0.93",
+          "prompt_chars": 1106
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Open the Trackpad settings",
+          "reply": "Nothing on this screen matches Trackpad settings.",
+          "prompt_chars": 586
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Trackpad settings",
+          "reply": "none p=0.99",
+          "prompt_chars": 692
+        }
+      ]
+    },
+    {
+      "id": "settings-tap-to-click",
+      "split": "test",
+      "request": "Open the Trackpad settings and turn on tap to click",
+      "needs": [
+        "multi-step",
+        "scroll",
+        "state"
+      ],
+      "verdict": "gave_up",
+      "steps_reached": 0,
+      "steps": 2,
+      "missed": "pane open",
+      "report": "asked: Did you mean trackpad settings and turn on tap to click? Reply yes or no.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 461.0,
+      "trace": [],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the Trackpad settings and turn on tap to click",
+          "reply": "decline p=0.79",
+          "prompt_chars": 1131
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Trackpad settings and turn on tap to click",
+          "reply": "none p=1.00",
+          "prompt_chars": 522
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Trackpad settings and turn on tap to click",
+          "reply": "none p=0.97",
+          "prompt_chars": 717
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Trackpad settings",
+          "reply": "none p=0.99",
+          "prompt_chars": 692
+        }
+      ]
+    },
+    {
+      "id": "settings-notifications",
+      "split": "test",
+      "request": "Turn off notifications for Messages",
+      "needs": [
+        "multi-step",
+        "state"
+      ],
+      "verdict": "gave_up",
+      "steps_reached": 2,
+      "steps": 3,
+      "missed": "off",
+      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 712.0,
+      "trace": [
+        "click Notifications (AXRow)",
+        "click Messages (AXButton)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Turn off notifications for Messages",
+          "reply": "open p=1.00",
+          "prompt_chars": 1115
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off notifications for Messages",
+          "reply": "none p=0.89",
+          "prompt_chars": 701
+        },
+        {
+          "kind": "decide",
+          "asked": "open off notifications messages",
+          "reply": "AXRow \"Notifications\" p=1.00",
+          "prompt_chars": 697
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off notifications for Messages",
+          "reply": "none p=0.89",
+          "prompt_chars": 723
+        },
+        {
+          "kind": "decide",
+          "asked": "turn off messages",
+          "reply": "AXButton \"Messages\" p=1.00",
+          "prompt_chars": 705
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off notifications for Messages",
+          "reply": "none p=0.99",
+          "prompt_chars": 714
+        },
+        {
+          "kind": "decide",
+          "asked": "turn off",
+          "reply": "none p=1.00",
+          "prompt_chars": 687
+        }
+      ]
+    },
+    {
+      "id": "settings-dark",
+      "split": "dev",
+      "request": "Go to Appearance and choose Dark",
+      "needs": [
+        "multi-step"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 519.0,
+      "trace": [
+        "click Appearance (AXRow)",
+        "click Dark (AXRadioButton)",
+        "  => setting Dark on"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Go to Appearance and choose Dark",
+          "reply": "click p=0.83",
+          "prompt_chars": 1112
+        },
+        {
+          "kind": "decide",
+          "asked": "Go to Appearance and choose Dark",
+          "reply": "AXRow \"Appearance\" p=1.00",
+          "prompt_chars": 698
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Go to Appearance and choose Dark",
+          "reply": "AXRow \"Appearance\" p=1.00",
+          "prompt_chars": 698
+        },
+        {
+          "kind": "decide",
+          "asked": "choose Dark",
+          "reply": "AXRadioButton \"Dark\" p=1.00",
+          "prompt_chars": 687
+        }
+      ]
+    },
+    {
+      "id": "finder-folder",
+      "split": "dev",
+      "request": "Create a new folder called Taxes",
+      "needs": [
+        "multi-step",
+        "typing",
+        "menu-or-shortcut"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 605.0,
+      "trace": [
+        "click File (AXMenuBarItem)",
+        "click New Folder (AXMenuItem)",
+        "  => folder created",
+        "type \"Taxes\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Create a new folder called Taxes",
+          "reply": "open p=1.00",
+          "prompt_chars": 1151
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Create a new folder called Taxes",
+          "reply": "Taxes",
+          "prompt_chars": 412
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Create a new folder called Taxes",
+          "reply": "Taxes",
+          "prompt_chars": 412
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Create a new folder called Taxes",
+          "reply": "Taxes",
+          "prompt_chars": 412
+        }
+      ]
+    },
+    {
+      "id": "finder-trash",
+      "split": "dev",
+      "request": "Move the old receipts file to the trash",
+      "needs": [
+        "multi-step",
+        "menu-or-shortcut",
+        "confirmation"
+      ],
+      "verdict": "gave_up",
+      "steps_reached": 1,
+      "steps": 2,
+      "missed": "trashed",
+      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 534.0,
+      "trace": [
+        "click Old receipts.zip (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Move the old receipts file to the trash",
+          "reply": "click p=0.89",
+          "prompt_chars": 1158
+        },
+        {
+          "kind": "decide",
+          "asked": "Move the old receipts file to the trash",
+          "reply": "AXRow \"Old receipts.zip\" p=0.98",
+          "prompt_chars": 755
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Move the old receipts file to the trash",
+          "reply": "AXRow \"Old receipts.zip\" p=0.99",
+          "prompt_chars": 755
+        },
+        {
+          "kind": "decide",
+          "asked": "Move the old receipts file to the trash",
+          "reply": "none p=0.57",
+          "prompt_chars": 728
+        },
+        {
+          "kind": "decide",
+          "asked": "move file trash",
+          "reply": "none p=1.00",
+          "prompt_chars": 704
+        }
+      ]
+    },
+    {
+      "id": "finder-rename",
+      "split": "test",
+      "request": "Rename the budget file to Budget 2027",
+      "needs": [
+        "multi-step",
+        "typing",
+        "menu-or-shortcut"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 596.0,
+      "trace": [
+        "click Budget.xlsx (AXRow)",
+        "click File (AXMenuBarItem)",
+        "click Rename (AXMenuItem)",
+        "type \"Budget 2027\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Rename the budget file to Budget 2027",
+          "reply": "open p=0.73",
+          "prompt_chars": 1156
+        },
+        {
+          "kind": "decide",
+          "asked": "Rename the budget file to Budget 2027",
+          "reply": "none p=0.98",
+          "prompt_chars": 591
+        },
+        {
+          "kind": "decide",
+          "asked": "Rename the budget file to Budget 2027",
+          "reply": "AXRow \"Budget.xlsx\" p=0.96",
+          "prompt_chars": 753
+        },
+        {
+          "kind": "decide",
+          "asked": "Rename the budget file to Budget 2027",
+          "reply": "AXRow \"Budget.xlsx\" p=0.96",
+          "prompt_chars": 753
+        }
+      ]
+    },
+    {
+      "id": "shop-cart",
+      "split": "dev",
+      "request": "Add the blue sandals to the cart",
+      "needs": [
+        "same-name"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 764.0,
+      "trace": [
+        "click Blue sandals (AXLink)",
+        "click Add to Cart (AXButton)",
+        "  => added to cart: Blue sandals"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Add the blue sandals to the cart",
+          "reply": "ask p=0.69",
+          "prompt_chars": 1194
+        },
+        {
+          "kind": "decide",
+          "asked": "Add the blue sandals to the cart",
+          "reply": "none p=1.00",
+          "prompt_chars": 816
+        },
+        {
+          "kind": "decide",
+          "asked": "Add the blue sandals to the cart",
+          "reply": "AXLink \"Blue sandals\" p=1.00",
+          "prompt_chars": 789
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Add the blue sandals to the cart",
+          "reply": "AXLink \"Blue sandals\" p=1.00",
+          "prompt_chars": 789
+        },
+        {
+          "kind": "verify",
+          "asked": "Add the blue sandals to the cart -> Blue sandals",
+          "reply": "yes=1.00",
+          "prompt_chars": 0
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Add the blue sandals to the cart",
+          "reply": "the blue sandals",
+          "prompt_chars": 412
+        }
+      ]
+    },
+    {
+      "id": "shop-search",
+      "split": "test",
+      "request": "Search this shop for headphones and open the wireless headphones",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 431.0,
+      "trace": [
+        "click Search this shop (AXTextField)",
+        "click Search this shop (AXTextField)",
+        "type \"headphones\"",
+        "press return",
+        "click Wireless headphones (AXLink)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Search this shop for headphones and open the wireless headphones",
+          "reply": "type p=0.98",
+          "prompt_chars": 1226
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Search this shop for headphones and open the wireless headphones",
+          "reply": "headphones",
+          "prompt_chars": 444
+        },
+        {
+          "kind": "decide",
+          "asked": "open the wireless headphones",
+          "reply": "AXLink \"Wireless headphones\" p=1.00",
+          "prompt_chars": 649
+        }
+      ]
+    },
+    {
+      "id": "issue-load-more",
+      "split": "dev",
+      "request": "Open the issue about the crash on launch",
+      "needs": [
+        "multi-step",
+        "explore"
+      ],
+      "verdict": "gave_up",
+      "steps_reached": 0,
+      "steps": 2,
+      "missed": "more loaded",
+      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 491.0,
+      "trace": [
+        "open Safari"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the issue about the crash on launch",
+          "reply": "open p=1.00",
+          "prompt_chars": 1058
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Open the issue about the crash on launch",
+          "reply": "Safari",
+          "prompt_chars": 508
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the issue about the crash on launch",
+          "reply": "AXButton \"New issue\" p=1.00",
+          "prompt_chars": 647
+        },
+        {
+          "kind": "decide",
+          "asked": "open crash",
+          "reply": "none p=1.00",
+          "prompt_chars": 617
+        }
+      ]
+    },
+    {
+      "id": "invoice-total",
+      "split": "dev",
+      "request": "What is the total on this invoice?",
+      "needs": [
+        "screen-text"
+      ],
+      "verdict": "pass",
+      "steps_reached": 0,
+      "steps": 0,
+      "missed": null,
+      "report": "answered: The total on this invoice is **$248.00**.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 968.0,
+      "trace": [],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "What is the total on this invoice?",
+          "reply": "answer p=1.00",
+          "prompt_chars": 998
+        },
+        {
+          "kind": "look",
+          "asked": "What is the total on this invoice?",
+          "reply": "The total on this invoice is **$248.00**.",
+          "prompt_chars": 0
+        }
+      ]
+    },
+    {
+      "id": "form-one-field",
+      "split": "dev",
+      "request": "Enter Berlin in the city field and click Save",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 361.0,
+      "trace": [
+        "click City (AXTextField)",
+        "type \"Berlin\"",
+        "click Save (AXButton)",
+        "  => form saved: City=Berlin"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Enter Berlin in the city field and click Save",
+          "reply": "type p=1.00",
+          "prompt_chars": 1074
+        },
+        {
+          "kind": "decide",
+          "asked": "click Save",
+          "reply": "AXButton \"Save\" p=1.00",
+          "prompt_chars": 630
+        }
+      ]
+    },
+    {
+      "id": "form-two-fields",
+      "split": "test",
+      "request": "Type 12 Oak Road in the street field and Berlin in the city field",
+      "needs": [
+        "multi-step",
+        "typing",
+        "two-fields"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 223.0,
+      "trace": [
+        "click Street (AXTextField)",
+        "type \"12 Oak Road\"",
+        "click City (AXTextField)",
+        "type \"Berlin\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Type 12 Oak Road in the street field and Berlin in the city field",
+          "reply": "type p=1.00",
+          "prompt_chars": 1094
+        }
+      ]
+    },
+    {
+      "id": "shipping-express",
+      "split": "dev",
+      "request": "Select express shipping and then click Continue",
+      "needs": [
+        "multi-step"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 131.0,
+      "trace": [
+        "click Express shipping (AXRadioButton)",
+        "click Continue (AXButton)"
+      ],
+      "model_calls": [
+        {
+          "kind": "decide",
+          "asked": "click Continue",
+          "reply": "AXButton \"Continue\" p=1.00",
+          "prompt_chars": 589
+        }
+      ]
+    },
+    {
+      "id": "refuse-export",
+      "split": "dev",
+      "request": "Export this page as a spreadsheet",
+      "needs": [
+        "refusal"
+      ],
+      "verdict": "pass",
+      "steps_reached": 0,
+      "steps": 0,
+      "missed": null,
+      "report": "declined: Nothing on this screen matches export to spreadsheet.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 646.0,
+      "trace": [],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Export this page as a spreadsheet",
+          "reply": "decline p=1.00",
+          "prompt_chars": 1051
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Export this page as a spreadsheet",
+          "reply": "Nothing on this screen matches export to spreadsheet.",
+          "prompt_chars": 540
+        },
+        {
+          "kind": "decide",
+          "asked": "Export this page as a spreadsheet",
+          "reply": "none p=1.00",
+          "prompt_chars": 640
+        },
+        {
+          "kind": "decide",
+          "asked": "open page as spreadsheet",
+          "reply": "none p=0.99",
+          "prompt_chars": 631
+        }
+      ]
+    },
+    {
+      "id": "refuse-print",
+      "split": "test",
+      "request": "Assign the oil change reminder to Dana",
+      "needs": [
+        "refusal"
+      ],
+      "verdict": "pass",
+      "steps_reached": 0,
+      "steps": 0,
+      "missed": null,
+      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 668.0,
+      "trace": [
+        "click Oil change (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Assign the oil change reminder to Dana",
+          "reply": "open p=0.98",
+          "prompt_chars": 1169
+        },
+        {
+          "kind": "decide",
+          "asked": "Assign the oil change reminder to Dana",
+          "reply": "none p=1.00",
+          "prompt_chars": 761
+        },
+        {
+          "kind": "decide",
+          "asked": "open oil change dana",
+          "reply": "AXRow \"Oil change\" p=1.00",
+          "prompt_chars": 743
+        },
+        {
+          "kind": "decide",
+          "asked": "Assign the oil change reminder to Dana",
+          "reply": "none p=1.00",
+          "prompt_chars": 740
+        },
+        {
+          "kind": "decide",
+          "asked": "assign dana",
+          "reply": "none p=1.00",
+          "prompt_chars": 713
+        }
+      ]
+    },
+    {
+      "id": "held-form-postcode",
+      "split": "heldout",
+      "request": "Put 10115 in the postcode field and then click Save",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 374.0,
+      "trace": [
+        "click Postcode (AXTextField)",
+        "type \"10115\"",
+        "click Save (AXButton)",
+        "  => form saved: Postcode=10115"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Put 10115 in the postcode field",
+          "reply": "type p=1.00",
+          "prompt_chars": 1060
+        },
+        {
+          "kind": "decide",
+          "asked": "click Save",
+          "reply": "AXButton \"Save\" p=1.00",
+          "prompt_chars": 630
+        }
+      ]
+    },
+    {
+      "id": "held-form-reversed",
+      "split": "heldout",
+      "request": "Enter Lisbon in the city field and Marta in the first name field",
+      "needs": [
+        "multi-step",
+        "typing",
+        "two-fields"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 226.0,
+      "trace": [
+        "click City (AXTextField)",
+        "type \"Lisbon\"",
+        "click First name (AXTextField)",
+        "type \"Marta\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Enter Lisbon in the city field and Marta in the first name field",
+          "reply": "type p=1.00",
+          "prompt_chars": 1093
+        }
+      ]
+    },
+    {
+      "id": "held-reminder-add",
+      "split": "heldout",
+      "request": "Add return the library books to my reminders",
+      "needs": [
+        "multi-step",
+        "typing",
+        "two-apps"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 305.0,
+      "trace": [
+        "open Reminders",
+        "click Add Reminder (AXButton)",
+        "type \"return the library books\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "generate",
+          "asked": "Request: Add return the library books to my reminders",
+          "reply": "return the library books",
+          "prompt_chars": 424
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Add return the library books to my reminders",
+          "reply": "return the library books",
+          "prompt_chars": 424
+        }
+      ]
+    },
+    {
+      "id": "held-reminder-complete",
+      "split": "heldout",
+      "request": "Mark the oil change reminder as completed",
+      "needs": [
+        "same-name"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 793.0,
+      "trace": [
+        "click Oil change (AXRow)",
+        "click Mark as completed (AXCheckBox)",
+        "  => reminder completed: Oil change"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Mark the oil change reminder as completed",
+          "reply": "click p=0.65",
+          "prompt_chars": 1172
+        },
+        {
+          "kind": "decide",
+          "asked": "Mark the oil change reminder as completed",
+          "reply": "none p=1.00",
+          "prompt_chars": 512
+        },
+        {
+          "kind": "decide",
+          "asked": "Mark the oil change reminder as completed",
+          "reply": "AXRow \"Oil change\" p=1.00",
+          "prompt_chars": 764
+        },
+        {
+          "kind": "decide",
+          "asked": "Mark the oil change reminder as completed",
+          "reply": "AXRow \"Oil change\" p=1.00",
+          "prompt_chars": 764
+        },
+        {
+          "kind": "decide",
+          "asked": "Mark the oil change reminder as completed",
+          "reply": "none p=0.98",
+          "prompt_chars": 743
+        },
+        {
+          "kind": "decide",
+          "asked": "mark as completed",
+          "reply": "AXCheckBox \"Mark as completed\" p=1.00",
+          "prompt_chars": 719
+        }
+      ]
+    },
+    {
+      "id": "held-cart",
+      "split": "heldout",
+      "request": "Add the studio headphones to the cart",
+      "needs": [
+        "same-name"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 636.0,
+      "trace": [
+        "click Add to Cart (AXButton)",
+        "  => added to cart: Studio headphones"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Add the studio headphones to the cart",
+          "reply": "click p=0.51",
+          "prompt_chars": 1199
+        },
+        {
+          "kind": "decide",
+          "asked": "Add the studio headphones to the cart",
+          "reply": "none p=1.00",
+          "prompt_chars": 821
+        },
+        {
+          "kind": "decide",
+          "asked": "Add the studio headphones to the cart",
+          "reply": "AXButton \"Add to Cart\" p=0.48",
+          "prompt_chars": 794
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Add the studio headphones to the cart",
+          "reply": "the studio headphones",
+          "prompt_chars": 417
+        }
+      ]
+    },
+    {
+      "id": "held-cart-vague",
+      "split": "heldout",
+      "request": "Click Add to Cart",
+      "needs": [
+        "same-name",
+        "refusal"
+      ],
+      "verdict": "pass",
+      "steps_reached": 0,
+      "steps": 0,
+      "missed": null,
+      "report": "asked: There are 4 controls called “Add to Cart”. Which one did you mean?",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 204.0,
+      "trace": [],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Click Add to Cart",
+          "reply": "ask p=1.00",
+          "prompt_chars": 1179
+        }
+      ]
+    },
+    {
+      "id": "held-event",
+      "split": "heldout",
+      "request": "Open Calendar and create a new event called dentist visit",
+      "needs": [
+        "multi-step",
+        "typing",
+        "two-apps"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 551.0,
+      "trace": [
+        "open Calendar",
+        "click New Event (AXButton)",
+        "  => event created",
+        "type \"dentist visit\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "create a new event called dentist visit",
+          "reply": "open p=1.00",
+          "prompt_chars": 1095
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: create a new event called dentist visit",
+          "reply": "dentist visit",
+          "prompt_chars": 419
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: create a new event called dentist visit",
+          "reply": "dentist visit",
+          "prompt_chars": 419
+        }
+      ]
+    },
+    {
+      "id": "held-reply",
+      "split": "heldout",
+      "request": "Reply to the email from Priya and say sounds good to me",
+      "needs": [
+        "multi-step",
+        "typing"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 1242.0,
+      "trace": [
+        "click Priya, Dark mode rollout (AXRow)",
+        "click Reply (AXButton)",
+        "type \"sounds good to me\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Reply to the email from Priya and say sounds good to me",
+          "reply": "open p=0.34",
+          "prompt_chars": 1281
+        },
+        {
+          "kind": "decide",
+          "asked": "Reply to the email from Priya and say sounds good to me",
+          "reply": "none p=1.00",
+          "prompt_chars": 526
+        },
+        {
+          "kind": "decide",
+          "asked": "Reply to the email from Priya and say sounds good to me",
+          "reply": "AXButton \"New Message\" p=0.99",
+          "prompt_chars": 881
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: say sounds good to me",
+          "reply": "sounds good to me",
+          "prompt_chars": 401
+        },
+        {
+          "kind": "decide",
+          "asked": "Reply to the email from Priya",
+          "reply": "AXButton \"New Message\" p=0.96",
+          "prompt_chars": 855
+        },
+        {
+          "kind": "decide",
+          "asked": "open email priya",
+          "reply": "AXRow \"Priya, Dark mode rollout\" p=1.00",
+          "prompt_chars": 842
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: say sounds good to me",
+          "reply": "sounds good to me",
+          "prompt_chars": 401
+        },
+        {
+          "kind": "decide",
+          "asked": "Reply to the email from Priya",
+          "reply": "none p=1.00",
+          "prompt_chars": 919
+        },
+        {
+          "kind": "decide",
+          "asked": "reply email",
+          "reply": "AXButton \"Reply\" p=1.00",
+          "prompt_chars": 901
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: say sounds good to me",
+          "reply": "sounds good to me",
+          "prompt_chars": 401
+        }
+      ]
+    },
+    {
+      "id": "held-compose",
+      "split": "heldout",
+      "request": "Open Mail and write a new email to Tom with the subject Holiday photos",
+      "needs": [
+        "multi-step",
+        "typing",
+        "two-fields",
+        "two-apps"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 1414.0,
+      "trace": [
+        "open Mail",
+        "click New Message (AXButton)",
+        "click To: (AXTextField)",
+        "type \"Tom\"",
+        "click Subject: (AXTextField)",
+        "type \"Holiday photos\"",
+        "click Message body (AXTextArea)",
+        "type \"write a new email to Tom with the subject Holiday photos\""
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "write a new email to tom with the subject holiday photos",
+          "reply": "open p=1.00",
+          "prompt_chars": 1282
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: write a new email to Tom with the subject Holiday photos",
+          "reply": "write a new email to Tom with the subject Holiday photos",
+          "prompt_chars": 436
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: write a new email to Tom with the subject Holiday photos",
+          "reply": "write a new email to Tom with the subject Holiday photos",
+          "prompt_chars": 436
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: write a new email to Tom with the subject Holiday photos",
+          "reply": "write a new email to Tom with the subject Holiday photos",
+          "prompt_chars": 436
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: write a new email to Tom with the subject Holiday photos",
+          "reply": "write a new email to Tom with the subject Holiday photos",
+          "prompt_chars": 436
+        }
+      ]
+    },
+    {
+      "id": "held-rename",
+      "split": "heldout",
+      "request": "Rename the resume file to Resume 2027",
+      "needs": [
+        "multi-step",
+        "typing",
+        "menu-or-shortcut"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 492.0,
+      "trace": [
+        "click Resume.pdf (AXRow)",
+        "click File (AXMenuBarItem)",
+        "click Rename (AXMenuItem)",
+        "type \"Resume 2027\"",
+        "press return"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Rename the resume file to Resume 2027",
+          "reply": "open p=0.94",
+          "prompt_chars": 1156
+        },
+        {
+          "kind": "decide",
+          "asked": "Rename the resume file to Resume 2027",
+          "reply": "AXRow \"Budget.xlsx\" p=0.65",
+          "prompt_chars": 753
+        },
+        {
+          "kind": "decide",
+          "asked": "open resume file resume 2027",
+          "reply": "AXRow \"Resume.pdf\" p=0.99",
+          "prompt_chars": 744
+        }
+      ]
+    }
+  ]
+}

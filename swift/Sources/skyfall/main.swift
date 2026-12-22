@@ -2,13 +2,14 @@ import ArgumentParser
 import Foundation
 import SkyfallCore
 import SkyfallLiteRT
+import SkyfallTaskBench
 
 // ---------------------------------------------------------------------------
 // skyfall — Local-only screen agent (preview mode)
 // ---------------------------------------------------------------------------
 
 @main
-struct Skyfall: ParsableCommand {
+struct Skyfall: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "skyfall",
         abstract: "Local-only screen agent (preview mode)",
@@ -162,11 +163,11 @@ struct Act: ParsableCommand {
 // skyfall bench
 // ---------------------------------------------------------------------------
 
-struct Bench: ParsableCommand {
+struct Bench: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bench",
         abstract: "Everyday and speed benchmarks against the decision cascade",
-        subcommands: [BenchEveryday.self, BenchSpeed.self]
+        subcommands: [BenchEveryday.self, BenchSpeed.self, BenchTasks.self]
     )
 }
 
@@ -195,6 +196,31 @@ struct BenchEveryday: ParsableCommand {
                 out: out.map { URL(fileURLWithPath: $0) }, json: json
             )
         )
+    }
+}
+
+struct BenchTasks: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "tasks",
+        abstract: "Run whole tasks through the live loop against simulated apps"
+    )
+
+    @Option(name: .long, help: "Only this split: dev (for tuning), test or heldout (only reported).")
+    var split: String?
+
+    @Option(name: .long, help: "Only tasks whose id contains this text.")
+    var only: String?
+
+    @Flag(name: .long, help: "Print the steps and model calls of every task that did not pass.")
+    var verbose = false
+
+    @Option(name: .long, help: "Write the JSON results here.")
+    var out: String?
+
+    func run() async throws {
+        try await benchTasks(TaskBenchArgs(
+            split: split, only: only, verbose: verbose, out: out.map { URL(fileURLWithPath: $0) }
+        ))
     }
 }
 

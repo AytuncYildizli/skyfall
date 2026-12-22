@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Whole tasks:** a request the router cannot place in one step ("create a
+  note that says …") goes to the step planner instead of ending in a question,
+  a request that implies an app goes on after opening it, and the second half
+  of "open X and …" is no longer skipped and reported as done.
+- **Typing:** text goes into the field the request names, several fields are
+  filled in turn, and a mail's recipient and subject are recognized. Without
+  such a field Skyfall asks instead of typing into the address bar.
+- **Same names:** of several controls with one name, the one in the row the
+  request mentions is used; otherwise Skyfall asks which one.
+- **Files:** new folders and renames work through the File menu.
+- **Fix:** "Go to Appearance" no longer opens the App Store.
+- **Benchmark:** `skyfall bench tasks` runs whole requests through the live
+  loop against simulated apps.
+
 ## 0.1.1 — 2026-12-21
 
 - **Fix:** the model download failed on a Mac that never had Skyfall ("The

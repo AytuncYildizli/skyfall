@@ -32,9 +32,12 @@ let package = Package(
             name: "skyfall",
             dependencies: [
                 "SkyfallCore",
+                "SkyfallTaskBench",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
+        // Whole tasks through the live loop, against simulated apps.
+        .target(name: "SkyfallTaskBench", dependencies: ["SkyfallCore", "SkyfallSession"]),
         // Round 6 voice spike: measurement-only targets. The default
         // `swift build` of the existing targets is unaffected;
         // skyfall-voice-bench dlopen's sherpa-onnx at runtime like
@@ -67,6 +70,7 @@ let package = Package(
         .executableTarget(name: "SkyfallFixtureApp"),
         .testTarget(name: "SkyfallCoreTests", dependencies: ["SkyfallCore"]),
         .testTarget(name: "SkyfallVoiceTests", dependencies: ["SkyfallVoice", "SherpaLayoutProbe"]),
+        .testTarget(name: "SkyfallTaskBenchTests", dependencies: ["SkyfallTaskBench"]),
         .testTarget(name: "SkyfallSessionTests", dependencies: ["SkyfallSession"]),
     .testTarget(
         name: "SkyfallOnboardingTests",

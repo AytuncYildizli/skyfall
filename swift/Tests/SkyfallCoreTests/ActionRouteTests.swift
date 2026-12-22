@@ -199,13 +199,17 @@ final class RouteTestModel: Model, @unchecked Sendable {
         #expect(typed(decision)?.text == "hello")
     }
 
-    @Test("Class 1: 'write a shopping list into the notes field' types the object, not the field phrase")
+    @Test("Class 1: 'write a shopping list into the notes field' asks when there is no such field")
     func writeIntoNotes() throws {
         let decision = try run(
             task: "write a shopping list into the notes field", tree: "safari_tree.txt",
             front: safari, model: typeModel()
         )
-        #expect(typed(decision)?.text == "a shopping list")
+        // This page has a search field and the address bar; the list belongs
+        // in neither.
+        #expect(typed(decision) == nil)
+        guard case .ask? = decision.actions.first else { Issue.record("expected a question"); return }
+        #expect(typingPayload("write a shopping list into the notes field") == "a shopping list")
     }
 
     @Test("Class 1: 'fill in the address bar with google.com' mentions a field and focuses it")
@@ -219,9 +223,8 @@ final class RouteTestModel: Model, @unchecked Sendable {
     func enter42() throws {
         let decision = try run(task: "enter 42 into the search box", tree: "safari_tree.txt", front: safari, model: typeModel())
         #expect(typed(decision)?.text == "42")
-        // "search box" ties the address bar and the page field on task words;
-        // the tie goes to tree order, the address bar.
-        #expect(typed(decision)?.target == "Search Google or enter address")
+        // Both fields say "search"; the search box is the page's own.
+        #expect(typed(decision)?.target == "Search the web")
     }
 
     @Test("Class 1: quoted text is a payload wherever it sits")

@@ -1052,6 +1052,7 @@ public func searchQuery(_ payload: String) -> String {
 /// Edge): a search request prefers the page's own search box over these.
 let ADDRESS_BAR_LABELS: Set<String> = [
     "smart search field", "address and search bar", "search or enter address",
+    "search google or enter address",
     "search with google or enter address", "address bar", "search or type a url",
     "search or type url", "search or enter website name",
 ]
@@ -1117,12 +1118,16 @@ public func isTextField(_ role: String) -> Bool {
 
 /// The field a typing or focus request lands in: the text-role element whose
 /// label shares the most words with the task (ties: tree order); else the
-/// first text field in the tree.
+/// first text field in the tree. The word "field" itself says nothing about
+/// which one, and a browser's address bar is the last resort.
 public func fieldTarget(_ elements: [Element], task: String) -> Element? {
     let taskWords = Set(words(task))
     var best: (score: Int, index: Int)?
     for (index, element) in elements.enumerated() where element.enabled && isTextField(element.role) {
-        let score = words(element.label).filter { taskWords.contains($0) }.count
+        let shared = words(element.label).filter { taskWords.contains($0) }
+        let telling = shared.filter { !["field", "box", "bar"].contains($0) }.count
+        let isAddressBar = ADDRESS_BAR_LABELS.contains(plainText(element.label))
+        let score = telling * 2 - (isAddressBar && telling == 0 ? 1 : 0)
         if let best, score <= best.score { continue }
         best = (score, index)
     }
@@ -1354,6 +1359,8 @@ private func ruleStages(
         )
         decision.actions = plan.steps
         decision.continues = plan.continues
+        // "Add milk to my reminders": opening Reminders is only the start.
+        if case .open? = plan.steps.first { decision.isFirstPart = true }
         if case .click(let element, let x, let y)? = plan.steps.first {
             decision.element = element
             decision.click = Click(x: x, y: y)
@@ -1385,6 +1392,26 @@ private func ruleStages(
 /// route turns. `cascadeRun` walks the tree first; a session hands over its
 /// own walk and target.
 public func cascadeDecide(
+    _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?,
+    model: inout (any Model)?, timings: inout Timings, totalStarted: DispatchTime
+) throws -> Decision {
+    var decision = try decideStages(
+        args, elements: elements, frontApp: frontApp, model: &model, timings: &timings,
+        totalStarted: totalStarted
+    )
+    guard decision.stage == .model, case .click(let picked, _, _)? = decision.actions.first else { return decision }
+    switch settleTwin(picked, in: elements + args.overflow, task: args.task) {
+    case .settled(let element):
+        decision.follow(element)
+    case .ambiguous(let count):
+        decision.actions = [.ask(question: twinQuestion(picked, count: count))]
+        decision.needsConfirmation = false
+        noteAppend(&decision.note, "\(count) controls are called \(picked.label)")
+    }
+    return decision
+}
+
+private func decideStages(
     _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?,
     model: inout (any Model)?, timings: inout Timings, totalStarted: DispatchTime
 ) throws -> Decision {
@@ -1645,6 +1672,20 @@ func routeTurn(
         // Typing: the payload gate and the field target. A request that only
         // mentions a field ("focus the search field") carries no text to
         // type: fall back to the click route (focus the field) or ask.
+        // "Berlin in the city field": the request says which field. Typing
+        // into another one is worse than asking.
+        if let named = fieldAwareParts(args.task, payload: nil).lazy.compactMap(namedFieldText).first {
+            guard let field = fieldNamed(named.field, in: elements) else {
+                return ask("I don't see one field called \(named.field). Which field did you mean?")
+            }
+            var result = baseDecision(
+                task: args.task, stage: .model, element: field,
+                click: Click(x: field.center.x, y: field.center.y), p: nil, timings: timings, note: note
+            )
+            result.route = route.rawValue
+            result.actions = [.type(text: named.text, into: field)]
+            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+        }
         if let payload = typingPayload(args.task) {
             // A search types the query into the page's own search box when
             // it has one (Amazon's, not Safari's address bar) and submits it.

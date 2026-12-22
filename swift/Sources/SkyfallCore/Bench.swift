@@ -820,7 +820,7 @@ public func pct(_ xs: [Double], _ q: Double) -> Double {
 }
 
 /// The bench machine stamp.
-func machine() -> String {
+public func machine() -> String {
     func run(_ program: String, _ args: [String]) -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -844,7 +844,7 @@ func machine() -> String {
     return "\(chip), macOS \(version), \(swift)"
 }
 
-func today() -> String {
+public func today() -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/date")
     process.arguments = ["+%Y-%m-%d"]

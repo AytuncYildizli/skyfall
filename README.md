@@ -200,6 +200,7 @@ skyfall act "<task>" [--tree-file] [--image] [--threshold] [--no-vision]
 skyfall act --tasks-file tasks.txt --json # one warm model for a batch
 skyfall bench everyday [--json] [--out PATH]
 skyfall bench speed --runs N --seed 1
+skyfall bench tasks [--split dev|test|heldout] [--only ID] [--verbose] [--out PATH]
 ```
 
 ## Decision cascade
@@ -258,7 +259,10 @@ app's notifications to pause (and for a web page to load), then plans the next
 one (`NextStep.swift`). The planner splits the request into parts, settles
 by rule what the steps done already cover, and gives the model the open part
 with the same decide prompt a click uses; text is only typed if the request
-contains it. A request ends as done, or as stopped with the reason —
+contains it, and into the field the request names (`FieldText.swift`). The
+planner also looks for a first step when the cascade would only ask or
+decline. When several controls share a name, the row the request mentions
+decides; without one Skyfall asks. A request ends as done, or as stopped with the reason —
 a last step that changed nothing is not reported as done.
 
 The model starts only when the instant layer misses, serves a whole batch of
@@ -331,6 +335,14 @@ Measurement only, preview mode, fixture AX trees under `bench/`:
   scenarios: `answer` (model route), `click` (vision grounding), `search`,
   `scroll` and `find` (instant layer), plus five fresh processes for the first
   request after launch.
+- **`skyfall bench tasks`** runs 42 whole requests through the live loop with
+  the real model against small simulated apps (`SkyfallTaskBench`), so nothing
+  is clicked or typed on your Mac. A task passes when its goal is reached, the
+  session says so and nothing else was changed; otherwise it counts as
+  `gave_up`, `unnoticed`, `false_done`, `wrong_action`, `unconfirmed` or
+  `timeout`. `--verbose` prints the steps and model calls of each failure.
+  The apps are simplified models of the real ones: use the results to compare
+  versions, not as a success rate on a real Mac.
 - **`scripts/bench_compare.py`** renders [bench/results/RESULTS.md](bench/results/RESULTS.md)
   from those JSONs plus the baseline's published speed JSONs (a cloud-model
   desktop agent), with the clock and scenario differences spelled out.
@@ -390,6 +402,7 @@ swift/
     SkyfallOnboarding/ download manager, permissions, models.lock parsing,
                        onboarding UI
     SkyfallApp/        the menu-bar app: bar, card, settings, onboarding
+    SkyfallTaskBench/  whole-task benchmark: simulated apps, tasks, grading
     SkyfallFixtureApp/ live-control fixture (buttons, field, list, trash, undo)
     skyfall/           the CLI
     skyfall-voice-bench/  voice, E2E and tree-walk benchmarks

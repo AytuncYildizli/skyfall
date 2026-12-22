@@ -14,12 +14,14 @@ import Foundation
 
 public enum NextStep: Sendable {
     case click(Element)
-    /// Text taken from the request.
-    case type(String)
+    /// Text taken from the request, and its field when the request names one.
+    case type(String, into: Element? = nil)
     case press(KeyCombo)
     case open(AppRef)
     /// The request is finished.
     case complete
+    /// The request leaves something open that only the person can say.
+    case ask(String)
     /// It is not, or nobody can tell, and no step stands out.
     case stuck
 }
@@ -39,7 +41,7 @@ private let textCues = [
     "search", "look up", "find", "add", "remind", "fill", "put",
 ]
 /// Requests whose typed text is committed with Return.
-private let submitCues = ["search", "look up", "find", "add", "remind"]
+private let submitCues = ["search", "look up", "find", "add", "remind", "folder", "rename"]
 private let creationWords: Set<String> = ["new", "add", "create", "make", "compose", "remind"]
 
 /// Words that carry no part of the goal once a step has been taken: how the
@@ -52,7 +54,7 @@ private let askingWords: Set<String> = [
     "you", "can", "could", "please", "want", "need", "let", "web", "there", "its",
 ]
 /// Kinds of things: "open the news page" is about "news".
-private let kindWords: Set<String> = [
+let kindWords: Set<String> = [
     "page", "tab", "window", "app", "email", "mail", "message", "note", "reminder", "event",
     "repository", "repo", "link", "button", "item", "list", "file", "folder", "view", "screen",
     "website", "site", "one", "menu",
@@ -115,10 +117,32 @@ private func submits(_ part: String, payload: String) -> Bool {
     mentions(part.replacingOccurrences(of: payload, with: " "), submitCues)
 }
 
+/// The text of a finished typing step.
+private func typedText(_ step: String) -> String? {
+    step.hasPrefix("type ") ? quotedString(step) : nil
+}
+
+/// A step on one of several controls with this name also says which one.
+private func hasClicked(_ label: String, _ done: [String]) -> Bool {
+    done.contains { $0 == "click \(label)" || $0.hasPrefix("click \(label) (") }
+}
+
+private func hasTyped(_ text: String, _ done: [String]) -> Bool {
+    done.contains { typedText($0) == text }
+}
+
 /// True when the steps done finish this part of the request.
 func isFinished(part: String, payload: String?, done: [String], appName: String?) -> Bool {
+    if let named = namedFieldText(part) { return hasTyped(named.text, done) }
+    let mail = mailFieldTexts(part)
+    if !mail.isEmpty {
+        // The draft is there once its fields could be filled.
+        guard mail.allSatisfy({ hasTyped($0.text, done) }) else { return false }
+        guard let payload, part.contains(payload), !mail.contains(where: { $0.text == payload })
+        else { return true }
+    }
     if let payload, part.contains(payload) {
-        guard let typed = done.lastIndex(where: { $0.hasPrefix("type ") }) else { return false }
+        guard let typed = done.lastIndex(where: { typedText($0) == payload }) else { return false }
         return !submits(part, payload: payload)
             || done[typed...].contains { $0.hasPrefix("press ") }
     }
@@ -140,19 +164,62 @@ func isFinished(part: String, payload: String?, done: [String], appName: String?
         || isCovered(goal: part, done: done, appName: appName)
 }
 
+private func wantsCreation(_ part: String) -> Bool {
+    words(part).contains(where: creationWords.contains)
+        || CREATION_VERBS.contains(words(part).first ?? "")
+}
+
+/// A control that makes something new, going by its label.
+private func createsSomething(_ label: String) -> Bool {
+    let labelWords = words(label)
+    return labelWords.count >= 2 && ["new", "add", "create", "compose"].contains(labelWords[0])
+}
+
+/// Commands that Mac apps keep in the File menu when the window has no
+/// button for them: "New Folder", "Rename".
+private func fileMenuStep(_ elements: [Element], part: String, done: [String]) -> NextStep? {
+    let partWords = words(part)
+    let renames = partWords.first == "rename"
+    guard renames || (wantsCreation(part) && partWords.contains("new")) else { return nil }
+    let items = elements.filter { $0.role == "AXMenuItem" && $0.enabled }
+    if !items.isEmpty {
+        let hits = items.filter { item in
+            let label = words(item.label)
+            return renames ? label == ["rename"]
+                : createsSomething(item.label) && label.dropFirst().allSatisfy(partWords.contains)
+        }
+        // Nothing here: do not leave the menu open.
+        return hits.count == 1 ? .click(hits[0]) : .press(KeyCombo(modifiers: [], key: "escape"))
+    }
+    guard !done.contains("click File"),
+        let menu = elements.first(where: { $0.role == "AXMenuBarItem" && $0.label == "File" })
+    else { return nil }
+    return .click(menu)
+}
+
 /// The control that creates what the goal wants to add ("Add Reminder" for
 /// "add call mom to my reminders"), when it has not been used yet.
 private func creationControl(_ elements: [Element], goal: String, done: [String]) -> Element? {
     let goalWords = words(goal)
     guard goalWords.contains(where: creationWords.contains) else { return nil }
+    // "Write a new email" -> Mail's "New Message".
+    if let index = creationMatch(elements, task: mailObject(goal)),
+        !hasClicked(elements[index].label, done) { return elements[index] }
     return elements.first { element in
         let label = words(element.label)
         guard element.enabled, !isTextField(element.role), label.count >= 2, label.count <= 3,
             ["new", "add", "create", "compose"].contains(label[0])
         else { return false }
         return label.dropFirst().allSatisfy { word in goalWords.contains { sameWord($0, word) } }
-            && !done.contains("click \(element.label)")
+            && !hasClicked(element.label, done)
     }
+}
+
+/// "write a new email to Dana with the subject Lunch" -> "write a new email".
+private func mailObject(_ part: String) -> String {
+    let cut = [" to ", " with ", " saying ", " that ", " called ", " about "]
+        .compactMap { part.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
+    return cut.map { String(part[..<$0]) } ?? part
 }
 
 func payloadPrompt(_ goal: String) -> String {
@@ -179,16 +246,27 @@ func payloadPrompt(_ goal: String) -> String {
     """
 }
 
+/// The new name in "rename the budget file to Budget 2027".
+private func renamed(_ goal: String) -> String? {
+    guard let part = goalParts(goal, payload: nil).first(where: { words($0).first == "rename" }),
+        let to = part.range(of: " to ", options: [.caseInsensitive, .backwards])
+    else { return nil }
+    return part[to.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: "\"\u{201C}\u{201D}' "))
+}
+
 /// The text the goal wants typed; nil when it names none. The model only
 /// points at it: text that is not in the request is dropped, not typed.
 func goalPayload(_ goal: String, done: [String] = [], model: any Model) throws -> String? {
     // "Click search" names a button, and "add one" was the button's label
     // when a click on it is already done: neither carries text.
+    let clicked = done.filter { $0.hasPrefix("click ") }.flatMap(words)
     let typing = goalParts(goal, payload: nil).first { part in
         let partWords = words(part)
         return mentions(part, textCues) && !clickVerbs.contains(partWords.first ?? "")
-            && !done.contains { $0.hasPrefix("click ") && Set(partWords).isSubset(of: words($0)) }
+            && !Set(partWords).subtracting(rankingStopWords).isSubset(of: clicked)
+            && namedFieldText(part) == nil
     }
+    if let new = renamed(goal) { return new }
     guard let typing else { return nil }
     if let quoted = quotedString(goal) { return quoted }
     // Ask only from the part that types on: "open the issues and find the
@@ -272,41 +350,89 @@ private func phrasings(of part: String, done: [String], appName: String?) -> [St
 
 /// Choose the next step of `goal` on this screen. `done` holds the finished
 /// steps in history form ("click Send", `type "hello" into Body`).
+/// `threshold` is what a pick of the model has to reach.
 public func planNextStep(
-    goal: String, done: [String], elements: [Element], appName: String?, model: any Model
+    goal: String, done: [String], elements: [Element], appName: String?, model: any Model,
+    threshold: Double? = nil
 ) throws -> PlannedStep {
+    let threshold = threshold ?? nextStepThreshold
+    // Text that belongs to a named field is not the request's free text.
+    let fieldTexts = fieldAwareParts(goal, payload: nil).flatMap { part in
+        [namedFieldText(part)].compactMap { $0 } + mailFieldTexts(part)
+    }.map(\.text)
     // Text already typed is in the history; no need to ask for it again.
-    let payload = try done.last { $0.hasPrefix("type ") }.map(quotedString)
+    var payload = try done.compactMap(typedText).last { !fieldTexts.contains($0) }
         ?? goalPayload(goal, done: done, model: model)
-    let parts = goalParts(goal, payload: payload)
-    if done.last?.hasPrefix("type ") == true, let payload,
-        parts.contains(where: { $0.contains(payload) && submits($0, payload: payload) }) {
+    if let text = payload, fieldTexts.contains(text) { payload = nil }
+    let parts = fieldAwareParts(goal, payload: payload)
+    // The same words may turn up again: "search for headphones and open the
+    // wireless headphones" types them once, in the part that asks for it.
+    let carrier = payload.flatMap { payload in
+        parts.first { $0.contains(payload) && mentions($0, textCues + ["rename"]) }
+            ?? parts.first { $0.contains(payload) }
+    }
+    func text(of part: String) -> String? { part == carrier ? payload : nil }
+    if let payload, let carrier, done.last.flatMap(typedText) == payload, submits(carrier, payload: payload) {
         return PlannedStep(step: .press(KeyCombo(modifiers: [], key: "return")))
     }
-    let open = parts.filter { !isFinished(part: $0, payload: payload, done: done, appName: appName) }
+    let open = parts.filter { !isFinished(part: $0, payload: text(of: $0), done: done, appName: appName) }
     if open.isEmpty, !done.isEmpty { return PlannedStep(step: .complete) }
 
     // What was just clicked is not offered again.
-    let usable = elements.filter { $0.enabled && !done.contains("click \($0.label)") }
+    let usable = elements.filter { $0.enabled && !hasClicked($0.label, done) }
+
+    /// A click, on the right one of several controls with this name.
+    func click(_ element: Element, p: Double? = nil) -> PlannedStep {
+        switch settleTwin(element, in: elements, task: goal) {
+        case .settled(let element): return PlannedStep(step: .click(element), p: p)
+        case .ambiguous(let count): return PlannedStep(step: .ask(twinQuestion(element, count: count)), p: p)
+        }
+    }
+
     var weakest: Double?
     for part in open {
         if let app = appToOpen(part, appName: appName, done: done) {
             return PlannedStep(step: .open(app))
         }
-        if let payload, part.contains(payload) {
+        if let named = namedFieldText(part) {
+            guard let field = fieldNamed(named.field, in: elements) else {
+                return PlannedStep(step: .ask("I don't see one field called \(named.field). Which field did you mean?"))
+            }
+            return PlannedStep(step: .type(named.text, into: field))
+        }
+        for entry in mailFieldTexts(part) where !hasTyped(entry.text, done) {
+            if let field = fieldNamed(entry.field, in: elements) {
+                return PlannedStep(step: .type(entry.text, into: field))
+            }
+        }
+        if words(part).first == "rename", !done.contains("click Rename"),
+            done.contains(where: { $0.hasPrefix("click ") }),
+            let step = fileMenuStep(elements, part: part, done: done) {
+            return PlannedStep(step: step)
+        }
+        let renames = words(part).first == "rename" && !done.contains("click Rename")
+        if let payload = text(of: part), !renames {
             // "find the wifi passwords" with that very row on screen.
             let named = Set(words(payload))
             if mentions(part, ["find", "look up"]), let row = usable.first(where: {
                 !isTextField($0.role) && !words($0.label).isEmpty && named.isSuperset(of: words($0.label))
                     && words($0.label).count >= 2
-            }) { return PlannedStep(step: .click(row)) }
-            if let control = creationControl(elements, goal: goal, done: done) {
-                return PlannedStep(step: .click(control))
+            }) { return click(row) }
+            if let control = creationControl(elements, goal: part, done: done) {
+                return click(control)
             }
-            return PlannedStep(step: .type(payload))
+            if !done.contains(where: { $0.hasPrefix("click ") && createsSomething(String($0.dropFirst(6))) }),
+                let step = fileMenuStep(elements, part: part, done: done) {
+                return PlannedStep(step: step)
+            }
+            // The cursor is still in the last named field: the text itself
+            // belongs in the large one.
+            let body = done.compactMap(typedText).isEmpty
+                ? nil : elements.first { $0.enabled && $0.role == "AXTextArea" }
+            return PlannedStep(step: .type(payload, into: body))
         }
         if let control = creationControl(elements, goal: part, done: done) {
-            return PlannedStep(step: .click(control))
+            return click(control)
         }
         let offered = screenCandidates(usable, task: part).top
         guard !offered.isEmpty else { continue }
@@ -315,9 +441,18 @@ public func planNextStep(
                 offered.map { ModelElement(role: $0.role, label: $0.label) }, task: task, shortlist: nil
             )
             weakest = pick.p
-            if let index = pick.index, index < offered.count, pick.p >= nextStepThreshold {
-                return PlannedStep(step: .click(offered[index]), p: pick.p)
+            guard let index = pick.index, index < offered.count, pick.p >= threshold else { continue }
+            let element = offered[index]
+            // "Open the issue about X" is not "New issue", and nobody asked
+            // to send yet: such a pick has to be sure or named.
+            // A title may start the same way: "Add dark mode" is a pull
+            // request when the request asks for dark mode.
+            if createsSomething(element.label), !wantsCreation(goal),
+                Set(words(element.label).dropFirst()).intersection(uncoveredWords(goal: part, done: [], appName: appName)).count < 2 {
+                continue
             }
+            if isHighRisk(element), !requestNamesElement(task: goal, element: element), pick.p < 0.9 { continue }
+            return click(element, p: pick.p)
         }
         // Nothing here for this part. If no step was taken yet it is still
         // ahead; otherwise the words may just differ, so try the next part.

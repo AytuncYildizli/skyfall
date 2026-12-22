@@ -150,6 +150,74 @@ func overflowPick(
 }
 
 // ---------------------------------------------------------------------------
+// Controls with the same name
+//
+// The model sees roles and labels, so "Add to Cart" beside every product is
+// one choice to it and it takes the first. The row tells them apart: the
+// request names the product, and the button next to that label is meant.
+// ---------------------------------------------------------------------------
+
+enum TwinChoice {
+    /// The control to use; the picked one when nothing shares its name.
+    case settled(Element)
+    /// This many share the name and the request does not say which.
+    case ambiguous(Int)
+}
+
+func twinQuestion(_ element: Element, count: Int) -> String {
+    "There are \(count) controls called \u{201C}\(element.label)\u{201D}. Which one did you mean?"
+}
+
+/// How far a control is from a label: the empty space between them, plus how
+/// far it sits off the label's line. In a tight list the next row's button is
+/// only a few points further away, but half a row off the line.
+private func distance(_ a: Element, _ b: Element) -> Double {
+    let dx = max(0, max(a.x - (b.x + b.width), b.x - (a.x + a.width)))
+    let dy = max(0, max(a.y - (b.y + b.height), b.y - (a.y + a.height)))
+    return (dx * dx + dy * dy).squareRoot() + abs(a.center.y - b.center.y) / 2
+}
+
+/// Less than this between the two nearest controls is a guess.
+private let twinMargin = 8.0
+
+/// "Archive the email" with both an Archive mailbox and an Archive button:
+/// the request starts with the command, so the button is meant.
+private func commandNamed(like picked: Element, in elements: [Element], task: String) -> Element {
+    let label = words(picked.label)
+    guard picked.role != "AXButton", label.count == 1, OPERATION_VERBS.contains(label[0]),
+        goalParts(task, payload: nil).contains(where: { words($0).first == label[0] })
+    else { return picked }
+    let buttons = elements.filter { $0.enabled && $0.role == "AXButton" && $0.label == picked.label }
+    return buttons.count == 1 ? buttons[0] : picked
+}
+
+func settleTwin(_ picked: Element, in elements: [Element], task: String) -> TwinChoice {
+    let picked = commandNamed(like: picked, in: elements, task: task)
+    let twins = elements.filter { $0.enabled && $0.role == picked.role && $0.label == picked.label }
+    guard twins.count > 1 else { return .settled(picked) }
+    // "Reminder" is on half the controls of Reminders and names no row.
+    let wanted = Set(words(task)).subtracting(words(picked.label))
+        .subtracting(rankingStopWords).subtracting(kindWords)
+    let scored = elements.filter { $0.label != picked.label && !$0.role.hasPrefix("AXMenu") }.map { element in
+        (element: element, score: Set(words(element.label)).intersection(wanted).count)
+    }
+    guard let best = scored.map(\.score).max(), best > 0 else { return .ambiguous(twins.count) }
+    var choice: (index: Int, row: Element)?
+    for (row, _) in scored.filter({ $0.score == best }) {
+        let near = twins.indices.sorted { distance(twins[$0], row) < distance(twins[$1], row) }
+        // Equally close to two of them, or two rows that point at different
+        // ones: the request does not say.
+        guard distance(twins[near[1]], row) - distance(twins[near[0]], row) >= twinMargin, choice.map({ $0.index == near[0] }) ?? true
+        else { return .ambiguous(twins.count) }
+        choice = (near[0], row)
+    }
+    guard let choice else { return .ambiguous(twins.count) }
+    var element = twins[choice.index]
+    element.context = choice.row.label
+    return .settled(element)
+}
+
+// ---------------------------------------------------------------------------
 // Finding a decided element again on a newer tree
 // ---------------------------------------------------------------------------
 
@@ -171,16 +239,21 @@ public let relocateTolerance = 20.0
 public func relocate(_ target: Element, in elements: [Element]) -> Relocation {
     let candidates = elements.filter { $0.role == target.role && $0.label == target.label }
     guard !candidates.isEmpty else { return .missing }
+    func found(_ element: Element) -> Relocation {
+        var element = element
+        element.context = target.context
+        return .found(element)
+    }
     if let ref = target.ref,
         let same = candidates.first(where: { $0.ref?.isSame(as: ref) == true }) {
-        return .found(same)
+        return found(same)
     }
     func distance(_ element: Element) -> Double {
         let a = element.center, b = target.center
         return ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).squareRoot()
     }
     let nearest = candidates.min { distance($0) < distance($1) }!
-    if candidates.count == 1 || distance(nearest) <= relocateTolerance { return .found(nearest) }
+    if candidates.count == 1 || distance(nearest) <= relocateTolerance { return found(nearest) }
     return .ambiguous
 }
 

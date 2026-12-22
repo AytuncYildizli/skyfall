@@ -212,7 +212,8 @@ private func isCharacterKey(_ action: PlannedAction?) -> Bool {
 /// One line of live-loop history for the next decide prompt.
 private func livePerformedSummary(_ action: PlannedAction) -> String {
     switch action {
-    case .click(let element, _, _): return "click \(element.label)"
+    case .click(let element, _, _):
+        return "click \(element.label)" + (element.context.map { " (\($0))" } ?? "")
     case .clickPoint(_, _, let target): return "click \(target)"
     case .press(let combo): return "press \(combo.display)"
     case .type(let text, let into):
@@ -307,6 +308,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var liveFrontAppProvider: (@Sendable () -> (pid: Int32, name: String)?)?
     /// Tests: deterministic app launching for `open` actions.
     public var liveAppOpener: (@Sendable (AppRef) async -> LiveOpenedApp)?
+    /// Tests/bench: opens a URL instead of the user's browser.
+    public var liveURLOpener: (@Sendable (URL) -> Bool)?
+    /// Tests/bench: the focused field of the injected screen.
+    public var focusedFieldProvider: (@Sendable () -> FocusedField?)?
     /// Tests: called right after one action posts, before settle waiting.
     public var liveEventPostedHook: (@Sendable (PlannedAction, Int, Int) -> Void)?
     /// App: called with the point whenever a click or vision-grounded click
@@ -1041,6 +1046,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The whole walked tree for a request: cached while fresh, or a fixture.
     private func requestTree(target: TargetInfo, timings: inout Timings) throws -> [Element] {
         if let treeFile = treeFileOverride { return try parseTreeFile(treeFile) }
+        if let probe = screenProbeOverride {
+            return try probe.freshTree(frontPid: pid_t(target.pid), excludePid: ownPid)
+        }
         let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
         timings.axWalkMs = tree.walkMs
         return tree.tree.elements
@@ -1632,6 +1640,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 || discardedDecision.stage != decision.stage
             withLock { timeline?.speculationDiffers = differs }
         }
+        // The router places a request in one step; "create a note that says
+        // milk" is several, and it gives up on it. In live mode the planner
+        // gets to look for a first step before the person is asked.
+        if liveMode, !active.previewOnly,
+            let step = await firstPlannedStep(active, after: decision, target: target) {
+            decision = step
+        }
         // Capture whether the cascade's first action is inherently
         // irreversible before preference confirmations are layered on: voice
         // "yes" may confirm reversible actions only.
@@ -2029,7 +2044,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .click, .clickPoint, .press, .type:
             return SkyfallCore.needsConfirmationAction(
                 task: task, action: action, frontAppName: frontAppName,
-                focused: SkyfallCore.focusedField()
+                focused: focusedFieldProvider.map { $0() } ?? SkyfallCore.focusedField()
             )
         default:
             return false
@@ -2519,8 +2534,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .openURL(let url, let browser):
             if let browser {
                 let opened = liveAppOpener != nil ? await liveAppOpener!(browser) : await openApplication(browser)
-                if opened.ok, screenProbeOverride == nil, let openedPid = opened.pid, openedPid > 0 {
-                    _ = AXActions.waitForWindow(pid: pid_t(openedPid), cancelled: { active.cancelled.isSet })
+                if opened.ok, let openedPid = opened.pid, openedPid > 0 {
+                    if screenProbeOverride == nil {
+                        _ = AXActions.waitForWindow(pid: pid_t(openedPid), cancelled: { active.cancelled.isSet })
+                    }
                     active.withLock {
                         $0.expectedAppName = browser.name
                         $0.expectedPid = openedPid
@@ -2530,7 +2547,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             guard let parsed = URL(string: url) else {
                 return LivePostResult(ok: false, message: "could not open \(url)")
             }
-            let ok = NSWorkspace.shared.open(parsed)
+            let ok = liveURLOpener?(parsed) ?? NSWorkspace.shared.open(parsed)
             return LivePostResult(ok: ok, message: ok ? "opened \(url)" : "could not open \(url)")
         case .point, .highlight:
             return LivePostResult(ok: true, message: "shown")
@@ -2664,8 +2681,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let decision else {
             return .failed("Could not plan the next step: \(text)")
         }
+        // A question or a refusal is no step, and skipping it would end the
+        // request as done. The planner looks at the whole request instead. A
+        // click may be only the first step of this part as well; keys and
+        // text placed by rule are all of it ("add 2 and 2").
+        let first = decision.actions.first
+        let isStep = first.map { !isConversational($0) } ?? false
+        var isClick = false
+        if case .click? = first { isClick = true }
         active.withLock {
-            $0.plan = decision.actions
+            if !isStep || isClick || decision.stage != .rule { $0.screenFollowUp = true }
+            $0.plan = isStep ? decision.actions : []
             $0.planIndex = 0
             $0.decision = decision
             $0.currentTaskText = text
@@ -2705,7 +2731,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     /// Plan the next step of the goal on the current screen.
-    private func planLiveStep(_ active: ActiveRequest, goal: String, history: [String]) async -> LiveNextStep {
+    private func planLiveStep(
+        _ active: ActiveRequest, goal: String, history: [String], threshold: Double? = nil
+    ) async -> LiveNextStep {
         guard let screen = await liveScreenNow(active) else {
             return .blocked("I could not read the screen.")
         }
@@ -2715,7 +2743,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let planned = try? modelWork.withLock({
             try planNextStep(
                 goal: goal, done: history, elements: screen.elements,
-                appName: frontAppInfo(for: screen.target)?.name, model: model
+                appName: frontAppInfo(for: screen.target)?.name, model: model, threshold: threshold
             )
         }) else { return .blocked("I could not plan the next step.") }
 
@@ -2735,16 +2763,24 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return .complete
         case .stuck:
             return .blocked("I can't tell what comes next. Check whether it is finished.")
+        case .ask(let question):
+            return act(.ask(question: question))
         case .click(let element):
             return act(.click(element: element, x: element.center.x, y: element.center.y), on: element)
         case .press(let combo):
             return act(.press(combo))
         case .open(let app):
             return act(.open(app: app))
-        case .type(let text):
+        case .type(let text, let named):
             if isDeniedTypedText(text) { return .blocked("I won't type that command.") }
+            if let named {
+                if words(named.label).contains(where: { ["password", "passcode"].contains($0) }) {
+                    return .blocked("Type passwords yourself.")
+                }
+                return act(.type(text: text, into: named), on: named)
+            }
             let live = treeFileOverride == nil && screenProbeOverride == nil
-            let focused = live ? focusedField() : nil
+            let focused = focusedFieldProvider.map { $0() } ?? (live ? focusedField() : nil)
             if focused?.secure == true { return .blocked("Type passwords yourself.") }
             let field = typingField(goal: goal, elements: screen.elements, active: active)
             if field == nil, focused?.isTextInput != true {
@@ -2752,6 +2788,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             return act(.type(text: text, into: focused?.isTextInput == true && !isSearch(goal) ? nil : field), on: field)
         }
+    }
+
+    /// A first step from the planner when the cascade found none; nil keeps
+    /// the cascade's own answer. Nothing is done yet that would vouch for the
+    /// request, so a pick has to be surer than one in the middle of a task.
+    private func firstPlannedStep(
+        _ active: ActiveRequest, after decision: Decision, target: TargetInfo
+    ) async -> Decision? {
+        switch decision.actions.first {
+        case .ask?, .decline?: break
+        default: return nil
+        }
+        active.withLock {
+            $0.expectedAppName = target.appName
+            $0.expectedPid = target.pid
+        }
+        guard case .act(let planned) = await planLiveStep(
+            active, goal: active.info.text, history: [], threshold: 0.9
+        ) else { return nil }
+        return planned
     }
 
     private func isSearch(_ goal: String) -> Bool {

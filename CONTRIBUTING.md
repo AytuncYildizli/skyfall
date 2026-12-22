@@ -26,7 +26,10 @@ SKYFALL_REAL_MODEL=1 swift test   # + the three real-model tests
   (`SkyfallCore/Model.swift`) — every stage that reaches the model shares
   them.
 - Bench numbers are real clocks, preview only; nothing is simulated or
-  injected. A benchmark result commits as JSON under `bench/results/` and is
+  injected. `bench tasks` is the exception: the model and the live loop are
+  real, the apps are simulated, so it counts finished tasks and is not a
+  latency number. Tune on its `dev` tasks, only report the `test` and
+  `heldout` ones. A benchmark result commits as JSON under `bench/results/` and is
   rendered by `scripts/bench_compare.py`.
 - Model processes: run them one at a time under `scripts/memguard.sh`
   (tree-aware peak RSS limit) when measuring or verifying.

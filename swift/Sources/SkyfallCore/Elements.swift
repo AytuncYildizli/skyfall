@@ -31,6 +31,9 @@ public struct Element: Sendable {
     public var enabled: Bool
     /// The live element; nil for fixture trees.
     public var ref: AXRef?
+    /// What tells this control from others of the same name: the label of the
+    /// row it belongs to. Set only when it was needed to choose it.
+    public var context: String?
 
     public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: AXRef? = nil) {
         self.ref = ref
