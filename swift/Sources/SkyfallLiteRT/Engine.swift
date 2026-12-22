@@ -390,11 +390,13 @@ public final class Conversation {
         self.lib = lib
     }
 
-    /// Send one serialized message and collect the streamed chunk texts until
-    /// the final chunk (or a chunk error).
+    /// Send one serialized message and hand over each streamed chunk text as
+    /// it arrives, on the calling thread, until the final chunk (or a chunk
+    /// error).
     public func sendStream(
-        message: String, context: String, maxOutputTokens: Int32?
-    ) throws -> [String] {
+        message: String, context: String, maxOutputTokens: Int32?,
+        onChunk: (String) -> Void
+    ) throws {
         var optional: UnsafeMutableRawPointer?
         try Engine.check(
             lib.conversationOptionalArgsCreate(&optional), lib,
@@ -432,9 +434,8 @@ public final class Conversation {
         _ = lib.conversationOptionalArgsDelete(optional)
         try Engine.check(status, lib, "litert_lm_conversation_send_message_stream")
 
-        let texts = try channel.recv()
+        try channel.recv(onChunk)
         activeChannel = nil
-        return texts
     }
 
     deinit {
@@ -482,8 +483,8 @@ enum StreamEvent {
     case error(Int32, String)
 }
 
-/// Lock + condition-protected event queue. `recv` blocks until a final chunk
-/// or a chunk error arrives; the sender dies with the last conversation.
+/// Lock + condition-protected event queue. `recv` passes chunks on until a
+/// final chunk or a chunk error arrives; the sender dies with the last conversation.
 final class StreamChannel: @unchecked Sendable {
     private let lock = NSLock()
     private var condition = NSCondition()
@@ -504,8 +505,7 @@ final class StreamChannel: @unchecked Sendable {
         condition.unlock()
     }
 
-    func recv() throws -> [String] {
-        var texts: [String] = []
+    func recv(_ onChunk: (String) -> Void) throws {
         condition.lock()
         while true {
             while !events.isEmpty {
@@ -515,11 +515,12 @@ final class StreamChannel: @unchecked Sendable {
                     condition.unlock()
                     throw SkyfallError("stream chunk error (status \(code)): \(message)")
                 case .text(let text, let isFinal):
-                    if let text { texts.append(text) }
-                    if isFinal {
-                        condition.unlock()
-                        return texts
-                    }
+                    // Never under the lock: the library's thread pushes the
+                    // next chunk while this one is shown.
+                    condition.unlock()
+                    if let text { onChunk(text) }
+                    if isFinal { return }
+                    condition.lock()
                 }
             }
             if died {

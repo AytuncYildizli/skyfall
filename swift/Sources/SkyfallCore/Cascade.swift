@@ -36,6 +36,8 @@ public struct Timings: Sendable {
     public var verifyMs: Double?
     /// The vision answer conversation, to the first token.
     public var answerMs: Double?
+    /// From the start of the decision to the first text of an answer.
+    public var firstTextMs: Double?
     public var totalMs: Double = 0.0
 
     public init() {}
@@ -56,6 +58,7 @@ public struct Timings: Sendable {
             ("safety_ms", opt(safetyMs)),
             ("verify_ms", opt(verifyMs)),
             ("answer_ms", opt(answerMs)),
+            ("first_text_ms", opt(firstTextMs)),
             ("total_ms", .number(totalMs)),
         ])
     }
@@ -183,6 +186,8 @@ public struct ActArgs {
     /// The rest of a large screen, ranked, beyond the elements the decide
     /// prompt can address: the click route scores it when those miss.
     public var overflow: [Element] = []
+    /// Gets an answer while it is written: the whole text so far each time.
+    public var answerProgress: ReplyProgress?
     /// Last live scroll, so "more" / "again" can repeat it.
     public var lastScroll: (direction: Direction, amount: Int)?
 
@@ -1204,10 +1209,21 @@ public let TREE_ANSWER_MIN_CHARS = 120
 /// Answer conversations cap here: about 60 words of plain text.
 public let TREE_ANSWER_MAX_OUTPUT_TOKENS = 96
 
+/// When the first text of a reply arrived; it does so on the model's thread.
+private final class FirstTextClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Double?
+
+    var ms: Double? { lock.withLock { stored } }
+    func note(_ ms: Double) { lock.withLock { stored = stored ?? ms } }
+}
+
 /// Answer one request from the tree text: one generate call over the
 /// elements' summary, no screenshot. Throws when the tree carries too little
 /// text; the caller then falls back to a vision answer or asks.
-func treeTextAnswer(_ elements: [Element], question: String, model: any Model) throws -> AnswerResult {
+func treeTextAnswer(
+    _ elements: [Element], question: String, model: any Model, progress: ReplyProgress? = nil
+) throws -> AnswerResult {
     let totalChars = elements.reduce(0) { $0 + $1.label.count }
     guard totalChars >= TREE_ANSWER_MIN_CHARS else {
         throw SkyfallError(
@@ -1222,8 +1238,13 @@ func treeTextAnswer(_ elements: [Element], question: String, model: any Model) t
     prompt += "Answer in at most 60 words of plain text. Nothing else.\n"
     prompt += "<turn|>\n"
     let started = DispatchTime.now()
-    let text = try model.generate(prompt, maxTokens: TREE_ANSWER_MAX_OUTPUT_TOKENS)
-    return AnswerResult(text: text, firstTokenMs: 0.0, totalMs: elapsedMsPublic(started))
+    let first = FirstTextClock()
+    let text = try model.generate(prompt, maxTokens: TREE_ANSWER_MAX_OUTPUT_TOKENS) { text in
+        first.note(elapsedMsPublic(started))
+        progress?(text)
+    }
+    let totalMs = elapsedMsPublic(started)
+    return AnswerResult(text: text, firstTokenMs: first.ms ?? totalMs, totalMs: totalMs)
 }
 
 /// Run the cascade for one task. A warm model (batch mode) is passed in and
@@ -1891,8 +1912,11 @@ func routeTurn(
     case .answer:
         // Answer from the tree text first (faster, no image); a live capture
         // only when the tree carries too little text.
-        if let answer = try? treeTextAnswer(elements + args.overflow, question: args.task, model: model) {
+        if let answer = try? treeTextAnswer(
+            elements + args.overflow, question: args.task, model: model, progress: args.answerProgress
+        ) {
             timings.answerMs = answer.totalMs
+            timings.firstTextMs = elapsedMsPublic(totalStarted) - answer.totalMs + answer.firstTokenMs
             var result = baseDecision(
                 task: args.task, stage: .model, element: nil, click: nil, p: nil,
                 timings: timings, note: note
@@ -1913,8 +1937,9 @@ func routeTurn(
             // The screen region is unchanged: reuse the answer.
             answer = cached
         } else {
-            answer = try model.answer(image: source.path, question: args.task)
+            answer = try model.answer(image: source.path, question: args.task, progress: args.answerProgress)
             timings.answerMs = answer.totalMs
+            timings.firstTextMs = elapsedMsPublic(totalStarted) - answer.totalMs + answer.firstTokenMs
             args.visionCache?.storeAnswer(answerKey, answer)
         }
         if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }

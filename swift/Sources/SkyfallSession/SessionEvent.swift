@@ -255,6 +255,9 @@ public enum SessionEvent: Sendable {
     case statusText(String)
     case target(TargetInfo)
     case proposedAction(ProposedAction)
+    /// An answer being written: the whole text so far. The finished answer
+    /// follows as `proposedAction`.
+    case answerProgress(requestId: String, text: String)
     case confirmRequest
     /// The pending confirmation resolved (accepted, canceled or timed out).
     case confirmResolved

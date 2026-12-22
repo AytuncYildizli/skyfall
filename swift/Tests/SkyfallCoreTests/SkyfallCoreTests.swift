@@ -354,6 +354,27 @@ private func ffiModel() throws -> FfiModel {
 @Suite(.serialized)
 struct RealModelTests {
     @Test(.enabled(if: realModelEnabled))
+    func ffiReplyArrivesInPieces() throws {
+        final class Pieces: @unchecked Sendable {
+            let lock = NSLock()
+            var all: [(text: String, at: DispatchTime)] = []
+        }
+        let model = try ffiModel()
+        let pieces = Pieces()
+        let reply = try model.generate("Count from one to twenty in words.", maxTokens: 64) { text in
+            pieces.lock.withLock { pieces.all.append((text, .now())) }
+        }
+        let ended = DispatchTime.now()
+        let all = pieces.lock.withLock { pieces.all }
+        #expect(all.count > 5)
+        #expect(all.last?.text == reply)
+        #expect(zip(all, all.dropFirst()).allSatisfy { $1.text.hasPrefix($0.text) })
+        // While it is written, not all at the end.
+        let first = try #require(all.first)
+        #expect(ended.uptimeNanoseconds - first.at.uptimeNanoseconds > 200_000_000)
+    }
+
+    @Test(.enabled(if: realModelEnabled))
     func ffiDecidePicksReload() throws {
         let elements = try safariElements()
         let expected = try #require(elements.firstIndex { $0.label == "Reload this page" })

@@ -137,6 +137,46 @@ private struct SpeculativeJob: Sendable {
     let startedAt: Double
     let task: Task<SpeculativeResult?, Never>
     let decided: DecisionBox
+    let answer: AnswerRelay
+}
+
+/// Holds the answer a speculation writes until its request exists: before the
+/// final transcript nothing may be shown.
+private final class AnswerRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: String?
+    private var show: ReplyProgress?
+
+    func receive(_ text: String) {
+        lock.withLock {
+            latest = text
+            show?(text)
+        }
+    }
+
+    /// Shows the text so far, then the rest as it comes. Under the lock, so
+    /// that newer text never comes first.
+    func start(_ show: @escaping ReplyProgress) {
+        lock.withLock {
+            self.show = show
+            if let latest { show(latest) }
+        }
+    }
+}
+
+/// Lets one update through per interval; called from the model's thread.
+private final class UpdatePacer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastMs: Double?
+
+    /// Nil to skip this update, else whether it is the first.
+    func pass(at now: Double, every intervalMs: Double) -> Bool? {
+        lock.withLock {
+            if let lastMs, now - lastMs < intervalMs { return nil }
+            defer { lastMs = now }
+            return lastMs == nil
+        }
+    }
 }
 
 /// The speculative decision as soon as it exists, readable without waiting.
@@ -370,6 +410,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var hardwareProofWindowMs: Double = 500
     /// Wait for an AX notification after each step (1.5 s at most).
     public var settleTimeoutMs: Double = 1500
+    /// The least time between two updates of an answer being written.
+    public var answerUpdateMs: Double = 50
     /// Settle poll granularity.
     public var settlePollMs: Double = 8
     /// The screen has settled once notifications pause for this long...
@@ -1068,12 +1110,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             guard request == nil, speculativeJob == nil, heldFragment == nil else { return }
             let startedAt = uptimeMs()
             let decided = DecisionBox()
+            let answer = AnswerRelay()
             let task = Task.detached(priority: .userInitiated) { [weak self] () -> SpeculativeResult? in
                 guard let self else { return nil }
-                return await self.prepareSpeculativeDecision(text: text, decided: decided)
+                return await self.prepareSpeculativeDecision(text: text, decided: decided, answer: answer)
             }
             speculativeJob = SpeculativeJob(
-                normalizedText: normalized, startedAt: startedAt, task: task, decided: decided
+                normalizedText: normalized, startedAt: startedAt, task: task, decided: decided,
+                answer: answer
             )
             timeline?.speculation = "started"
         }
@@ -1101,7 +1145,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// arrives; `nil` when the decision needs vision, which a speculation
     /// never uses.
     private func prepareSpeculativeDecision(
-        text: String, decided: DecisionBox
+        text: String, decided: DecisionBox, answer: AnswerRelay
     ) async -> SpeculativeResult? {
         let target: TargetInfo
         if let targetOverride { target = targetOverride } else { target = await TargetReader.read(excludePid: ownPid) }
@@ -1112,7 +1156,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let decision = try? await decide(
             text, elements: elements, frontApp: frontAppInfo(for: target), noVision: true,
             followUp: currentFollowUpContext(), timings: &timings,
-            publish: { decided.set($0) }
+            publish: { decided.set($0) }, answerProgress: { answer.receive($0) }
         ), !decision.visionSkipped else { return nil }
         return SpeculativeResult(
             target: target, decision: decision, timings: timings,
@@ -1172,11 +1216,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func decide(
         _ task: String, elements: [Element], frontApp: FrontAppInfo?, noVision: Bool = false,
         followUp: FollowUpContext? = nil, timings: inout Timings,
-        publish: ((Decision) -> Void)? = nil
+        publish: ((Decision) -> Void)? = nil, answerProgress: ReplyProgress? = nil
     ) async throws -> Decision {
         let started = DispatchTime.now()
         let screen = screenCandidates(elements, task: task)
-        let args = actArgs(task, noVision: noVision, overflow: screen.overflow, followUp: followUp)
+        var args = actArgs(task, noVision: noVision, overflow: screen.overflow, followUp: followUp)
+        args.answerProgress = answerProgress
         if let decision = cascadeRules(
             args, elements: screen.top, frontApp: frontApp, timings: &timings, totalStarted: started
         ) {
@@ -1188,7 +1233,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if let part = leadingPart(task) {
             var first = try await decide(
                 part, elements: elements, frontApp: frontApp, noVision: noVision,
-                followUp: followUp, timings: &timings
+                followUp: followUp, timings: &timings, answerProgress: answerProgress
             )
             first.isFirstPart = true
             publish?(first)
@@ -1202,6 +1247,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             )
             publish?(decision)
             return decision
+        }
+    }
+
+    /// Shows an answer while the model writes it. A token takes about 20 ms;
+    /// the card is laid out again for each update, so some are skipped. The
+    /// finished answer always follows.
+    private func answerProgress(for active: ActiveRequest) -> ReplyProgress {
+        let pacer = UpdatePacer()
+        return { [weak self] text in
+            guard let self, !active.cancelled.isSet else { return }
+            let now = uptimeMs()
+            guard let isFirst = pacer.pass(at: now, every: answerUpdateMs) else { return }
+            if isFirst { send(.statusText("Answering…")) }
+            send(.answerProgress(requestId: active.info.id, text: text))
         }
     }
 
@@ -1678,6 +1737,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if let speculative {
             if active.choice == nil,
                 speculative.normalizedText == SkyfallVoice.normalizeText(active.info.text) {
+                speculative.answer.start(answerProgress(for: active))
                 // The tree may have moved while the user spoke.
                 if let result = await speculative.task.value {
                     precomputed = await refreshSpeculation(result, task: active.info.text)
@@ -1737,7 +1797,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 do {
                     decision = try await decide(
                         active.info.text, elements: elements, frontApp: frontApp,
-                        followUp: currentFollowUpContext(), timings: &timings
+                        followUp: currentFollowUpContext(), timings: &timings,
+                        answerProgress: answerProgress(for: active)
                     )
                 } catch {
                     fail(active, "cascade failed (\(error))")

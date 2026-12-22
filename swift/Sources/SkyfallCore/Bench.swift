@@ -487,6 +487,7 @@ public struct SpeedRun {
     public var actionMs: Double?
     public var pointerMs: Double?
     public var answerMs: Double?
+    public var firstTextMs: Double?
     public var doneMs: Double?
     public var acted: Bool
     public var modelFrames: UInt32
@@ -512,6 +513,7 @@ public struct SpeedRun {
             ("action_ms", opt(actionMs)),
             ("pointer_ms", opt(pointerMs)),
             ("answer_ms", opt(answerMs)),
+            ("first_text_ms", opt(firstTextMs)),
             ("done_ms", opt(doneMs)),
             ("acted", .bool(acted)),
             ("model_frames", .int(Int(modelFrames))),
@@ -565,7 +567,8 @@ func speedRun(_ run: Int, _ decision: Decision, ok: Bool, pointer: Bool) -> Spee
     }
     return SpeedRun(
         run: run, ok: ok, state: "preview", actionMs: total,
-        pointerMs: pointer ? total : nil, answerMs: decision.timings.answerMs, doneMs: nil,
+        pointerMs: pointer ? total : nil, answerMs: decision.timings.answerMs,
+        firstTextMs: decision.timings.firstTextMs, doneMs: nil,
         acted: false,
         modelFrames: decision.stage == .vision ? 1 : 0,
         modelCalls: {
