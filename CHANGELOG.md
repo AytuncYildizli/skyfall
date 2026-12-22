@@ -8,6 +8,9 @@
 - **Everyday wording:** commands work with "please", "thanks" or "!" after them.
   "Go to the next tab", "open another tab" and "open a new window" need no model, and
   "press 7, 8, 9" presses all three keys.
+- **Answers appear as they are written:** the first words of an answer show after
+  about 0.3 s instead of 2 s (M4 Pro, a question about a web page). The whole
+  answer takes as long as before.
 - **Settings in tabs:** General, Actions, Voice, Models and About replace the one
   long page.
 - **Models in Settings:** each model has its own Download, Pause, Resume and Remove.

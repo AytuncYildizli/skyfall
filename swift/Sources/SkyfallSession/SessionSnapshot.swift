@@ -26,6 +26,8 @@ public struct SessionSnapshot: Sendable {
     public var statusIsError: Bool = false
     public var target: TargetInfo?
     public var proposedAction: ProposedAction?
+    /// The answer so far while the model writes it; nil once it is finished.
+    public var partialAnswer: String?
     /// A confirmation is pending on the proposed action.
     public var confirming: Bool = false
     /// Exact action, target and app shown while confirming.
@@ -100,6 +102,7 @@ public struct SessionSnapshot: Sendable {
             statusText = nil
             statusIsError = false
             proposedAction = nil
+            partialAnswer = nil
             confirming = false
             confirmDetails = nil
             permission = nil
@@ -121,6 +124,11 @@ public struct SessionSnapshot: Sendable {
             self.target = target
         case let .proposedAction(action):
             proposedAction = action
+            partialAnswer = nil
+        case let .answerProgress(requestId, text):
+            // The model writes on after a stop: that text is nobody's.
+            guard request?.id == requestId, response == nil else { break }
+            partialAnswer = text
         case .confirmRequest:
             confirming = true
         case .confirmResolved:
@@ -131,6 +139,7 @@ public struct SessionSnapshot: Sendable {
             confirmDetails = details
         case let .responseDone(status):
             response = status
+            partialAnswer = nil
             responseDoneAt = Date()
             confirming = false
             confirmDetails = nil

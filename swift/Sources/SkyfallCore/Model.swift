@@ -90,6 +90,9 @@ public struct VerifyResult: Sendable {
     }
 }
 
+/// Receives the whole reply so far each time the model adds to it.
+public typealias ReplyProgress = @Sendable (String) -> Void
+
 public protocol Model: AnyObject {
     /// Backend name used in output.
     var name: String { get }
@@ -117,8 +120,12 @@ public protocol Model: AnyObject {
     func route(_ task: String) throws -> RouteDecision
     /// Free-form generation: one reply, capped at `maxTokens` tokens.
     func generate(_ prompt: String, maxTokens: Int) throws -> String
+    /// The same, passing the reply on while it is written.
+    func generate(_ prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String
     /// Vision conversation: answer `question` about the screenshot.
     func answer(image: URL, question: String) throws -> AnswerResult
+    /// The same, passing the answer on while it is written.
+    func answer(image: URL, question: String, progress: ReplyProgress?) throws -> AnswerResult
 
     /// Verification conversation: does clicking this element perform the
     /// request? The answer scores "yes" against "no".
@@ -145,6 +152,13 @@ extension Model {
     }
     public func answer(image: URL, question: String) throws -> AnswerResult {
         throw SkyfallError("answer is unsupported by \(name)")
+    }
+    // A backend that cannot stream gives the whole reply at the end.
+    public func generate(_ prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String {
+        try generate(prompt, maxTokens: maxTokens)
+    }
+    public func answer(image: URL, question: String, progress: ReplyProgress?) throws -> AnswerResult {
+        try answer(image: image, question: question)
     }
 
     public func verify(label: String, role: String, task: String) throws -> VerifyResult {
@@ -422,8 +436,8 @@ public enum ModelRequest {
     case ground(URL, target: String)
     case prepareRouter(appName: String?, summary: String)
     case route(String)
-    case generate(String, maxTokens: Int)
-    case answer(URL, question: String)
+    case generate(String, maxTokens: Int, progress: ReplyProgress?)
+    case answer(URL, question: String, progress: ReplyProgress?)
 
     /// Verification: does clicking this element perform the request?
     case verify(label: String, role: String, task: String)
@@ -643,18 +657,18 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
             } catch {
                 try? responses.send(.failed("\(error)"))
             }
-        case .generate(let prompt, let maxTokens):
+        case .generate(let prompt, let maxTokens, let progress):
             do {
                 guard let engine else { throw SkyfallError("engine not loaded") }
-                let text = try generateOn(engine: engine, prompt: prompt, maxTokens: maxTokens)
+                let text = try generateOn(engine: engine, prompt: prompt, maxTokens: maxTokens, progress: progress)
                 try? responses.send(.generated(text))
             } catch {
                 try? responses.send(.failed("\(error)"))
             }
-        case .answer(let image, let question):
+        case .answer(let image, let question, let progress):
             do {
                 guard let engine else { throw SkyfallError("engine not loaded") }
-                let result = try answerOn(engine: engine, image: image, question: question)
+                let result = try answerOn(engine: engine, image: image, question: question, progress: progress)
                 try? responses.send(.answered(result))
             } catch {
                 try? responses.send(.failed("\(error)"))
@@ -840,46 +854,53 @@ private func routeOn(engine: Engine, base: inout Session?, baseKey: inout String
         }
     }
 
-/// One free-form generation: greedy, capped at `maxTokens`.
-    private func generateOn(engine: Engine, prompt: String, maxTokens: Int) throws -> String {
-    let conversation = try engine.createConversation(maxOutputTokens: Int32(maxTokens))
-    let chunks = try conversation.sendStream(message: textMessage(prompt), context: "{}", maxOutputTokens: Int32(maxTokens))
-    var raw = ""
-    for chunk in chunks {
-        raw += try textFromMessage(chunk)
-    }
-    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
-/// One vision-answer conversation: the question plus the screenshot.
-private func answerOn(engine: Engine, image: URL, question: String) throws -> AnswerResult {
-    let imagePath = image.resolvingSymlinksInPath()
-    let conversation = try engine.createConversation(maxOutputTokens: ANSWER_MAX_OUTPUT_TOKENS)
-    let message = answerMessage(image: imagePath, question: question)
+/// One conversation turn: the trimmed reply and the time to its first text.
+private func converse(
+    engine: Engine, message: String, maxTokens: Int32, progress: ReplyProgress? = nil
+) throws -> AnswerResult {
+    let conversation = try engine.createConversation(maxOutputTokens: maxTokens)
     let started = DispatchTime.now()
     var firstTokenMs: Double?
     var raw = ""
-    for chunk in try conversation.sendStream(message: message, context: "{}", maxOutputTokens: ANSWER_MAX_OUTPUT_TOKENS) {
-        let text = try textFromMessage(chunk)
-        if !text.isEmpty {
-            if firstTokenMs == nil { firstTokenMs = elapsedMs(started) }
-            raw += text
+    var reply = ""
+    var failure: Error?
+    try conversation.sendStream(message: message, context: "{}", maxOutputTokens: maxTokens) { chunk in
+        do {
+            raw += try textFromMessage(chunk)
+        } catch {
+            failure = failure ?? error
         }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text != reply, failure == nil else { return }
+        reply = text
+        if firstTokenMs == nil { firstTokenMs = elapsedMs(started) }
+        progress?(text)
     }
-    raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    return AnswerResult(text: raw, firstTokenMs: firstTokenMs ?? 0, totalMs: elapsedMs(started))
+    if let failure { throw failure }
+    return AnswerResult(text: reply, firstTokenMs: firstTokenMs ?? 0, totalMs: elapsedMs(started))
 }
+
+/// One free-form generation: greedy, capped at `maxTokens`.
+private func generateOn(engine: Engine, prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String {
+    try converse(
+        engine: engine, message: textMessage(prompt), maxTokens: Int32(maxTokens), progress: progress
+    ).text
+}
+
+/// One vision-answer conversation: the question plus the screenshot.
+private func answerOn(engine: Engine, image: URL, question: String, progress: ReplyProgress?) throws -> AnswerResult {
+    try converse(
+        engine: engine, message: answerMessage(image: image.resolvingSymlinksInPath(), question: question),
+        maxTokens: ANSWER_MAX_OUTPUT_TOKENS, progress: progress
+    )
+}
+
 /// One vision-grounding conversation: thinking off, greedy, 40-token cap.
 private func groundOn(engine: Engine, image: URL, target: String) throws -> GroundPoint {
-    let imagePath = image.resolvingSymlinksInPath()
-    let conversation = try engine.createConversation(maxOutputTokens: GROUND_MAX_OUTPUT_TOKENS)
-    let message = groundMessage(image: imagePath, target: target)
-    let chunks = try conversation.sendStream(message: message, context: "{}", maxOutputTokens: GROUND_MAX_OUTPUT_TOKENS)
-    var raw = ""
-    for chunk in chunks {
-        raw += try textFromMessage(chunk)
-    }
-    raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let raw = try converse(
+        engine: engine, message: groundMessage(image: image.resolvingSymlinksInPath(), target: target),
+        maxTokens: GROUND_MAX_OUTPUT_TOKENS
+    ).text
     guard let (y, x) = groundPoint(raw) else {
         throw SkyfallError("unparseable ground output: \(raw.prefix(200))")
     }
@@ -1028,8 +1049,12 @@ public final class FfiModel: Model {
     }
 
     public func generate(_ prompt: String, maxTokens: Int) throws -> String {
+        try generate(prompt, maxTokens: maxTokens, progress: nil)
+    }
+
+    public func generate(_ prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String {
         _ = try ensureReady()
-        switch try request(.generate(prompt, maxTokens: maxTokens)) {
+        switch try request(.generate(prompt, maxTokens: maxTokens, progress: progress)) {
         case .generated(let text): return text
         case .failed(let error): throw SkyfallError(error)
         default: throw SkyfallError("unexpected FFI response")
@@ -1037,8 +1062,12 @@ public final class FfiModel: Model {
     }
 
     public func answer(image: URL, question: String) throws -> AnswerResult {
+        try answer(image: image, question: question, progress: nil)
+    }
+
+    public func answer(image: URL, question: String, progress: ReplyProgress?) throws -> AnswerResult {
         _ = try ensureReady()
-        switch try request(.answer(image, question: question)) {
+        switch try request(.answer(image, question: question, progress: progress)) {
         case .answered(let result): return result
         case .failed(let error): throw SkyfallError(error)
         default: throw SkyfallError("unexpected FFI response")

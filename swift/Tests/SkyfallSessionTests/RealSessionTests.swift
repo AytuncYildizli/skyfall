@@ -72,6 +72,17 @@ final class FakeModel: Model, @unchecked Sendable {
     func generate(_ prompt: String, maxTokens: Int) throws -> String {
         return generateQueue.isEmpty ? generateReply : generateQueue.removeFirst()
     }
+    /// A reply written in pieces: each is the whole text so far. `onPart` runs
+    /// after a piece was passed on.
+    var replyParts: [String] = []
+    var onPart: ((Int) -> Void)?
+    func generate(_ prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String {
+        for (index, part) in replyParts.enumerated() {
+            progress?(part)
+            onPart?(index)
+        }
+        return try generate(prompt, maxTokens: maxTokens)
+    }
     func answer(image: URL, question: String) throws -> AnswerResult {
         AnswerResult(text: generateReply, firstTokenMs: 0, totalMs: 0)
     }
@@ -226,6 +237,126 @@ final class FakeModel: Model, @unchecked Sendable {
         #expect(abs((action.point?.x ?? -1) - 1.0) < 0.001)
         #expect(abs((action.point?.y ?? -1) - 1.0) < 0.001)
         #expect(events.lastResponse() == .completed)
+    }
+
+    // MARK: Answers while they are written
+
+    private func answeringModel() -> FakeModel {
+        let model = FakeModel()
+        model.routeDecision = RouteDecision(route: .answer, p: 0.97)
+        model.replyParts = ["It", "It is", "It is a page"]
+        model.generateReply = "It is a page about pizza."
+        return model
+    }
+
+    private func answerTexts(_ events: [SessionEvent]) -> [String] {
+        events.compactMap { if case .answerProgress(_, let text) = $0 { text } else { nil } }
+    }
+
+    @Test("An answer is shown while it is written, then replaced by the finished one")
+    func answerProgress() async throws {
+        let (session, driver) = makeSession(model: answeringModel())
+        driver.answerUpdateMs = 0
+        let collector = startCollecting(session)
+
+        driver.submitRequest("what is this page about?")
+        try await collector.waitUntil { $0.lastResponse() != nil }
+
+        let events = collector.all
+        #expect(answerTexts(events) == ["It", "It is", "It is a page"])
+        #expect(events.lastProposedAction()?.text == "It is a page about pizza.")
+        #expect(events.lastResponse() == .completed)
+
+        var snapshot = SessionSnapshot()
+        var shown: [String] = []
+        for event in events {
+            snapshot.apply(event)
+            // The app takes a proposed action for the finished preview.
+            if let partial = snapshot.partialAnswer {
+                #expect(snapshot.proposedAction == nil)
+                if shown.last != partial { shown.append(partial) }
+            }
+        }
+        #expect(shown == ["It", "It is", "It is a page"])
+        #expect(snapshot.partialAnswer == nil)
+    }
+
+    @Test("Fast text does not redraw the card for every token")
+    func answerProgressIsPaced() async throws {
+        let (session, driver) = makeSession(model: answeringModel())
+        driver.answerUpdateMs = 60_000
+        let collector = startCollecting(session)
+
+        driver.submitRequest("what is this page about?")
+        try await collector.waitUntil { $0.lastResponse() != nil }
+
+        #expect(answerTexts(collector.all) == ["It"])
+        #expect(collector.all.lastProposedAction()?.text == "It is a page about pizza.")
+    }
+
+    @Test("Nothing more is shown after a stop, though the model writes on")
+    func answerStopped() async throws {
+        let model = answeringModel()
+        let (session, driver) = makeSession(model: model)
+        driver.answerUpdateMs = 0
+        model.onPart = { if $0 == 0 { session.cancelCurrentRequest() } }
+        let collector = startCollecting(session)
+
+        driver.submitRequest("what is this page about?")
+        try await collector.waitUntil { $0.lastResponse() != nil }
+
+        #expect(answerTexts(collector.all) == ["It"])
+        #expect(collector.all.lastProposedAction() == nil)
+        #expect(collector.all.lastResponse() == .cancelled)
+    }
+
+    @Test("An answer begun while the person speaks shows once their words are final")
+    func speculativeAnswerProgress() async throws {
+        let model = answeringModel()
+        let reached = DispatchSemaphore(value: 0)
+        let goOn = DispatchSemaphore(value: 0)
+        model.onPart = { if $0 == 1 { reached.signal(); _ = goOn.wait(timeout: .now() + 10) } }
+        let (session, driver) = makeSession(model: model)
+        driver.frontAppOverride = FrontAppInfo(name: "Safari", bundleId: "com.apple.Safari")
+        driver.speculativeDecide = true
+        driver.answerUpdateMs = 0
+        let collector = startCollecting(session)
+
+        // Only a request that starts with a verb is decided early.
+        let question = "show me what this page is about"
+        driver.handleDecodedPartial(question, decodeMs: 1, started: 0)
+        driver.handleDecodedPartial(question, decodeMs: 1, started: 1)
+        try await collector.waitUntil { _ in reached.wait(timeout: .now()) == .success }
+        // Two pieces exist; the person is still speaking.
+        #expect(answerTexts(collector.all).isEmpty)
+
+        driver.submitRequest(question)
+        // The text so far appears while the model is still held up.
+        try await collector.waitUntil { self.answerTexts($0) == ["It is"] }
+        #expect(collector.all.lastProposedAction() == nil)
+        goOn.signal()
+        try await collector.waitUntil { $0.lastResponse() != nil }
+
+        #expect(driver.timeline?.speculation == "hit")
+        #expect(answerTexts(collector.all) == ["It is", "It is a page"])
+        #expect(collector.all.lastProposedAction()?.text == "It is a page about pizza.")
+    }
+
+    @Test("Text of another request, or after the end, is not shown")
+    func strayAnswerText() {
+        var snapshot = SessionSnapshot()
+        snapshot.apply(.requestStarted(id: "2", text: "what is this?"))
+        snapshot.apply(.answerProgress(requestId: "1", text: "old"))
+        #expect(snapshot.partialAnswer == nil)
+        snapshot.apply(.answerProgress(requestId: "2", text: "new"))
+        #expect(snapshot.partialAnswer == "new")
+        snapshot.apply(.requestStarted(id: "3", text: "and this?"))
+        #expect(snapshot.partialAnswer == nil)
+        snapshot.apply(.answerProgress(requestId: "3", text: "half an"))
+        snapshot.apply(.responseDone(.cancelled))
+        #expect(snapshot.partialAnswer == nil)
+        snapshot.apply(.answerProgress(requestId: "3", text: "late"))
+        #expect(snapshot.partialAnswer == nil)
     }
 
     // MARK: Cancellation
