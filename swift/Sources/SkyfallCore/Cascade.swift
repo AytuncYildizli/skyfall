@@ -1531,7 +1531,7 @@ private func decideStages(
                 timings: timings, note: note
             )
             result.route = route?.rawValue
-            result.actions = [.ask(question: "Did you mean \(phrase)? Reply yes or no.")]
+            result.actions = [.ask(question: unsureQuestion(args.task))]
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
         return try routeTurn(
@@ -1548,7 +1548,7 @@ private func decideStages(
             task: args.task, stage: .model, element: nil, click: nil, p: nil,
             timings: timings, note: note
         )
-        result.actions = [.ask(question: "Did you mean \(phrase)? Reply yes or no.")]
+        result.actions = [.ask(question: unsureQuestion(args.task))]
         return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
     }
 }
@@ -1657,7 +1657,7 @@ func routeTurn(
             if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
-        var missed = ask("Which element did you mean? Reply yes or no.")
+        var missed = ask("Which element did you mean?")
         missed.visionSkipped = args.noVision && namesVisibleTarget(args.task)
         return missed
     case .press:
@@ -1707,7 +1707,7 @@ func routeTurn(
             result.actions = [.press(combo)]
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
-        return ask("Which keys? Reply yes or no.")
+        return ask("Which keys?")
     case .type:
         // Typing: the payload gate and the field target. A request that only
         // mentions a field ("focus the search field") carries no text to
@@ -1756,7 +1756,7 @@ func routeTurn(
             result.actions = [.click(element: target, x: target.center.x, y: target.center.y)]
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
-        return ask("Which field did you mean? Reply yes or no.")
+        return ask("Which field did you mean?")
     case .scroll:
         var direction: Direction?
         for word in words(args.task) where word == "up" || word == "down" {
@@ -1776,7 +1776,7 @@ func routeTurn(
         if let direction {
             result.actions = [.scroll(direction: direction, amount: 1, at: nil)]
         } else {
-            return ask("Scroll up or down? Reply yes or no.")
+            return ask("Scroll up or down?")
         }
         return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
     case .open:
@@ -1805,7 +1805,7 @@ func routeTurn(
                 result.actions = quitSteps(for: name, frontApp: frontApp)
                 return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
             }
-            return ask("Which app did you mean? Reply yes or no.")
+            return ask("Which app did you mean?")
         }
         var names = openNameTokens(rest)
         if names.isEmpty { names = [rest] }
@@ -1839,7 +1839,7 @@ func routeTurn(
         if firstUnresolved == nil, !apps.isEmpty {
             result.actions = apps.map { .open(app: $0) }
         } else {
-            return ask("Did you mean \(firstUnresolved ?? args.task)? Reply yes or no.")
+            return ask(unsureQuestion(args.task))
         }
         return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
     case .answer:
@@ -1856,7 +1856,7 @@ func routeTurn(
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
         guard !args.noVision else {
-            var blind = ask("What is on this page? Reply yes or no.")
+            var blind = ask("What is on this page?")
             blind.visionSkipped = true
             return blind
         }
@@ -1911,7 +1911,7 @@ func routeTurn(
         result.actions = [.decline(reason: reason.isEmpty ? "Nothing on this screen matches \(phrase)." : reason)]
         return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
     case .ask:
-        return ask("Did you mean \(phrase)? Reply yes or no.")
+        return ask(unsureQuestion(args.task))
     }
 }
 
@@ -1983,8 +1983,8 @@ func baseDecision(
 func askQuestion(task: String) -> String {
     let phrase = normalizePhrase(task)
     return phrase.isEmpty
-        ? "What did you mean? Reply yes or no."
-        : "Did you mean \(phrase)? Reply yes or no."
+        ? "What did you mean?"
+        : unsureQuestion(task)
 }
 
 func finish(

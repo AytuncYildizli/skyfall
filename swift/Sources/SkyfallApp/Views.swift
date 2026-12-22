@@ -356,17 +356,20 @@ struct TargetChipView: View {
 public struct SkyfallCardView: View {
     public var snapshot: SessionSnapshot
     public var confirm: () -> Void = {}
+    public var answer: (Bool) -> Void = { _ in }
     public var cancel: () -> Void = {}
     public var undo: () -> Void = {}
     public var onStop: () -> Void = {}
 
     public init(
         snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
+        answer: @escaping (Bool) -> Void = { _ in },
         cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {},
         onStop: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
         self.confirm = confirm
+        self.answer = answer
         self.cancel = cancel
         self.undo = undo
         self.onStop = onStop
@@ -389,7 +392,7 @@ public struct SkyfallCardView: View {
             // The proposed action's own body: the answer reply, the decline
             // reason, the clarification question. Point-borne kinds (click,
             // press, type, scroll, open) live on the pointer overlay.
-            ActionBodyView(action: snapshot.proposedAction, confirm: confirm, cancel: cancel)
+            ActionBodyView(action: snapshot.proposedAction, answer: answer)
 
             if snapshot.confirming {
                 ConfirmStripView(
@@ -511,12 +514,11 @@ private struct CardArrow: View {
 }
 
 /// The proposed action's body inside the card: the answer reply, the decline
-/// reason, or the clarification question with Yes/No. Point-borne kinds show
+/// reason, or the clarification question, with Yes/No when those answer it. Point-borne kinds show
 /// nothing here (the pointer overlay carries them).
 struct ActionBodyView: View {
     var action: ProposedAction?
-    var confirm: () -> Void
-    var cancel: () -> Void
+    var answer: (Bool) -> Void
 
     var body: some View {
         switch action?.kind {
@@ -524,6 +526,8 @@ struct ActionBodyView: View {
             ActionBodyRow(icon: "text.bubble", text: action?.text ?? "")
         case .some(.decline):
             ActionBodyRow(icon: "hand.raised", text: action?.text ?? "")
+        case .some(.ask) where !isYesNoQuestion(action?.question ?? ""):
+            ActionBodyRow(icon: "questionmark.circle", text: action?.question ?? "")
         case .some(.ask):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "questionmark.circle")
@@ -534,12 +538,12 @@ struct ActionBodyView: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("No", action: cancel)
+                Button("No") { answer(false) }
                     .buttonStyle(.plain)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Answer no")
-                Button(action: confirm) {
+                Button { answer(true) } label: {
                     Text("Yes")
                         .font(.callout.weight(.medium))
                         .padding(.horizontal, 12)

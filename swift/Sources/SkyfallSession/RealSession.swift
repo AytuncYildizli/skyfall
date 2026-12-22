@@ -17,6 +17,14 @@ import SkyfallVoice
 // ---------------------------------------------------------------------------
 
 /// One in-flight request's mutable state (request pipeline + live plan).
+/// "There are 28 controls called X": what the answer goes on with.
+struct PendingChoice: Sendable {
+    let label: String
+    let request: String
+    /// The steps already done when the question came up.
+    let history: [String]
+}
+
 final class ActiveRequest: @unchecked Sendable {
     let info: RequestInfo
     let cancelled = CancelFlag()
@@ -59,11 +67,17 @@ final class ActiveRequest: @unchecked Sendable {
     /// A preview-only request (the onboarding practice request) shows the
     /// proposed action and completes without executing it, even in live mode.
     let previewOnly: Bool
+    /// The question this request answers by naming one of several controls.
+    let choice: PendingChoice?
+    /// What is to be done: the request's text, or for an answer the request
+    /// that led to the question.
+    var goal: String { choice?.request ?? info.text }
 
-    init(info: RequestInfo, previewOnly: Bool = false) {
+    init(info: RequestInfo, previewOnly: Bool = false, choice: PendingChoice? = nil) {
         self.info = info
         self.previewOnly = previewOnly
-        self.currentTaskText = info.text
+        self.choice = choice
+        self.currentTaskText = choice?.request ?? info.text
     }
 
     func withLock<T>(_ body: (ActiveRequest) -> T) -> T {
@@ -428,6 +442,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The element a pending "Did you mean <label>?" ask proposes: "yes"
     /// clicks it. Nil for asks with nothing concrete to accept.
     private var pendingAskLabel: String?
+    /// Set when the pending ask is about controls with the same name.
+    private var pendingChoice: PendingChoice?
     /// The target chip last sent: a thumbnail capture that lands late must not
     /// overwrite a newer chip for a different target.
     private var currentTarget: TargetInfo?
@@ -644,8 +660,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 speculativeJob?.task.cancel()
                 speculativeJob = nil
                 heldFragment = nil
-                pendingAsk = nil
-                pendingAskLabel = nil
+                clearQuestionLocked()
             }
             send(.inputLevel(0))
             send(.state(.micMuted))
@@ -1220,7 +1235,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             cancelCurrentRequest()
             // A stop word can arrive with no request in flight (barge-in
             // before any submit): seal here or the timeline never closes.
-            withLock { sealTimelineLocked(reason: "stop") }
+            withLock {
+                clearQuestionLocked()
+                sealTimelineLocked(reason: "stop")
+            }
             return
         }
         // A yes/no answer to a pending confirmation or ask is the answer,
@@ -1297,7 +1315,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             vadDebugLog("final: filler dropped (\(stripped))")
             return
         }
-        if RequestGate.isFragment(stripped) {
+        // "The Owala cup" is no whole request, but it is a whole answer.
+        let answers = withLock { pendingChoice != nil } && namesChoice(stripped)
+        if !answers, RequestGate.isFragment(stripped) {
             holdFragment(stripped)
             return
         }
@@ -1391,25 +1411,70 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // A spoken yes goes through the voice path: it confirms
             // reversible actions only (round 12), never the hardware one.
             if negative { cancelCurrentRequest() } else { _ = confirmPendingRequestByVoice() }
-            withLock { pendingAsk = nil; pendingAskLabel = nil }
+            withLock { clearQuestionLocked() }
             return true
         }
-        // An answer to an ask: "yes" accepts what it proposed, "no" drops it.
-        // Either way the user hears back.
-        let label = withLock { () -> String? in
-            let label = pendingAskLabel
-            pendingAsk = nil
-            pendingAskLabel = nil
-            return label
+        return answerQuestion(yes: !negative)
+    }
+
+    /// "Yes" accepts what the pending ask proposed, "no" drops it, spoken or
+    /// clicked. Either way the user hears back.
+    @discardableResult
+    public func answerQuestion(yes: Bool) -> Bool {
+        let (asked, label, choosing) = withLock { () -> (Bool, String?, Bool) in
+            let state = (pendingAsk != nil && request == nil, pendingAskLabel, pendingChoice != nil)
+            // "Yes" names none of the controls: that question stays open.
+            if state.0, !(yes && state.2) { clearQuestionLocked() }
+            return state
         }
-        if negative {
-            send(.statusText("Okay, cancelled. Say the request again."))
-        } else if let label {
+        guard asked else { return false }
+        if yes, choosing {
+            send(.statusText("Say the name next to the one you mean."))
+        } else if yes, let label {
             submitRequest("click \(label)")
         } else {
-            send(.statusText("Say the whole request again, for example \u{201C}open Safari\u{201D}."))
+            let reply = yes
+                ? "Say the whole request again, for example \u{201C}open Safari\u{201D}."
+                : "Okay, cancelled. Say the request again."
+            // In place of the question, so its buttons are gone too.
+            send(.proposedAction(ProposedAction(
+                action: .decline(reason: reply), p: nil, stage: .rule, needsConfirmation: false
+            )))
+            send(.statusText(reply))
         }
         return true
+    }
+
+    private func clearQuestionLocked() {
+        pendingAsk = nil
+        pendingAskLabel = nil
+        pendingChoice = nil
+    }
+
+    /// An ask's question stays pending: the next final may be its answer,
+    /// not a new request (round 10b item 1).
+    private func noteQuestion(_ question: String, label: String?, goal: String, history: [String]) {
+        withLock {
+            pendingAsk = question
+            pendingAskLabel = label.flatMap { question.hasPrefix("Did you mean \($0)?") ? $0 : nil }
+            pendingChoice = twinLabel(inQuestion: question).map {
+                PendingChoice(label: $0, request: goal, history: history)
+            }
+        }
+    }
+
+    /// The decision for an answer that names one of several controls.
+    private func decideChoice(_ choice: PendingChoice, answer: String, elements: [Element]) -> Decision {
+        switch twinNamed(answer, label: choice.label, in: elements) {
+        case .chosen(let element):
+            return chosenDecision(element, request: choice.request, goesOn: !choice.history.isEmpty)
+        case .unclear(let question):
+            return Decision(task: choice.request, stage: .rule, actions: [.ask(question: question)])
+        case .gone:
+            return Decision(task: choice.request, stage: .rule, actions: [.decline(
+                reason: "\u{201C}\(choice.label)\u{201D} is no longer on screen. Say the whole request again."
+            )])
+        }
     }
 
     // MARK: Requests
@@ -1428,7 +1493,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if request != nil { return nil }
             let active = ActiveRequest(
                 info: RequestInfo(id: UUID().uuidString, text: trimmed),
-                previewOnly: previewOnly
+                previewOnly: previewOnly,
+                choice: namesChoice(trimmed) ? pendingChoice : nil
             )
             request = active
             undoState = nil
@@ -1437,15 +1503,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let started = self.timeline ?? UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
             self.timeline = started
             let candidate = speculativeJob
-            let matching = candidate.flatMap {
+            let matching = active.choice != nil ? nil : candidate.flatMap {
                 $0.normalizedText == SkyfallVoice.normalizeText(trimmed) ? $0 : nil
             }
             speculativeJob = nil
             if speculativeDecide { started.speculation = matching == nil ? "miss" : "pending" }
             started.noteDecisionStart(at: started.mark(matching?.startedAt ?? uptimeMs()))
             // A new request replaces a pending ask (round 10b item 1).
-            self.pendingAsk = nil
-            self.pendingAskLabel = nil
+            self.clearQuestionLocked()
             self.vadDebugLog("submit: \(trimmed.prefix(40))")
             return (active, candidate)
         }) else {
@@ -1553,7 +1618,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var precomputed: SpeculativeResult?
         var discardedDecision: Decision?
         if let speculative {
-            if speculative.normalizedText == SkyfallVoice.normalizeText(active.info.text) {
+            if active.choice == nil,
+                speculative.normalizedText == SkyfallVoice.normalizeText(active.info.text) {
                 // The tree may have moved while the user spoke.
                 if let result = await speculative.task.value {
                     precomputed = await refreshSpeculation(result, task: active.info.text)
@@ -1607,14 +1673,18 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             ]))
 
             let frontApp = frontAppInfo(for: target)
-            do {
-                decision = try await decide(
-                    active.info.text, elements: elements, frontApp: frontApp,
-                    followUp: currentFollowUpContext(), timings: &timings
-                )
-            } catch {
-                fail(active, "cascade failed (\(error))")
-                return
+            if let choice = active.choice {
+                decision = decideChoice(choice, answer: active.info.text, elements: elements)
+            } else {
+                do {
+                    decision = try await decide(
+                        active.info.text, elements: elements, frontApp: frontApp,
+                        followUp: currentFollowUpContext(), timings: &timings
+                    )
+                } catch {
+                    fail(active, "cascade failed (\(error))")
+                    return
+                }
             }
             frontAppNameForContext = frontApp?.name
         }
@@ -1634,7 +1704,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // window ("give it a star") can resolve against it.
         withLock {
             followUpRecord = FollowUpRecord(
-                task: active.info.text,
+                task: active.choice == nil ? active.info.text : active.goal + " " + active.info.text,
                 targetLabel: decision.element?.label ?? Self.followUpTargetLabel(decision),
                 targetApp: frontAppNameForContext ?? (target.pid > 0 ? target.appName : nil),
                 atMs: uptimeMs()
@@ -1650,7 +1720,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // The router places a request in one step; "create a note that says
         // milk" is several, and it gives up on it. In live mode the planner
         // gets to look for a first step before the person is asked.
-        if liveMode, !active.previewOnly,
+        if liveMode, !active.previewOnly, active.choice == nil,
             let step = await firstPlannedStep(active, after: decision, target: target) {
             decision = step
         }
@@ -1659,7 +1729,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // "yes" may confirm reversible actions only.
         let cascadeIrreversible = decision.needsConfirmation
             || (decision.actions.first.map {
-                liveActionIsIrreversible($0, task: active.info.text, frontAppName: target.appName)
+                liveActionIsIrreversible($0, task: active.goal, frontAppName: target.appName)
             } ?? false)
         if !decision.needsConfirmation, let firstAction = decision.actions.first {
             switch firstAction {
@@ -1671,14 +1741,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 break
             }
         }
-        // An ask's question stays pending: the next yes/no final is its
-        // answer, not a new request (round 10b item 1).
         if case .ask(let question)? = decision.actions.first {
-            let label = decision.element?.label
-            withLock {
-                pendingAsk = question
-                pendingAskLabel = label.flatMap { question.hasPrefix("Did you mean \($0)?") ? $0 : nil }
-            }
+            noteQuestion(
+                question, label: decision.element?.label, goal: active.goal,
+                history: active.choice?.history ?? []
+            )
         }
         if checkCancelled() { return }
 
@@ -1734,10 +1801,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.expectedAppName = target.appName
                 $0.expectedPid = target.pid
                 $0.actionCount = 0
-                $0.currentTaskText = active.info.text
+                $0.currentTaskText = active.goal
                 $0.continuationText = continuationRemainder(decision)
                 $0.screenFollowUp = decision.stage != .rule || decision.isFirstPart
-                $0.performedSummaries = []
+                $0.performedSummaries = active.choice?.history ?? []
                 $0.lastActionSignature = nil
                 $0.lastAction = nil
                 $0.lastStepChanged = nil
@@ -2857,7 +2924,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func beginScreenFollowUp(_ active: ActiveRequest) async -> LiveRunOutcome? {
         let snapshot = active.withLock {
             (
-                goal: $0.info.text, history: $0.performedSummaries,
+                goal: $0.goal, history: $0.performedSummaries,
                 last: $0.lastActionSignature, changed: $0.lastStepChanged
             )
         }
@@ -2894,12 +2961,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.statusText(actionSummary(first)))
             return .done
         case .ask(let question):
-            withLock {
-                pendingAsk = question
-                pendingAskLabel = decision.element.flatMap {
-                    question.hasPrefix("Did you mean \($0.label)?") ? $0.label : nil
-                }
-            }
+            noteQuestion(
+                question, label: decision.element?.label, goal: snapshot.goal, history: snapshot.history
+            )
             send(.proposedAction(ProposedAction(
                 action: first, p: decision.p, stage: decision.stage,
                 needsConfirmation: false
@@ -2970,7 +3034,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.statusText("Stopped — \(reason). Try again?"))
             send(.proposedAction(ProposedAction(
                 kind: .ask, p: nil, needsConfirmation: false, stage: .rule,
-                question: "The screen changed (\(reason)). Should I try again?"
+                question: "The screen changed (\(reason)). Say the request again to retry."
             )))
             withLock { sealTimelineLocked(reason: "live-verify-failed", force: true) }
             finish(active, .cancelled)
@@ -3119,8 +3183,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             speculativeJob = nil
             heldFragment = nil
             audioEnded = false
-            pendingAsk = nil
-            pendingAskLabel = nil
+            clearQuestionLocked()
             followUpRecord = nil
         }
         await resetVoiceSession()

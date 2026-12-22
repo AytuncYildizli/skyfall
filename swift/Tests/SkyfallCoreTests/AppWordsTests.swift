@@ -626,8 +626,8 @@ private var safariPage: [Element] {
         return
     }
     #expect(!question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    #expect(question.hasPrefix("Did you mean "))
-    #expect(question.hasSuffix("Reply yes or no."))
+    #expect(question.contains("Share that one with Dana") && question.hasSuffix("say it another way?"))
+    #expect(!isYesNoQuestion(question))
 }
 
 @Test func weakFinderWordsYieldToTheScreenInFront() {

@@ -148,6 +148,7 @@ final class PanelController {
         let cardView = SkyfallCardView(
             snapshot: SessionSnapshot(),
             confirm: { PanelController.confirmRequested?() },
+            answer: { PanelController.answerRequested?($0) },
             cancel: { PanelController.cancelRequested?() },
             undo: { PanelController.undoRequested?() },
             onStop: { PanelController.stopRequested?() }
@@ -187,6 +188,7 @@ final class PanelController {
     static var stopRequested: (() -> Void)?
     static var revealRequested: (() -> Void)?
     static var confirmRequested: (() -> Void)?
+    static var answerRequested: ((Bool) -> Void)?
     static var cancelRequested: (() -> Void)?
     static var resumeRequested: (() -> Void)?
     static var undoRequested: (() -> Void)?
@@ -1093,6 +1095,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.stopRequested = { [weak self] in self?.stopRequest() }
         PanelController.revealRequested = { [weak self] in self?.revealTarget() }
         PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
+        PanelController.answerRequested = { [weak self] in self?.answerQuestion(yes: $0) }
         PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }
         PanelController.resumeRequested = { [weak self] in self?.resumeAction() }
         PanelController.undoRequested = { [weak self] in self?.undoAction() }
@@ -1332,6 +1335,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = session?.confirmPendingRequest()
     }
 
+    private func answerQuestion(yes: Bool) {
+        session?.answerQuestion(yes: yes)
+    }
+
     private func resumeAction() {
         session?.resumeLiveRequest()
     }
@@ -1363,6 +1370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let card = SkyfallCardView(
             snapshot: snapshot,
             confirm: { [weak self] in self?.confirmAction() },
+            answer: { [weak self] in self?.answerQuestion(yes: $0) },
             cancel: { [weak self] in self?.session?.cancelCurrentRequest() },
             undo: { [weak self] in self?.undoAction() },
             onStop: { [weak self] in self?.stopRequest() }

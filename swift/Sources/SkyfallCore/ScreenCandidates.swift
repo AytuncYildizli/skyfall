@@ -164,10 +164,6 @@ enum TwinChoice {
     case ambiguous(Int)
 }
 
-func twinQuestion(_ element: Element, count: Int) -> String {
-    "There are \(count) controls called \u{201C}\(element.label)\u{201D}. Which one did you mean?"
-}
-
 /// How far a control is from a label: the empty space between them, plus how
 /// far it sits off the label's line. In a tight list the next row's button is
 /// only a few points further away, but half a row off the line.
@@ -177,13 +173,22 @@ private func distance(_ a: Element, _ b: Element) -> Double {
     return (dx * dx + dy * dy).squareRoot() + abs(a.center.y - b.center.y) / 2
 }
 
+private func overlapsColumn(_ a: Element, _ b: Element) -> Bool { a.x < b.x + b.width && b.x < a.x + a.width }
+
+/// Cards side by side: both buttons are on one line, about equally far from
+/// the name, but only one of them is in its column.
+private func isOnlyOneInColumn(_ best: Element, over next: Element, for row: Element) -> Bool {
+    overlapsColumn(best, row) && !overlapsColumn(next, row)
+        && abs(best.center.y - next.center.y) < min(best.height, next.height) / 2
+}
+
 /// The twins by how well they fit a label, the best first. In a list of cards
 /// each name stands above its own button, and may well be closer to the button
 /// of the card before: unless that one is much closer, the next one down is
 /// meant.
 private func ranked(_ twins: [Element], for row: Element) -> [(index: Int, distance: Double)] {
     var near = twins.indices.map { (index: $0, distance: distance(twins[$0], row)) }.sorted { $0.distance < $1.distance }
-    func sharesColumn(_ twin: Element) -> Bool { twin.x < row.x + row.width && row.x < twin.x + twin.width }
+    func sharesColumn(_ twin: Element) -> Bool { overlapsColumn(twin, row) }
     let first = twins[near[0].index]
     guard first.y + first.height <= row.y, sharesColumn(first),
         let below = near.firstIndex(where: { twins[$0.index].y >= row.y + row.height && sharesColumn(twins[$0.index]) }),
@@ -224,7 +229,8 @@ func settleTwin(_ picked: Element, in elements: [Element], task: String) -> Twin
         let near = ranked(twins, for: row)
         // Equally close to two of them, or two rows that point at different
         // ones: the request does not say.
-        guard near.count == 1 || near[1].distance - near[0].distance >= twinMargin,
+        guard near.count == 1 || near[1].distance - near[0].distance >= twinMargin
+                || isOnlyOneInColumn(twins[near[0].index], over: twins[near[1].index], for: row),
             choice.map({ $0.index == near[0].index }) ?? true
         else { return .ambiguous(twins.count) }
         choice = (near[0].index, row)

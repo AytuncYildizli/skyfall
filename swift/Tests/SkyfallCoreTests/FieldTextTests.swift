@@ -155,6 +155,24 @@ private final class SilentModel: Model, @unchecked Sendable {
         #expect(settled("Add the headphones to the cart", page, page[1]) == nil)
     }
 
+    /// A grid like a shop's results: the next card's button is a few points
+    /// further from a name than its own.
+    @Test("In a grid of cards the button in the name's column is meant")
+    func grid() {
+        let page = (0..<3).flatMap { row in
+            ["Red", "Blue", "Green"].enumerated().flatMap { index, color in
+                [Element(id: "\(color) \(row)", role: "AXLink", label: "\(color) mug \(row)", x: 100 + Double(index) * 213, y: 100 + Double(row) * 520, width: 195, height: 50, enabled: true),
+                 Element(id: "add \(color) \(row)", role: "AXButton", label: "Add to cart", x: 100 + Double(index) * 213, y: 320 + Double(row) * 520, width: 195, height: 24, enabled: true)]
+            }
+        }
+        for color in ["Red", "Blue", "Green"] {
+            for row in 0..<3 {
+                #expect(settled("Add the \(color) mug \(row) to the cart", page, page[1])?.id == "add \(color) \(row)")
+            }
+        }
+        #expect(settled("Add the blue mug to the cart", page, page[1]) == nil)
+    }
+
     @Test("A caption right under its button keeps that button")
     func captions() {
         let page = ["Red", "Blue", "Green"].enumerated().flatMap { index, name in

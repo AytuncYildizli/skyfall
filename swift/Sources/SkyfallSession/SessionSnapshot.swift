@@ -59,6 +59,8 @@ public struct SessionSnapshot: Sendable {
         if request == nil { return false }
         if confirming || paused { return true }
         guard let responseDoneAt else { return true }
+        // A question waits for its answer.
+        let linger = proposedAction?.kind == .ask ? max(linger, 30) : linger
         return now.timeIntervalSince(responseDoneAt) < linger
     }
 

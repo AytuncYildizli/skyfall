@@ -72,6 +72,7 @@ let package = Package(
         .testTarget(name: "SkyfallVoiceTests", dependencies: ["SkyfallVoice", "SherpaLayoutProbe"]),
         .testTarget(name: "SkyfallTaskBenchTests", dependencies: ["SkyfallTaskBench"]),
         .testTarget(name: "SkyfallSessionTests", dependencies: ["SkyfallSession"]),
+        .testTarget(name: "SkyfallAppTests", dependencies: ["SkyfallApp"]),
     .testTarget(
         name: "SkyfallOnboardingTests",
         dependencies: ["SkyfallOnboarding"]

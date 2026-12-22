@@ -955,8 +955,8 @@ final class RouteTestModel: Model, @unchecked Sendable {
     @Test("Round 11b: an ask always carries a question the user can answer")
     func askAlwaysCarriesAQuestion() throws {
         #expect(askQuestion(task: "weather forecast")
-            == "Did you mean weather forecast? Reply yes or no.")
-        #expect(askQuestion(task: "") == "What did you mean? Reply yes or no.")
+            == unsureQuestion("weather forecast"))
+        #expect(askQuestion(task: "") == "What did you mean?")
 
         // finish fixes an empty ask at the one point every decision passes.
         let empty = finish(
@@ -967,7 +967,7 @@ final class RouteTestModel: Model, @unchecked Sendable {
             Issue.record("finish should keep the ask")
             return
         }
-        #expect(question == "Did you mean weather forecast? Reply yes or no.")
+        #expect(question == unsureQuestion("weather forecast"))
 
         // A real question passes through untouched.
         let real = finish(

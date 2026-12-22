@@ -12,6 +12,12 @@
   reported requests with two parts as done after the first.
 - **Fix:** on a page of cards with the button under each name, a request that
   names one of them clicked the button of the card above.
+- **Questions:** of several controls with one name, saying the name next to
+  the one you mean ("the black one") now finishes the request. Before, it was
+  taken for a new request.
+- **Fix:** the No and Yes buttons under a question did nothing. They now do the
+  same as saying it, and only questions that yes or no can answer have them.
+  The question stays on the card for 30 seconds instead of 4.
 - **Benchmark:** `skyfall bench tasks --after-another` runs every task right
   after another request.
 

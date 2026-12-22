@@ -29,6 +29,9 @@ public protocol SessionDriver: AnyObject {
     /// are refused.
     @discardableResult
     func confirmPendingRequestByVoice() -> Bool
+    /// Yes or no to the question on the card; false when none is open.
+    @discardableResult
+    func answerQuestion(yes: Bool) -> Bool
     /// Stop everything now (releases held inputs; works during inference).
     func globalStop()
     /// Resume a paused live request (explicit user action only).
@@ -45,6 +48,8 @@ public extension SessionDriver {
     func confirmPendingRequest() -> Bool { false }
     @discardableResult
     func confirmPendingRequestByVoice() -> Bool { false }
+    @discardableResult
+    func answerQuestion(yes: Bool) -> Bool { false }
     func globalStop() { cancelCurrentRequest() }
     func resumeLiveRequest() {}
     @discardableResult
@@ -124,6 +129,12 @@ public final class SkyfallSession: @unchecked Sendable {
     @discardableResult
     public func confirmPendingRequestByVoice() -> Bool {
         driver?.confirmPendingRequestByVoice() ?? false
+    }
+
+    /// Yes or no to the question on the card.
+    @discardableResult
+    public func answerQuestion(yes: Bool) -> Bool {
+        driver?.answerQuestion(yes: yes) ?? false
     }
 
     /// Stop immediately, releasing any held inputs (works during inference).
