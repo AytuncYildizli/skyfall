@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.7 — 2026-12-23
 
 - **Fix (closing):** "close this tab please", "close that tab" and "close this
   window" could quit the whole app. They now close the tab or window, and a name
