@@ -27,9 +27,18 @@ public enum AccessibilityAccess {
         // The literal is the C constant kAXTrustedCheckOptionPrompt; importing
         // it as a var would trip Swift 6's shared-mutable-state check.
         var options: [CFString: Any] = ["AXTrustedCheckOptionPrompt" as CFString: prompt]
-        if #available(macOS 27.3, *) {
-            options[kAXTrustedCheckOptionTargetBundleIdentifier] = kAXTrustedCheckTargetAllApplications
+        if let target = systemConstant("kAXTrustedCheckOptionTargetBundleIdentifier"),
+            let allApps = systemConstant("kAXTrustedCheckTargetAllApplications") {
+            options[target] = allApps
         }
         return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
+    /// A CFString constant of the running macOS, or nil before 27.3. Looked up
+    /// by name because the SDKs before Xcode 27.3 do not declare it.
+    static func systemConstant(_ name: String) -> CFString? {
+        // -2 is RTLD_DEFAULT, a macro Swift does not import.
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
+        return symbol.load(as: Optional<Unmanaged<CFString>>.self)?.takeUnretainedValue()
     }
 }
