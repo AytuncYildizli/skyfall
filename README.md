@@ -200,7 +200,7 @@ skyfall act "<task>" [--tree-file] [--image] [--threshold] [--no-vision]
 skyfall act --tasks-file tasks.txt --json # one warm model for a batch
 skyfall bench everyday [--json] [--out PATH]
 skyfall bench speed --runs N --seed 1
-skyfall bench tasks [--split dev|test|heldout|fresh] [--only ID] [--verbose] [--out PATH]
+skyfall bench tasks [--split dev|test|heldout|fresh] [--only ID] [--after-another] [--verbose] [--out PATH]
 ```
 
 ## Decision cascade

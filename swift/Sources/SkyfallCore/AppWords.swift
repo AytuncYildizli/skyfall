@@ -191,9 +191,32 @@ func inPageRequest(_ task: String, elements: [Element]) -> Bool {
     }
 }
 
-/// True when the request points back at something already decided.
+/// Words that introduce text to write: what follows is quoted, so an "it" in
+/// there refers to nothing on screen.
+let QUOTING_WORDS: Set<String> = ["say", "says", "saying", "called", "named", "titled"]
+
+/// Words that "that" can follow and still point back ("reply to that one").
+let REFERENCE_PREPOSITIONS: Set<String> = [
+    "about", "at", "by", "for", "from", "in", "into", "of", "on", "onto", "to", "with",
+]
+
+/// True when the request points back at something already decided. "That" in
+/// "the note that says milk" and "this" in "the total on this invoice" do not.
 public func isFollowUpReference(_ task: String) -> Bool {
-    appTokens(task).contains { FOLLOW_UP_PRONOUNS.contains($0) }
+    let tokens = appTokens(task)
+    let quote = tokens.dropFirst().firstIndex { QUOTING_WORDS.contains($0) } ?? tokens.count
+    return tokens.indices.prefix(quote).contains { index in
+        guard FOLLOW_UP_PRONOUNS.contains(tokens[index]) else { return false }
+        let next = index + 1 < tokens.count ? tokens[index + 1] : nil
+        switch tokens[index] {
+        case "that":
+            return index <= 1 || next == nil || next == "one" || REFERENCE_PREPOSITIONS.contains(tokens[index - 1])
+        case "this":
+            return next.map { $0 == "one" || FOLLOW_UP_STOPWORDS.contains($0) } ?? true
+        default:
+            return true
+        }
+    }
 }
 
 /// The words of a task that could name a target on screen.
@@ -330,7 +353,9 @@ func followUpReferenceTarget(
                 bestScore = score
                 tied = 1
                 bestIndex = index
-            } else if score == bestScore {
+            } else if score == bestScore, let first = bestIndex,
+                elements[first].role != element.role || elements[first].label != element.label {
+                // Controls of one name are one choice; the row settles which.
                 tied += 1
             }
         }
@@ -359,35 +384,39 @@ public let FOLLOW_UP_WINDOW_MS: Double = 60_000
 
 /// The follow-up rule's steps: a click on the tree element the request - or,
 /// for a bare pronoun, the previous request - names; otherwise the previous
-/// decision's app when it is not frontmost already.
+/// decision's app when it is not frontmost already. A request that does not
+/// point back is a request of its own, however soon it comes: matching its
+/// words against labels clicked the first of several buttons with one name.
 public func followUpPlan(
     _ context: FollowUpContext, task: String, elements: [Element],
     frontApp: FrontAppInfo?
 ) -> [PlannedAction]? {
-    var indices: [Int]
+    guard isFollowUpReference(task) else { return nil }
+    let indices: [Int]
     // The sidebar heading that carries the front app's name names the app,
     // not a target, so it never wins a follow-up.
     let heading = frontApp.map { normalizeLabel($0.name) }
-    if isFollowUpReference(task) {
-        // The request points back at the recorded decision: the leading verb
-        // names the action, the rest of the request names the target, and
-        // the recorded target is the fallback referent.
-        if let index = followUpReferenceTarget(
-            context, task: task, elements: elements, excludeLabel: heading
-        ) {
-            indices = [index]
-        } else {
-            indices = followUpCandidates(context.task, elements, excludeLabel: heading)
-        }
+    // The request points back at the recorded decision: the leading verb
+    // names the action, the rest of the request names the target, and the
+    // recorded target is the fallback referent.
+    if let index = followUpReferenceTarget(
+        context, task: task, elements: elements, excludeLabel: heading
+    ) {
+        indices = [index]
     } else {
-        indices = followUpCandidates(task, elements, excludeLabel: heading)
+        indices = followUpCandidates(context.task, elements, excludeLabel: heading)
     }
     if let index = indices.first {
-        let element = elements[index]
-        let (x, y) = element.center
-        return [.click(element: element, x: x, y: y)]
+        // "Add it to the cart": the previous request says which row.
+        switch settleTwin(elements[index], in: elements, task: task + " " + context.task) {
+        case .settled(let element):
+            let (x, y) = element.center
+            return [.click(element: element, x: x, y: y)]
+        case .ambiguous(let count):
+            return [.ask(question: twinQuestion(elements[index], count: count))]
+        }
     }
-    if isFollowUpReference(task), let app = context.targetApp,
+    if let app = context.targetApp,
         frontApp?.name.lowercased() != app.lowercased(),
         case .found(let resolved) = AppIndex.shared.resolve(app) {
         return [.open(app: resolved)]

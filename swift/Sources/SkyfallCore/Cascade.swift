@@ -1370,14 +1370,18 @@ private func ruleStages(
 
     // Stage 1c: follow-up context (round 11). Within the window, a request
     // that refers back resolves against the previous decision and this tree.
-    if let context = args.followUp, context.ageMs <= FOLLOW_UP_WINDOW_MS,
-        let steps = followUpPlan(context, task: args.task, elements: elements, frontApp: frontApp) {
+    // Of "give it a star and open the issues" this is the first part; in "open the
+    // invoice and forward it" the first part does not refer back at all.
+    let parts = goalParts(args.task, payload: typingPayload(args.task))
+    if let context = args.followUp, context.ageMs <= FOLLOW_UP_WINDOW_MS, let part = parts.first,
+        let steps = followUpPlan(context, task: part, elements: elements, frontApp: frontApp) {
         var decision = baseDecision(
             task: args.task, stage: .rule, element: nil, click: nil, p: 1.0,
             timings: timings,
             note: "follow-up: refers back to \(debugQuote(context.task)) \(Int(context.ageMs)) ms ago"
         )
         decision.actions = steps
+        decision.isFirstPart = parts.count > 1
         if case .click(let element, let x, let y)? = steps.first {
             decision.element = element
             decision.click = Click(x: x, y: y)

@@ -325,6 +325,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var clickFeedback: ((CGPoint) -> Void)?
     /// Tests: fixed target chip instead of reading the frontmost app.
     public var targetOverride: TargetInfo?
+    /// Tests: the request before this one, instead of the recorded decision.
+    public var previousRequestOverride: FollowUpContext?
     /// Tests: a scripted decision for a continuation request ("add 2 and 2").
     public var followUpDecisionProvider: (@Sendable (String) async -> Decision?)?
     /// Tests: a scripted decision after a live step, given the original goal
@@ -3074,6 +3076,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The kept decision as a context with its age, for the cascade's
     /// follow-up rule. `nil` when the record is absent or stale.
     private func currentFollowUpContext() -> FollowUpContext? {
+        if let previousRequestOverride { return previousRequestOverride }
         let record = withLock { followUpRecord }
         guard let record else { return nil }
         let ageMs = uptimeMs() - record.atMs

@@ -645,3 +645,81 @@ private var safariPage: [Element] {
     #expect(impliedAppPlan("Open the receipts folder in Finder", elements: receipts, frontApp: front) != nil)
 }
 
+
+// ---------------------------------------------------------------------------
+// A second request within the follow-up window
+// ---------------------------------------------------------------------------
+
+struct SecondRequestTests {
+    private func placed(_ id: String, _ role: String, _ label: String, x: Double, y: Double) -> Element {
+        Element(id: id, role: role, label: label, x: x, y: y, width: 100, height: 20, enabled: true)
+    }
+
+    private var shop: [Element] {
+        [
+            placed("1", "AXStaticText", "Red sneakers", x: 0, y: 0),
+            placed("2", "AXButton", "Add to Cart", x: 200, y: 0),
+            placed("3", "AXStaticText", "Blue sandals", x: 0, y: 60),
+            placed("4", "AXButton", "Add to Cart", x: 200, y: 60),
+        ]
+    }
+
+    private func context(_ task: String) -> FollowUpContext {
+        FollowUpContext(task: task, targetLabel: nil, targetApp: "Safari", ageMs: 5_000)
+    }
+
+    private func rules(_ task: String, after previous: String, on elements: [Element]) -> Decision? {
+        var timings = Timings()
+        let args = ActArgs(
+            task: task, treeFile: nil, image: nil, threshold: 0.9, noVision: false, shortlist: nil,
+            model: URL(fileURLWithPath: "/nonexistent"), litertLib: nil, dispatchDir: nil,
+            followUp: context(previous)
+        )
+        return cascadeRules(
+            args, elements: elements, frontApp: front("Safari"), timings: &timings, totalStarted: DispatchTime.now()
+        )
+    }
+
+    @Test(arguments: [
+        "Click Add to Cart", "Add the blue sandals to the cart", "Go to Appearance and choose Dark",
+        "Create a note that says pick it up", "What is the total on this invoice?",
+        "Reply to the email from Priya and say I'll do it", "Open the pull request that adds dark mode",
+        "Open the invoice and forward it",
+    ])
+    func aRequestOfItsOwnIsNotAFollowUp(task: String) {
+        let elements = shop + ["Appearance", "Note", "Total invoice", "Reply", "Dark mode", "Invoice"].enumerated().map {
+            placed("9\($0.offset)", "AXButton", $0.element, x: 400, y: Double($0.offset) * 40)
+        }
+        // Opening the app the request implies is fine; that is no follow-up.
+        let decision = rules(task, after: "Open the red sneakers", on: elements)
+        #expect(decision?.element == nil)
+        #expect(decision?.note?.contains("follow-up") != true)
+    }
+
+    @Test(arguments: ["Star it", "Star that", "Star this", "Open that one", "Reply to that email", "Share this with Sam"])
+    func requestsThatPointBackStillDo(task: String) {
+        #expect(isFollowUpReference(task))
+    }
+
+    @Test func thePreviousRequestSaysWhichRow() throws {
+        let decision = try #require(rules("Add it to the cart", after: "Show the blue sandals", on: shop))
+        #expect(decision.element?.id == "4")
+    }
+
+    @Test func aFollowUpAsksWhenNothingSaysWhichOne() throws {
+        let decision = try #require(rules("Add it to the cart", after: "Go back", on: shop))
+        guard case .ask? = decision.actions.first else {
+            Issue.record("expected a question, got \(decision.actions)")
+            return
+        }
+    }
+
+    @Test func aFollowUpWithASecondPartGoesOn() throws {
+        let elements = [placed("1", "AXButton", "Star", x: 0, y: 0), placed("2", "AXButton", "Issues", x: 0, y: 40)]
+        let two = try #require(rules("Give it a star and open the issues", after: "Open the repository", on: elements))
+        #expect(two.element?.label == "Star")
+        #expect(two.isFirstPart)
+        let one = try #require(rules("Give it a star", after: "Open the repository", on: elements))
+        #expect(!one.isFirstPart)
+    }
+}

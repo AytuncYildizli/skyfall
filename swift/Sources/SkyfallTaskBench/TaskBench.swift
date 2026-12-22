@@ -200,9 +200,14 @@ public struct TaskBenchArgs {
     public var only: String?
     public var verbose: Bool
     public var out: URL?
+    /// Run each task as if another request had just been made.
+    public var afterAnother: Bool
 
-    public init(split: String? = nil, only: String? = nil, verbose: Bool = false, out: URL? = nil) {
+    public init(
+        split: String? = nil, only: String? = nil, verbose: Bool = false, out: URL? = nil, afterAnother: Bool = false
+    ) {
         (self.split, self.only, self.verbose, self.out) = (split, only, verbose, out)
+        self.afterAnother = afterAnother
     }
 }
 
@@ -221,7 +226,16 @@ func simulatedMac(for task: SimTask) -> SimWorld {
     return world
 }
 
-func runTask(_ task: SimTask, model: RecordingModel, scratch: URL, timeoutMs: Double = 45_000) async throws -> TaskResult {
+/// The task before this one in the list, as the request the person just made.
+func requestBefore(_ task: SimTask) -> FollowUpContext? {
+    guard let index = simTasks.firstIndex(where: { $0.id == task.id }) else { return nil }
+    let previous = simTasks[(index + simTasks.count - 1) % simTasks.count]
+    return FollowUpContext(task: previous.request, targetLabel: nil, targetApp: previous.front, ageMs: 5_000)
+}
+
+func runTask(
+    _ task: SimTask, model: RecordingModel, scratch: URL, timeoutMs: Double = 45_000, after previous: FollowUpContext? = nil
+) async throws -> TaskResult {
     let world = simulatedMac(for: task)
     let tap = InjectedEventTap()
     let defaults = UserDefaults(suiteName: scratch.appendingPathComponent("defaults").path)!
@@ -230,6 +244,7 @@ func runTask(_ task: SimTask, model: RecordingModel, scratch: URL, timeoutMs: Do
         actionLog: ActionLog(directory: scratch)
     )
     driver.modelOverride = model
+    driver.previousRequestOverride = previous
     driver.eventPosterOverride = world
     driver.eventTapOverride = tap
     driver.screenProbeOverride = world
@@ -343,7 +358,9 @@ public func benchTasks(_ args: TaskBenchArgs) async throws {
 
     var results: [TaskResult] = []
     for task in tasks {
-        let result = try await runTask(task, model: model, scratch: scratch)
+        let result = try await runTask(
+            task, model: model, scratch: scratch, after: args.afterAnother ? requestBefore(task) : nil
+        )
         results.append(result)
         let progress = task.steps.isEmpty ? "-" : "\(result.reached)/\(task.steps.count)"
         func pad(_ text: String, _ width: Int) -> String {

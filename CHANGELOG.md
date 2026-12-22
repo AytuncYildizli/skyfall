@@ -6,6 +6,12 @@
   transcript ("Go to Appearance" became "to Appearance"). The start of speech
   no longer depends on the microphone's buffer size, and 200 ms of audio from
   before it is kept.
+- **Fix:** a request made within a minute of another one was taken for a
+  follow-up even without an "it" or "that one". It clicked the first control
+  sharing a word with the request, skipped "Which one did you mean?", and
+  reported requests with two parts as done after the first.
+- **Benchmark:** `skyfall bench tasks --after-another` runs every task right
+  after another request.
 
 ## 0.2.0 — 2026-12-22
 

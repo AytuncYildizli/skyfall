@@ -214,6 +214,9 @@ struct BenchTasks: AsyncParsableCommand {
     @Option(name: .long, help: "Only tasks whose id contains this text.")
     var only: String?
 
+    @Flag(name: .long, help: "Run every task right after another request, as in a real session.")
+    var afterAnother = false
+
     @Flag(name: .long, help: "Print the steps and model calls of every task that did not pass.")
     var verbose = false
 
@@ -222,7 +225,8 @@ struct BenchTasks: AsyncParsableCommand {
 
     func run() async throws {
         try await benchTasks(TaskBenchArgs(
-            split: split, only: only, verbose: verbose, out: out.map { URL(fileURLWithPath: $0) }
+            split: split, only: only, verbose: verbose, out: out.map { URL(fileURLWithPath: $0) },
+            afterAnother: afterAnother
         ))
     }
 }
