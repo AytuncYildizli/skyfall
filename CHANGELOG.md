@@ -8,6 +8,8 @@
 - **Everyday wording:** commands work with "please", "thanks" or "!" after them.
   "Go to the next tab", "open another tab" and "open a new window" need no model, and
   "press 7, 8, 9" presses all three keys.
+- **Settings in tabs:** General, Actions, Voice, Models and About replace the one
+  long page.
 
 ## 0.2.6 — 2026-12-22
 
