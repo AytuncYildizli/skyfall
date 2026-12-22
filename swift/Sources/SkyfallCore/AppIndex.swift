@@ -163,6 +163,9 @@ public struct AppIndex: Sendable {
         for application in NSWorkspace.shared.runningApplications {
             guard let bundleId = application.bundleIdentifier, !seen.contains(bundleId) else { continue }
             seen.insert(bundleId)
+            // The panes of System Settings run as processes of their own,
+            // "Trackpad (System Settings)". They have no window to open.
+            if application.bundleURL?.pathExtension == "appex" { continue }
             let name = application.localizedName ?? URL(fileURLWithPath: application.bundleURL?.path ?? "")
                 .deletingPathExtension().lastPathComponent
             result.append(AppRef(bundleId: bundleId, name: name, url: application.bundleURL?.path))

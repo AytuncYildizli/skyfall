@@ -53,7 +53,10 @@ import SkyfallCore
         #expect(!reached("settings-bluetooth-off", world))
         try click("Bluetooth", in: world, last: true)
         #expect(reached("settings-bluetooth-off", world))
+        // The list scrolls under the pointer only, as on a Mac.
         world.scroll(direction: .down, amount: 1, at: nil)
+        #expect(!world.front.nodes().contains { $0.label == "Trackpad" })
+        world.scroll(direction: .down, amount: 1, at: CGPoint(x: 100, y: 300))
         try click("Trackpad", in: world)
         try click("Tap to click", in: world)
         #expect(reached("settings-tap-to-click", world))

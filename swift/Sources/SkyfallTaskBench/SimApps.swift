@@ -288,13 +288,16 @@ final class SettingsSim: SimApp {
         ui.searchTool(value("search"))
         ui.column(x: 20, width: 220)
         // The list shows twelve rows; the walk reads visible rows only.
-        for pane in Self.panes.dropFirst(top).prefix(12) { ui.row("pane:\(pane)", pane) }
+        ui.list(above: top > 0, below: top + 12 < Self.panes.count) { ui in
+            for pane in Self.panes.dropFirst(top).prefix(12) { ui.row("pane:\(pane)", pane) }
+        }
         ui.column(x: 300, width: 500)
         ui.text(pane)
         func toggle(_ name: String) { ui.check("set:\(name)", name, on: on[name]!) }
         switch pane {
         case "Wi-Fi": toggle("Wi-Fi"); ui.row("net", "Home network"); ui.button("other", "Advanced…")
         case "Bluetooth": toggle("Bluetooth"); ui.row("device", "Headphones")
+        case "Mouse": toggle("Natural scrolling")
         case "Trackpad": toggle("Tap to click"); toggle("Natural scrolling")
         case "Sound": toggle("Play sound on startup"); toggle("Mute")
         case "Appearance":
@@ -326,7 +329,8 @@ final class SettingsSim: SimApp {
         }
     }
 
-    override func scroll(_ direction: Direction) {
+    override func scroll(_ direction: Direction, at node: SimNode?) {
+        guard node?.area != nil else { return }
         top = direction == .down ? min(Self.panes.count - 12, top + 9) : max(0, top - 9)
     }
 }

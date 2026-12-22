@@ -29,6 +29,7 @@ private struct RawElement {
     var enabled: Bool?
     var position: (x: Double, y: Double)?
     var size: (width: Double, height: Double)?
+    var on: Bool?
 }
 
 /// Deduplication key for walked elements. A Hashable struct is much cheaper
@@ -167,7 +168,69 @@ private func readElement(_ element: AXUIElement) -> RawElement? {
 
     return RawElement(
         role: role, subrole: subrole, label: cleanLabel(label),
-        enabled: enabled, position: position, size: size
+        enabled: enabled, position: position, size: size,
+        on: switchState(role: role, subrole: subrole, value: attrs["AXValue"])
+    )
+}
+
+/// Whether a switch, check box or radio button is on. Tabs report the same
+/// roles; "mixed" is neither.
+private func switchState(role: String, subrole: String?, value: CFTypeRef?) -> Bool? {
+    guard ["AXCheckBox", "AXSwitch", "AXRadioButton"].contains(role),
+        subrole != "AXSegment", subrole != "AXTabButton",
+        let value, CFGetTypeID(value) == CFNumberGetTypeID() || CFGetTypeID(value) == CFBooleanGetTypeID()
+    else { return nil }
+    switch (value as! NSNumber).intValue {
+    case 0: return false
+    case 1: return true
+    default: return nil
+    }
+}
+
+/// The text that names a control without a label of its own: the one that
+/// starts on the control's line, to its left.
+func lineLabel(
+    of frame: (x: Double, y: Double, height: Double),
+    texts: [(text: String, x: Double, y: Double, height: Double)]
+) -> String? {
+    texts.filter { $0.x < frame.x && abs($0.y - frame.y) <= max(6, frame.height / 2) }
+        .min { abs($0.y - frame.y) < abs($1.y - frame.y) }?.text
+}
+
+/// A switch in a settings form. System Settings gives its switches no label:
+/// the name is a text of its own, drawn before the switch.
+private func formSwitch(_ element: AXUIElement, before siblings: ArraySlice<AXUIElement>) -> RawElement? {
+    let attrs = axCopyAttributes(element, walkAttributes)
+    let role = cfToString(attrs["AXRole"]) ?? "", subrole = cfToString(attrs["AXSubrole"])
+    guard let on = switchState(role: role, subrole: subrole, value: attrs["AXValue"]),
+        let position = axPoint(attrs["AXPosition"]), let size = axSize(attrs["AXSize"]),
+        size.0 > 0, size.1 > 0
+    else { return nil }
+    let texts = siblings.suffix(4).compactMap { sibling -> (text: String, x: Double, y: Double, height: Double)? in
+        let attrs = axCopyAttributes(sibling, ["AXRole", "AXValue", "AXPosition", "AXSize"])
+        guard cfToString(attrs["AXRole"]) == "AXStaticText", let text = firstLabel(attrs, ["AXValue"]),
+            let origin = axPoint(attrs["AXPosition"]), let size = axSize(attrs["AXSize"])
+        else { return nil }
+        return (text, origin.0, origin.1, size.1)
+    }
+    guard let label = lineLabel(of: (position.0, position.1, size.1), texts: texts) else { return nil }
+    return RawElement(
+        role: role, subrole: subrole, label: cleanLabel(label), enabled: cfToBool(attrs["AXEnabled"]),
+        position: position, size: size, on: on
+    )
+}
+
+/// Where a scroll area can still go. macOS has the vertical bar only while
+/// the content is longer than the area.
+private func scrollArea(_ element: AXUIElement) -> ScrollArea? {
+    let attrs = axCopyAttributes(element, ["AXVerticalScrollBar", "AXPosition", "AXSize"])
+    guard let bar = attrs["AXVerticalScrollBar"].flatMap(axElement(of:)),
+        let position = axPoint(attrs["AXPosition"]), let size = axSize(attrs["AXSize"]),
+        let value = axCopyAttribute(bar, "AXValue").0, CFGetTypeID(value) == CFNumberGetTypeID()
+    else { return nil }
+    let at = (value as! NSNumber).doubleValue
+    return ScrollArea(
+        x: position.0, y: position.1, width: size.0, height: size.1, above: at > 0.005, below: at < 0.995
     )
 }
 
@@ -245,14 +308,19 @@ private final class Walk {
     var budgetExpired = false
     var webArea: AXRef?
     var walkStartedMs: UInt64 = 0
+    /// The scroll area being walked, when part of it is out of view.
+    private var area: ScrollArea?
 
-    func walk(_ element: AXUIElement, _ depth: Int) {
+    func walk(_ element: AXUIElement, _ depth: Int, before siblings: ArraySlice<AXUIElement> = []) {
         if budgetExpired || elements.count >= maxElements || depth > maxDepth { return }
 
         // Quick role check before reading all attributes: some roles are
         // never actionable, so we can skip the expensive attribute read.
         let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
         let role = roleCode == 0 ? roleValue.flatMap(cfToString) : nil
+        let outerArea = area
+        defer { area = outerArea }
+        if role == "AXScrollArea" { area = scrollArea(element) ?? outerArea }
         if role == "AXWebArea", webArea == nil { webArea = AXRef(element) }
         if let role, nonActionableRoles.contains(role),
             !(pressableCheckRoles.contains(role) && supportsPress(element)) {
@@ -261,14 +329,16 @@ private final class Walk {
             return
         }
 
-        if let raw = readElement(element) ?? (role == "AXRow" ? rowElement(element) : nil) {
+        let raw = readElement(element) ?? (role == "AXRow" ? rowElement(element) : nil)
+            ?? (role == "AXCheckBox" || role == "AXSwitch" ? formSwitch(element, before: siblings) : nil)
+        if let raw {
             let key = ElementKey(from: raw)
             if !seen.contains(key) {
                 seen.insert(key)
                 let id = elements.count < maxModelIds
                     ? elementIds()[elements.count]
                     : String(elements.count)
-                elements.append(Element(
+                var found = Element(
                     id: id,
                     role: raw.role,
                     label: raw.label,
@@ -278,7 +348,10 @@ private final class Walk {
                     height: raw.size?.height ?? 0,
                     enabled: raw.enabled ?? true,
                     ref: AXRef(element)
-                ))
+                )
+                found.on = raw.on
+                found.area = area
+                elements.append(found)
                 if elements.count >= maxElements { return }
             }
         }
@@ -291,8 +364,9 @@ private final class Walk {
             budgetExpired = true
             return
         }
-        for child in children(of: element, role: role) {
-            walk(child, depth + 1)
+        let all = children(of: element, role: role)
+        for (index, child) in all.enumerated() {
+            walk(child, depth + 1, before: all[..<index])
         }
     }
 

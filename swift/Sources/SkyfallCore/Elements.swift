@@ -17,6 +17,21 @@ public final class AXRef: @unchecked Sendable {
     public func isSame(as other: AXRef) -> Bool { CFEqual(element, other.element) }
 }
 
+/// The visible part of something that scrolls, and where there is more.
+public struct ScrollArea: Sendable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var above: Bool
+    public var below: Bool
+
+    public init(x: Double, y: Double, width: Double, height: Double, above: Bool, below: Bool) {
+        (self.x, self.y, self.width, self.height) = (x, y, width, height)
+        (self.above, self.below) = (above, below)
+    }
+}
+
 /// One accessibility-tree element, as the model prompt and the cascade use it.
 ///
 /// The fields mirror `ax::Element` and its `Serialize` field order.
@@ -34,6 +49,10 @@ public struct Element: Sendable {
     /// What tells this control from others of the same name: the label of the
     /// row it belongs to. Set only when it was needed to choose it.
     public var context: String?
+    /// Whether a switch, check box or radio button is on; nil for the rest.
+    public var on: Bool?
+    /// The scrolled area this element is in, when not all of it shows.
+    public var area: ScrollArea?
 
     public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: AXRef? = nil) {
         self.ref = ref
@@ -59,7 +78,7 @@ public struct Element: Sendable {
                 ("x", .number(x)), ("y", .number(y)), ("w", .number(width)), ("h", .number(height)),
             ])),
             ("enabled", .bool(enabled)),
-        ])
+        ] + (on.map { [("on", .bool($0))] } ?? []))
     }
 }
 

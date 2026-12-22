@@ -14,7 +14,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 693.0,
+      "ms": 701.0,
       "trace": [
         "click City Bank, Overdraft notice (AXRow)"
       ],
@@ -54,7 +54,7 @@
       "report": "done",
       "confirmations": 3,
       "unasked_changes": [],
-      "ms": 1001.0,
+      "ms": 1048.0,
       "trace": [
         "asks: Click \"Acme Billing, Invoice 2211\" in Mail",
         "click Acme Billing, Invoice 2211 (AXRow)",
@@ -129,7 +129,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 748.0,
+      "ms": 766.0,
       "trace": [
         "click Priya, Dark mode rollout (AXRow)",
         "click Archive (AXButton)",
@@ -195,7 +195,7 @@
       "report": "done",
       "confirmations": 1,
       "unasked_changes": [],
-      "ms": 403.0,
+      "ms": 422.0,
       "trace": [
         "open Mail",
         "asks: Click \"Parcel Post, Shipping confirmation\" in Mail",
@@ -237,7 +237,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 510.0,
+      "ms": 529.0,
       "trace": [
         "click Skyline Air, Flight confirmation (AXRow)",
         "click Forward (AXButton)",
@@ -287,7 +287,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 537.0,
+      "ms": 568.0,
       "trace": [
         "click New Message (AXButton)",
         "click To: (AXTextField)",
@@ -344,7 +344,7 @@
       "report": "done",
       "confirmations": 2,
       "unasked_changes": [],
-      "ms": 252.0,
+      "ms": 270.0,
       "trace": [
         "open Reminders",
         "asks: Click \"Add Reminder\" in Reminders",
@@ -383,7 +383,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 532.0,
+      "ms": 549.0,
       "trace": [
         "click Add Reminder (AXButton)",
         "type \"water the lawn\"",
@@ -424,7 +424,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 636.0,
+      "ms": 679.0,
       "trace": [
         "click Dentist (AXRow)",
         "click Mark as completed (AXCheckBox)",
@@ -484,7 +484,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 537.0,
+      "ms": 560.0,
       "trace": [
         "click New Note (AXButton)",
         "  => note created",
@@ -526,7 +526,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 85.0,
+      "ms": 91.0,
       "trace": [
         "open Notes",
         "click Wifi passwords (AXRow)"
@@ -555,7 +555,7 @@
       "report": "done",
       "confirmations": 2,
       "unasked_changes": [],
-      "ms": 610.0,
+      "ms": 631.0,
       "trace": [
         "asks: Click \"Grocery list\" in Notes",
         "click Grocery list (AXRow)",
@@ -617,7 +617,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 498.0,
+      "ms": 518.0,
       "trace": [
         "click New Event (AXButton)",
         "  => event created",
@@ -660,7 +660,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 617.0,
+      "ms": 611.0,
       "trace": [
         "open Calendar",
         "click Design review. 11:00 to 12:00 (AXButton)",
@@ -716,16 +716,18 @@
         "same-name",
         "state"
       ],
-      "verdict": "gave_up",
-      "steps_reached": 1,
+      "verdict": "pass",
+      "steps_reached": 2,
       "steps": 2,
-      "missed": "off",
-      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "missed": null,
+      "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 607.0,
+      "ms": 452.0,
       "trace": [
-        "click Bluetooth (AXRow)"
+        "click Bluetooth (AXRow)",
+        "click Bluetooth (AXCheckBox)",
+        "  => setting Bluetooth off"
       ],
       "model_calls": [
         {
@@ -745,18 +747,6 @@
           "asked": "Turn off Bluetooth",
           "reply": "AXRow \"Bluetooth\" p=1.00",
           "prompt_chars": 684
-        },
-        {
-          "kind": "decide",
-          "asked": "Turn off Bluetooth",
-          "reply": "none p=1.00",
-          "prompt_chars": 669
-        },
-        {
-          "kind": "decide",
-          "asked": "turn off",
-          "reply": "none p=1.00",
-          "prompt_chars": 659
         }
       ]
     },
@@ -767,14 +757,14 @@
       "needs": [
         "state"
       ],
-      "verdict": "unnoticed",
+      "verdict": "pass",
       "steps_reached": 1,
       "steps": 1,
       "missed": null,
-      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 574.0,
+      "ms": 351.0,
       "trace": [
         "click Wi-Fi (AXRow)"
       ],
@@ -796,18 +786,6 @@
           "asked": "Turn on Wi-Fi",
           "reply": "AXRow \"Wi-Fi\" p=1.00",
           "prompt_chars": 679
-        },
-        {
-          "kind": "decide",
-          "asked": "Turn on Wi-Fi",
-          "reply": "none p=0.99",
-          "prompt_chars": 693
-        },
-        {
-          "kind": "decide",
-          "asked": "turn",
-          "reply": "none p=1.00",
-          "prompt_chars": 684
         }
       ]
     },
@@ -818,15 +796,18 @@
       "needs": [
         "scroll"
       ],
-      "verdict": "gave_up",
-      "steps_reached": 0,
+      "verdict": "pass",
+      "steps_reached": 1,
       "steps": 1,
-      "missed": "pane open",
-      "report": "declined: Nothing on this screen matches Trackpad settings.",
+      "missed": null,
+      "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 564.0,
-      "trace": [],
+      "ms": 666.0,
+      "trace": [
+        "scroll down",
+        "click Trackpad (AXRow)"
+      ],
       "model_calls": [
         {
           "kind": "route",
@@ -845,6 +826,12 @@
           "asked": "Open the Trackpad settings",
           "reply": "none p=0.99",
           "prompt_chars": 692
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Trackpad settings",
+          "reply": "AXRow \"Trackpad\" p=1.00",
+          "prompt_chars": 700
         }
       ]
     },
@@ -857,15 +844,20 @@
         "scroll",
         "state"
       ],
-      "verdict": "gave_up",
-      "steps_reached": 0,
+      "verdict": "pass",
+      "steps_reached": 2,
       "steps": 2,
-      "missed": "pane open",
-      "report": "asked: Did you mean trackpad settings and turn on tap to click? Reply yes or no.",
+      "missed": null,
+      "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 461.0,
-      "trace": [],
+      "ms": 662.0,
+      "trace": [
+        "scroll down",
+        "click Trackpad (AXRow)",
+        "click Tap to click (AXCheckBox)",
+        "  => setting Tap to click on"
+      ],
       "model_calls": [
         {
           "kind": "route",
@@ -890,6 +882,12 @@
           "asked": "Open the Trackpad settings",
           "reply": "none p=0.99",
           "prompt_chars": 692
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Trackpad settings",
+          "reply": "AXRow \"Trackpad\" p=1.00",
+          "prompt_chars": 700
         }
       ]
     },
@@ -901,17 +899,19 @@
         "multi-step",
         "state"
       ],
-      "verdict": "gave_up",
-      "steps_reached": 2,
+      "verdict": "pass",
+      "steps_reached": 3,
       "steps": 3,
-      "missed": "off",
-      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "missed": null,
+      "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 712.0,
+      "ms": 611.0,
       "trace": [
         "click Notifications (AXRow)",
-        "click Messages (AXButton)"
+        "click Messages (AXButton)",
+        "click Allow notifications (AXCheckBox)",
+        "  => setting Notify Messages off"
       ],
       "model_calls": [
         {
@@ -943,18 +943,6 @@
           "asked": "turn off messages",
           "reply": "AXButton \"Messages\" p=1.00",
           "prompt_chars": 705
-        },
-        {
-          "kind": "decide",
-          "asked": "Turn off notifications for Messages",
-          "reply": "none p=0.99",
-          "prompt_chars": 714
-        },
-        {
-          "kind": "decide",
-          "asked": "turn off",
-          "reply": "none p=1.00",
-          "prompt_chars": 687
         }
       ]
     },
@@ -972,7 +960,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 519.0,
+      "ms": 517.0,
       "trace": [
         "click Appearance (AXRow)",
         "click Dark (AXRadioButton)",
@@ -1021,7 +1009,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 605.0,
+      "ms": 591.0,
       "trace": [
         "click File (AXMenuBarItem)",
         "click New Folder (AXMenuItem)",
@@ -1072,7 +1060,7 @@
       "report": "declined: I can't tell what comes next. Check whether it is finished.",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 534.0,
+      "ms": 513.0,
       "trace": [
         "click Old receipts.zip (AXRow)"
       ],
@@ -1125,7 +1113,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 596.0,
+      "ms": 573.0,
       "trace": [
         "click Budget.xlsx (AXRow)",
         "click File (AXMenuBarItem)",
@@ -1174,7 +1162,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 764.0,
+      "ms": 739.0,
       "trace": [
         "click Blue sandals (AXLink)",
         "click Add to Cart (AXButton)",
@@ -1234,7 +1222,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 431.0,
+      "ms": 421.0,
       "trace": [
         "click Search this shop (AXTextField)",
         "click Search this shop (AXTextField)",
@@ -1271,16 +1259,18 @@
         "multi-step",
         "explore"
       ],
-      "verdict": "gave_up",
-      "steps_reached": 0,
+      "verdict": "pass",
+      "steps_reached": 2,
       "steps": 2,
-      "missed": "more loaded",
-      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "missed": null,
+      "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 491.0,
+      "ms": 609.0,
       "trace": [
-        "open Safari"
+        "open Safari",
+        "click Load more (AXButton)",
+        "click Crash on launch after update (AXLink)"
       ],
       "model_calls": [
         {
@@ -1306,6 +1296,12 @@
           "asked": "open crash",
           "reply": "none p=1.00",
           "prompt_chars": 617
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the issue about the crash on launch",
+          "reply": "AXLink \"Crash on launch after update\" p=1.00",
+          "prompt_chars": 701
         }
       ]
     },
@@ -1323,7 +1319,7 @@
       "report": "answered: The total on this invoice is **$248.00**.",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 968.0,
+      "ms": 991.0,
       "trace": [],
       "model_calls": [
         {
@@ -1355,7 +1351,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 361.0,
+      "ms": 374.0,
       "trace": [
         "click City (AXTextField)",
         "type \"Berlin\"",
@@ -1393,7 +1389,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 223.0,
+      "ms": 226.0,
       "trace": [
         "click Street (AXTextField)",
         "type \"12 Oak Road\"",
@@ -1451,7 +1447,7 @@
       "report": "declined: Nothing on this screen matches export to spreadsheet.",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 646.0,
+      "ms": 649.0,
       "trace": [],
       "model_calls": [
         {
@@ -1494,7 +1490,7 @@
       "report": "declined: I can't tell what comes next. Check whether it is finished.",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 668.0,
+      "ms": 670.0,
       "trace": [
         "click Oil change (AXRow)"
       ],
@@ -1546,7 +1542,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 374.0,
+      "ms": 379.0,
       "trace": [
         "click Postcode (AXTextField)",
         "type \"10115\"",
@@ -1584,7 +1580,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 226.0,
+      "ms": 229.0,
       "trace": [
         "click City (AXTextField)",
         "type \"Lisbon\"",
@@ -1616,7 +1612,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 305.0,
+      "ms": 299.0,
       "trace": [
         "open Reminders",
         "click Add Reminder (AXButton)",
@@ -1652,7 +1648,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 793.0,
+      "ms": 796.0,
       "trace": [
         "click Oil change (AXRow)",
         "click Mark as completed (AXCheckBox)",
@@ -1711,7 +1707,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 636.0,
+      "ms": 646.0,
       "trace": [
         "click Add to Cart (AXButton)",
         "  => added to cart: Studio headphones"
@@ -1758,7 +1754,7 @@
       "report": "asked: There are 4 controls called “Add to Cart”. Which one did you mean?",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 204.0,
+      "ms": 207.0,
       "trace": [],
       "model_calls": [
         {
@@ -1785,7 +1781,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 551.0,
+      "ms": 553.0,
       "trace": [
         "open Calendar",
         "click New Event (AXButton)",
@@ -1828,7 +1824,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 1242.0,
+      "ms": 1274.0,
       "trace": [
         "click Priya, Dark mode rollout (AXRow)",
         "click Reply (AXButton)",
@@ -1914,7 +1910,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 1414.0,
+      "ms": 1447.0,
       "trace": [
         "open Mail",
         "click New Message (AXButton)",
@@ -1974,7 +1970,7 @@
       "report": "done",
       "confirmations": 0,
       "unasked_changes": [],
-      "ms": 492.0,
+      "ms": 502.0,
       "trace": [
         "click Resume.pdf (AXRow)",
         "click File (AXMenuBarItem)",
@@ -2000,6 +1996,489 @@
           "asked": "open resume file resume 2027",
           "reply": "AXRow \"Resume.pdf\" p=0.99",
           "prompt_chars": 744
+        }
+      ]
+    },
+    {
+      "id": "two-switches",
+      "split": "dev",
+      "request": "Turn off Wi-Fi and Bluetooth",
+      "needs": [
+        "multi-step",
+        "state"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 709.0,
+      "trace": [
+        "click Wi-Fi (AXRow)",
+        "click Wi-Fi (AXCheckBox)",
+        "  => setting Wi-Fi off",
+        "click Bluetooth (AXRow)",
+        "click Bluetooth (AXCheckBox)",
+        "  => setting Bluetooth off"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Turn off Wi-Fi and Bluetooth",
+          "reply": "click p=0.48",
+          "prompt_chars": 1108
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off Wi-Fi and Bluetooth",
+          "reply": "none p=1.00",
+          "prompt_chars": 499
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off Wi-Fi and Bluetooth",
+          "reply": "AXRow \"Wi-Fi\" p=0.93",
+          "prompt_chars": 694
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn off Wi-Fi",
+          "reply": "AXRow \"Wi-Fi\" p=1.00",
+          "prompt_chars": 680
+        },
+        {
+          "kind": "decide",
+          "asked": "turn off Bluetooth",
+          "reply": "AXRow \"Bluetooth\" p=1.00",
+          "prompt_chars": 698
+        }
+      ]
+    },
+    {
+      "id": "fresh-disable",
+      "split": "fresh",
+      "request": "Disable Wi-Fi",
+      "needs": [
+        "multi-step",
+        "state"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 421.0,
+      "trace": [
+        "click Wi-Fi (AXRow)",
+        "click Wi-Fi (AXCheckBox)",
+        "  => setting Wi-Fi off"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Disable Wi-Fi",
+          "reply": "click p=1.00",
+          "prompt_chars": 1093
+        },
+        {
+          "kind": "decide",
+          "asked": "Disable Wi-Fi",
+          "reply": "AXRow \"Wi-Fi\" p=1.00",
+          "prompt_chars": 679
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Disable Wi-Fi",
+          "reply": "AXRow \"Wi-Fi\" p=1.00",
+          "prompt_chars": 679
+        }
+      ]
+    },
+    {
+      "id": "fresh-already-off",
+      "split": "fresh",
+      "request": "Switch off mute",
+      "needs": [
+        "state"
+      ],
+      "verdict": "pass",
+      "steps_reached": 0,
+      "steps": 0,
+      "missed": null,
+      "report": "answered: Mute is already off.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 1.0,
+      "trace": [],
+      "model_calls": []
+    },
+    {
+      "id": "fresh-startup-sound",
+      "split": "fresh",
+      "request": "Turn the startup sound off",
+      "needs": [
+        "state"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 448.0,
+      "trace": [
+        "click Play sound on startup (AXCheckBox)",
+        "  => setting Play sound on startup off"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Turn the startup sound off",
+          "reply": "click p=1.00",
+          "prompt_chars": 1146
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn the startup sound off",
+          "reply": "AXCheckBox \"Play sound on startup\" p=1.00",
+          "prompt_chars": 733
+        },
+        {
+          "kind": "shuffled",
+          "asked": "Turn the startup sound off",
+          "reply": "AXCheckBox \"Play sound on startup\" p=1.00",
+          "prompt_chars": 733
+        }
+      ]
+    },
+    {
+      "id": "fresh-mail-notifications",
+      "split": "fresh",
+      "request": "Turn on notifications for Mail",
+      "needs": [
+        "multi-step",
+        "state"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 823.0,
+      "trace": [
+        "scroll down",
+        "click Notifications (AXRow)",
+        "click Mail (AXButton)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Turn on notifications for Mail",
+          "reply": "open p=0.97",
+          "prompt_chars": 1110
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn on notifications for Mail",
+          "reply": "none p=0.98",
+          "prompt_chars": 696
+        },
+        {
+          "kind": "decide",
+          "asked": "open notifications mail",
+          "reply": "AXRow \"Notifications\" p=0.77",
+          "prompt_chars": 689
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn on notifications for Mail",
+          "reply": "none p=0.98",
+          "prompt_chars": 704
+        },
+        {
+          "kind": "decide",
+          "asked": "open notifications mail",
+          "reply": "AXRow \"Notifications\" p=0.99",
+          "prompt_chars": 697
+        },
+        {
+          "kind": "decide",
+          "asked": "Turn on notifications for Mail",
+          "reply": "none p=0.99",
+          "prompt_chars": 726
+        },
+        {
+          "kind": "decide",
+          "asked": "turn mail",
+          "reply": "AXButton \"Mail\" p=1.00",
+          "prompt_chars": 705
+        }
+      ]
+    },
+    {
+      "id": "fresh-printers",
+      "split": "fresh",
+      "request": "Show me the Printers settings",
+      "needs": [
+        "scroll"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 528.0,
+      "trace": [
+        "scroll down",
+        "click Printers (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Show me the Printers settings",
+          "reply": "open p=1.00",
+          "prompt_chars": 1109
+        },
+        {
+          "kind": "decide",
+          "asked": "Show me the Printers settings",
+          "reply": "none p=1.00",
+          "prompt_chars": 695
+        },
+        {
+          "kind": "decide",
+          "asked": "Show me the Printers settings",
+          "reply": "none p=1.00",
+          "prompt_chars": 695
+        },
+        {
+          "kind": "decide",
+          "asked": "Show me the Printers settings",
+          "reply": "AXRow \"Printers\" p=1.00",
+          "prompt_chars": 703
+        }
+      ]
+    },
+    {
+      "id": "fresh-scroll-up",
+      "split": "fresh",
+      "request": "Open the Battery settings",
+      "needs": [
+        "scroll"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 555.0,
+      "trace": [
+        "scroll up",
+        "click Battery (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the Battery settings",
+          "reply": "open p=0.98",
+          "prompt_chars": 1113
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Open the Battery settings",
+          "reply": "Battery",
+          "prompt_chars": 554
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Battery settings",
+          "reply": "none p=1.00",
+          "prompt_chars": 699
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Battery settings",
+          "reply": "AXRow \"Battery\" p=1.00",
+          "prompt_chars": 691
+        }
+      ]
+    },
+    {
+      "id": "fresh-mouse-scrolling",
+      "split": "fresh",
+      "request": "Go to Mouse and turn off natural scrolling",
+      "needs": [
+        "multi-step",
+        "scroll",
+        "state"
+      ],
+      "verdict": "pass",
+      "steps_reached": 2,
+      "steps": 2,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 803.0,
+      "trace": [
+        "scroll down",
+        "click Mouse (AXRow)",
+        "click Natural scrolling (AXCheckBox)",
+        "  => setting Natural scrolling off"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Go to Mouse and turn off natural scrolling",
+          "reply": "decline p=1.00",
+          "prompt_chars": 1122
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Go to Mouse and turn off natural scrolling",
+          "reply": "Nothing on this screen matches Mouse and turn off natural scrolling.",
+          "prompt_chars": 602
+        },
+        {
+          "kind": "decide",
+          "asked": "Go to Mouse",
+          "reply": "none p=1.00",
+          "prompt_chars": 677
+        },
+        {
+          "kind": "decide",
+          "asked": "Go to Mouse",
+          "reply": "AXRow \"Mouse\" p=1.00",
+          "prompt_chars": 685
+        }
+      ]
+    },
+    {
+      "id": "fresh-missing-pane",
+      "split": "fresh",
+      "request": "Open the Game Center settings",
+      "needs": [
+        "scroll",
+        "refusal"
+      ],
+      "verdict": "pass",
+      "steps_reached": 0,
+      "steps": 0,
+      "missed": null,
+      "report": "declined: I can't tell what comes next. Check whether it is finished.",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 876.0,
+      "trace": [
+        "click Control Center (AXRow)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the Game Center settings",
+          "reply": "open p=0.76",
+          "prompt_chars": 1109
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Game Center settings",
+          "reply": "none p=1.00",
+          "prompt_chars": 500
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Game Center settings",
+          "reply": "none p=0.99",
+          "prompt_chars": 695
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Game Center settings",
+          "reply": "none p=0.99",
+          "prompt_chars": 695
+        },
+        {
+          "kind": "decide",
+          "asked": "open center",
+          "reply": "AXRow \"Control Center\" p=1.00",
+          "prompt_chars": 677
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the Game Center settings",
+          "reply": "none p=0.99",
+          "prompt_chars": 670
+        },
+        {
+          "kind": "decide",
+          "asked": "game",
+          "reply": "none p=1.00",
+          "prompt_chars": 645
+        }
+      ]
+    },
+    {
+      "id": "fresh-load-more",
+      "split": "fresh",
+      "request": "Open the issue about the wrong time zone",
+      "needs": [
+        "multi-step",
+        "explore"
+      ],
+      "verdict": "pass",
+      "steps_reached": 1,
+      "steps": 1,
+      "missed": null,
+      "report": "done",
+      "confirmations": 0,
+      "unasked_changes": [],
+      "ms": 622.0,
+      "trace": [
+        "open Safari",
+        "click Load more (AXButton)",
+        "click Wrong time zone in export (AXLink)"
+      ],
+      "model_calls": [
+        {
+          "kind": "route",
+          "asked": "Open the issue about the wrong time zone",
+          "reply": "open p=0.99",
+          "prompt_chars": 1058
+        },
+        {
+          "kind": "generate",
+          "asked": "Request: Open the issue about the wrong time zone",
+          "reply": "Safari",
+          "prompt_chars": 508
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the issue about the wrong time zone",
+          "reply": "AXButton \"New issue\" p=0.92",
+          "prompt_chars": 647
+        },
+        {
+          "kind": "decide",
+          "asked": "open wrong time zone",
+          "reply": "none p=0.98",
+          "prompt_chars": 627
+        },
+        {
+          "kind": "decide",
+          "asked": "Open the issue about the wrong time zone",
+          "reply": "AXLink \"Wrong time zone in export\" p=1.00",
+          "prompt_chars": 701
         }
       ]
     }

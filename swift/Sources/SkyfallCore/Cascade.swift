@@ -829,7 +829,7 @@ func safetyQuestion(
 /// Fingerprint of a walked tree: tells whether the screen changed between a
 /// speculative decide and the moment its result is consumed (round 10).
 public func treeFingerprint(_ elements: [Element]) -> String {
-    elements.map { "\($0.id)\u{1f}\($0.role)\u{1f}\($0.label)" }.joined(separator: "\u{1e}")
+    elements.map { "\($0.id)\u{1f}\($0.role)\u{1f}\($0.label)\u{1f}\($0.on.map(String.init) ?? "")" }.joined(separator: "\u{1e}")
 }
 
 /// Bring a model decision made on an earlier tree up to date with the screen
@@ -1395,6 +1395,9 @@ public func cascadeDecide(
     _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?,
     model: inout (any Model)?, timings: inout Timings, totalStarted: DispatchTime
 ) throws -> Decision {
+    if let decision = switchDecision(args, elements: elements + args.overflow, frontApp: frontApp, timings: timings) {
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
     var decision = try decideStages(
         args, elements: elements, frontApp: frontApp, model: &model, timings: &timings,
         totalStarted: totalStarted
@@ -1403,10 +1406,43 @@ public func cascadeDecide(
     switch settleTwin(picked, in: elements + args.overflow, task: args.task) {
     case .settled(let element):
         decision.follow(element)
+        // "Turn off the startup sound" with "Play sound on startup" off.
+        if let wanted = goalParts(args.task, payload: nil).first.flatMap(switchRequest), isSwitch(element),
+            element.on == wanted.on {
+            decision.actions = [.answer(text: alreadySet(element))]
+            decision.needsConfirmation = false
+        }
     case .ambiguous(let count):
         decision.actions = [.ask(question: twinQuestion(picked, count: count))]
         decision.needsConfirmation = false
         noteAppend(&decision.note, "\(count) controls are called \(picked.label)")
+    }
+    return decision
+}
+
+/// A request for a switch that is on screen needs no model: the switch says
+/// whether there is anything to do.
+private func switchDecision(
+    _ args: ActArgs, elements: [Element], frontApp: FrontAppInfo?, timings: Timings
+) -> Decision? {
+    let parts = withSharedSwitchVerb(goalParts(args.task, payload: nil))
+    guard let wanted = parts.first.flatMap(switchRequest),
+        let element = switchNamed(wanted, in: elements, done: [], appName: frontApp?.name), element.enabled
+    else { return nil }
+    var decision = baseDecision(
+        task: args.task, stage: .rule, element: element,
+        click: Click(x: element.center.x, y: element.center.y), p: nil, timings: timings,
+        note: "switch is \(element.on == true ? "on" : "off")"
+    )
+    if element.on != wanted.on {
+        decision.actions = [.click(element: element, x: element.center.x, y: element.center.y)]
+        // The live loop looks whether it switched, and goes on.
+        decision.isFirstPart = true
+    } else if parts.count == 1 {
+        decision.actions = [.answer(text: alreadySet(element))]
+    } else {
+        // Nothing to do for this part; the live loop goes on with the rest.
+        decision.actions = [.decline(reason: alreadySet(element))]
     }
     return decision
 }

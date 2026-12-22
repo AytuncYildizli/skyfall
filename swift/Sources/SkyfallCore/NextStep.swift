@@ -18,6 +18,8 @@ public enum NextStep: Sendable {
     case type(String, into: Element? = nil)
     case press(KeyCombo)
     case open(AppRef)
+    /// Bring more of the list around this element into view.
+    case scroll(Direction, at: Element)
     /// The request is finished.
     case complete
     /// The request leaves something open that only the person can say.
@@ -34,6 +36,9 @@ public struct PlannedStep: Sendable {
 
 /// Below this the pick is a guess, not a next step.
 let nextStepThreshold = 0.5
+/// Nothing is done yet that would vouch for the request, so a first pick has
+/// to be surer than one in the middle of a task.
+public let firstStepThreshold = 0.9
 
 /// Phrases that mean the request carries text to type.
 private let textCues = [
@@ -57,7 +62,8 @@ private let askingWords: Set<String> = [
 let kindWords: Set<String> = [
     "page", "tab", "window", "app", "email", "mail", "message", "note", "reminder", "event",
     "repository", "repo", "link", "button", "item", "list", "file", "folder", "view", "screen",
-    "website", "site", "one", "menu",
+    "website", "site", "one", "menu", "issue", "ticket", "article", "post", "document", "thread",
+    "conversation", "photo", "picture", "video",
 ]
 /// Verbs that name a control outright: only a click on it finishes the part.
 private let clickVerbs: Set<String> = ["click", "tap", "press", "hit", "push", "select", "run"]
@@ -173,6 +179,21 @@ private func wantsCreation(_ part: String) -> Bool {
 private func createsSomething(_ label: String) -> Bool {
     let labelWords = words(label)
     return labelWords.count >= 2 && ["new", "add", "create", "compose"].contains(labelWords[0])
+}
+
+private let undoingVerbs: Set<String> = [
+    "close", "delete", "remove", "archive", "discard", "cancel", "erase", "trash", "clear", "reset",
+    "unsubscribe", "block", "leave", "quit", "disconnect", "forget", "merge", "submit", "publish",
+]
+
+/// A command that ends or removes something the request does not mention.
+/// With "issue" as the only word left to cover, "Close issue" fits best.
+/// Risky ones are left to the confirmation: "get rid of this note" is Delete.
+private func undoesSomething(_ element: Element, unasked goal: String) -> Bool {
+    guard ["AXButton", "AXMenuItem"].contains(element.role), !isHighRisk(element), let verb = words(element.label).first,
+        undoingVerbs.contains(verb)
+    else { return false }
+    return !words(goal).contains { sameWord($0, verb) }
 }
 
 /// Commands that Mac apps keep in the File menu when the window has no
@@ -355,7 +376,10 @@ public func planNextStep(
     goal: String, done: [String], elements: [Element], appName: String?, model: any Model,
     threshold: Double? = nil
 ) throws -> PlannedStep {
-    let threshold = threshold ?? nextStepThreshold
+    // Looking around is no progress: what it brings up has to be as clear as
+    // a first step.
+    let onlyLooked = done.allSatisfy(isExploring)
+    let threshold = max(threshold ?? nextStepThreshold, onlyLooked && !done.isEmpty ? firstStepThreshold : 0)
     // Text that belongs to a named field is not the request's free text.
     let fieldTexts = fieldAwareParts(goal, payload: nil).flatMap { part in
         [namedFieldText(part)].compactMap { $0 } + mailFieldTexts(part)
@@ -364,7 +388,7 @@ public func planNextStep(
     var payload = try done.compactMap(typedText).last { !fieldTexts.contains($0) }
         ?? goalPayload(goal, done: done, model: model)
     if let text = payload, fieldTexts.contains(text) { payload = nil }
-    let parts = fieldAwareParts(goal, payload: payload)
+    let parts = withSharedSwitchVerb(fieldAwareParts(goal, payload: payload))
     // The same words may turn up again: "search for headphones and open the
     // wireless headphones" types them once, in the part that asks for it.
     let carrier = payload.flatMap { payload in
@@ -375,11 +399,26 @@ public func planNextStep(
     if let payload, let carrier, done.last.flatMap(typedText) == payload, submits(carrier, payload: payload) {
         return PlannedStep(step: .press(KeyCombo(modifiers: [], key: "return")))
     }
-    let open = parts.filter { !isFinished(part: $0, payload: text(of: $0), done: done, appName: appName) }
-    if open.isEmpty, !done.isEmpty { return PlannedStep(step: .complete) }
+    let open = parts.enumerated().filter { index, part in
+        guard let wanted = switchRequest(part) else {
+            return !isFinished(part: part, payload: text(of: part), done: done, appName: appName)
+        }
+        // The switch itself says whether it is done. Out of view, the history
+        // does: it was switched, or left alone on the way to a later part.
+        if let element = switchNamed(wanted, in: elements, done: done, appName: appName) {
+            return element.on != wanted.on
+        }
+        return !hasSwitched(wanted, done) && !parts[(index + 1)...].contains { later in
+            let own = words(later).filter { !words(part).contains($0) && !rankingStopWords.contains($0) }
+            return done.contains { step in words(step).dropFirst().contains(where: own.contains) }
+        }
+    }.map(\.element)
+    if open.isEmpty, !done.isEmpty || parts.contains(where: { switchRequest($0) != nil }) {
+        return PlannedStep(step: .complete)
+    }
 
     // What was just clicked is not offered again.
-    let usable = elements.filter { $0.enabled && !hasClicked($0.label, done) }
+    let usable = elements.filter { $0.enabled && (!hasClicked($0.label, done) || isExploring("click \($0.label)")) }
 
     /// A click, on the right one of several controls with this name.
     func click(_ element: Element, p: Double? = nil) -> PlannedStep {
@@ -390,9 +429,17 @@ public func planNextStep(
     }
 
     var weakest: Double?
-    for part in open {
+    parts: for part in open {
         if let app = appToOpen(part, appName: appName, done: done) {
             return PlannedStep(step: .open(app))
+        }
+        let wanted = switchRequest(part)
+        if let wanted, let element = switchNamed(wanted, in: elements, done: done, appName: appName) {
+            // One click is all it gets: if that did not switch it, another
+            // one is a guess.
+            guard element.enabled, !done.contains(where: { $0.hasPrefix("click \(element.label)") && $0.hasSuffix(switchNote(element)) })
+            else { return PlannedStep(step: .stuck) }
+            return PlannedStep(step: .click(element))
         }
         if let named = namedFieldText(part) {
             guard let field = fieldNamed(named.field, in: elements) else {
@@ -451,12 +498,29 @@ public func planNextStep(
                 Set(words(element.label).dropFirst()).intersection(uncoveredWords(goal: part, done: [], appName: appName)).count < 2 {
                 continue
             }
+            if undoesSomething(element, unasked: goal) { continue }
             if isHighRisk(element), !requestNamesElement(task: goal, element: element), pick.p < 0.9 { continue }
+            if let wanted, isSwitch(element) {
+                if isNegated(element, for: wanted) { continue }
+                // Already as asked: that part is done.
+                if element.on == wanted.on {
+                    if part == open.last { return PlannedStep(step: .complete, p: pick.p) }
+                    continue parts
+                }
+            }
             return click(element, p: pick.p)
         }
         // Nothing here for this part. If no step was taken yet it is still
         // ahead; otherwise the words may just differ, so try the next part.
-        if done.isEmpty { break }
+        if onlyLooked { break }
+    }
+    // Look further for a part nothing was done for yet. One that is half
+    // done is where it should be, and the words may just differ.
+    if let part = open.first, switchRequest(part) != nil
+        || uncoveredWords(goal: part, done: done, appName: appName).count
+            == uncoveredWords(goal: part, done: [], appName: appName).count,
+        let step = exploringStep(part: part, done: done, elements: usable, appName: appName) {
+        return PlannedStep(step: step, p: weakest)
     }
     return PlannedStep(step: .stuck, p: weakest)
 }

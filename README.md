@@ -200,7 +200,7 @@ skyfall act "<task>" [--tree-file] [--image] [--threshold] [--no-vision]
 skyfall act --tasks-file tasks.txt --json # one warm model for a batch
 skyfall bench everyday [--json] [--out PATH]
 skyfall bench speed --runs N --seed 1
-skyfall bench tasks [--split dev|test|heldout] [--only ID] [--verbose] [--out PATH]
+skyfall bench tasks [--split dev|test|heldout|fresh] [--only ID] [--verbose] [--out PATH]
 ```
 
 ## Decision cascade
@@ -262,7 +262,9 @@ with the same decide prompt a click uses; text is only typed if the request
 contains it, and into the field the request names (`FieldText.swift`). The
 planner also looks for a first step when the cascade would only ask or
 decline. When several controls share a name, the row the request mentions
-decides; without one Skyfall asks. A request ends as done, or as stopped with the reason —
+decides; without one Skyfall asks. A request to turn something on or off
+reads the switch first and clicks only if it has to (`Switches.swift`), and
+what is not in view is looked for with "Load more" or up to six scrolls. A request ends as done, or as stopped with the reason —
 a last step that changed nothing is not reported as done.
 
 The model starts only when the instant layer misses, serves a whole batch of
@@ -335,7 +337,7 @@ Measurement only, preview mode, fixture AX trees under `bench/`:
   scenarios: `answer` (model route), `click` (vision grounding), `search`,
   `scroll` and `find` (instant layer), plus five fresh processes for the first
   request after launch.
-- **`skyfall bench tasks`** runs 42 whole requests through the live loop with
+- **`skyfall bench tasks`** runs 52 whole requests through the live loop with
   the real model against small simulated apps (`SkyfallTaskBench`), so nothing
   is clicked or typed on your Mac. A task passes when its goal is reached, the
   session says so and nothing else was changed; otherwise it counts as

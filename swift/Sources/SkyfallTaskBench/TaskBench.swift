@@ -351,7 +351,7 @@ public func benchTasks(_ args: TaskBenchArgs) async throws {
         }
         print("\(pad(result.verdict.rawValue, 12)) \(pad(progress, 4)) \(pad(task.split, 4)) \(pad(task.id, 23)) "
             + "\(pad("\(Int(result.ms)) ms", 9)) \(result.report.prefix(90))")
-        if args.verbose, result.verdict != .pass, task.split != "heldout" {
+        if args.verbose, result.verdict != .pass, !["heldout", "fresh"].contains(task.split) {
             print("    \"\(task.request)\"")
             for line in result.trace { print("    | \(line)") }
             for call in result.calls { print("    ? \(call.kind) \"\(call.asked.suffix(70))\" -> \(call.reply)") }
@@ -359,7 +359,7 @@ public func benchTasks(_ args: TaskBenchArgs) async throws {
     }
 
     print("")
-    for split in ["dev", "test", "heldout"] {
+    for split in ["dev", "test", "heldout", "fresh"] {
         let part = results.filter { $0.task.split == split }
         guard !part.isEmpty else { continue }
         let counts = Verdict.allCases.compactMap { verdict -> String? in

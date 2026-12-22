@@ -25,7 +25,7 @@ public func loadTasks(task: String?, tasksFile: URL?) throws -> [String] {
     throw SkyfallError("pass a task or --tasks-file")
 }
 
-public func axDump(treeFile: URL?) throws {
+public func axDump(treeFile: URL?, pid: Int32? = nil) throws {
     var app: (name: String, pid: Int32)?
     var elements: [Element]
     var walkMs: Double
@@ -34,7 +34,7 @@ public func axDump(treeFile: URL?) throws {
         elements = try parseTreeFile(treeFile)
         walkMs = elapsedMsPublic(started)
     } else {
-        let tree = try liveTree()
+        let tree = try liveTree(frontPid: pid)
         app = tree.app
         elements = tree.elements
         walkMs = tree.walkMs
@@ -43,6 +43,15 @@ public func axDump(treeFile: URL?) throws {
         print("App:     \(app.name) (pid \(app.pid))")
     }
     print(toPromptLines(elements))
+    for element in elements where element.on != nil {
+        print("\(element.label) is \(element.on == true ? "on" : "off")")
+    }
+    var areas: [ScrollArea] = []
+    for area in elements.compactMap(\.area) where !areas.contains(area) { areas.append(area) }
+    for area in areas {
+        let ends = [area.above ? "above" : nil, area.below ? "below" : nil].compactMap { $0 }
+        print("area at \(Int(area.x)),\(Int(area.y)): more \(ends.isEmpty ? "nowhere" : ends.joined(separator: " and "))")
+    }
     print("\n\(elements.count) elements, walk \(String(format: "%.1f", walkMs)) ms")
 }
 

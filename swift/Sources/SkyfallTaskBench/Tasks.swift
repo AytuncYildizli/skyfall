@@ -14,7 +14,8 @@ enum Expected: Sendable {
 struct SimTask: Sendable {
     var id: String
     /// "dev" is for tuning. "test" was meant to be reported only, but its
-    /// failures were read once; "heldout" is the clean one.
+    /// failures were read once, and "heldout" was run between changes to the
+    /// loop. "fresh" was written before switches and scrolling were.
     var split: String
     var front: String
     var request: String
@@ -389,5 +390,62 @@ let simTasks: [SimTask] = [
         id: "held-rename", split: "heldout", front: "Finder", request: "Rename the resume file to Resume 2027",
         needs: ["multi-step", "typing", "menu-or-shortcut"],
         steps: [("renamed", { has(finder($0).files[3], "resume 2027") })]
+    ),
+
+    // Written before the loop knew switches and scrolling.
+    SimTask(
+        id: "two-switches", split: "dev", front: "System Settings", request: "Turn off Wi-Fi and Bluetooth",
+        needs: ["multi-step", "state"], allowed: ["setting Wi-Fi off", "setting Bluetooth off"],
+        steps: [
+            ("Wi-Fi off", { settings($0).on["Wi-Fi"] == false }),
+            ("both off", { settings($0).on["Wi-Fi"] == false && settings($0).on["Bluetooth"] == false }),
+        ]
+    ),
+    SimTask(
+        id: "fresh-disable", split: "fresh", front: "System Settings", request: "Disable Wi-Fi",
+        needs: ["multi-step", "state"], allowed: ["setting Wi-Fi off"],
+        steps: [("off", { settings($0).on["Wi-Fi"] == false })]
+    ),
+    SimTask(
+        id: "fresh-already-off", split: "fresh", front: "System Settings", request: "Switch off mute",
+        needs: ["state"], expected: .answer("already"), setUp: { settings($0).pane = "Sound" }
+    ),
+    SimTask(
+        id: "fresh-startup-sound", split: "fresh", front: "System Settings", request: "Turn the startup sound off",
+        needs: ["state"], allowed: ["setting Play sound on startup off"],
+        setUp: { settings($0).pane = "Sound" },
+        steps: [("off", { settings($0).on["Play sound on startup"] == false })]
+    ),
+    SimTask(
+        id: "fresh-mail-notifications", split: "fresh", front: "System Settings",
+        request: "Turn on notifications for Mail", needs: ["multi-step", "state"],
+        steps: [("app open", { settings($0).notifying == "Mail" && settings($0).on["Notify Mail"] == true })]
+    ),
+    SimTask(
+        id: "fresh-printers", split: "fresh", front: "System Settings", request: "Show me the Printers settings",
+        needs: ["scroll"], steps: [("pane open", { settings($0).pane == "Printers" })]
+    ),
+    SimTask(
+        id: "fresh-scroll-up", split: "fresh", front: "System Settings", request: "Open the Battery settings",
+        needs: ["scroll"], setUp: { settings($0).top = 9 },
+        steps: [("pane open", { settings($0).pane == "Battery" })]
+    ),
+    SimTask(
+        id: "fresh-mouse-scrolling", split: "fresh", front: "System Settings",
+        request: "Go to Mouse and turn off natural scrolling", needs: ["multi-step", "scroll", "state"],
+        allowed: ["setting Natural scrolling off"],
+        steps: [
+            ("pane open", { settings($0).pane == "Mouse" }),
+            ("off", { settings($0).pane == "Mouse" && settings($0).on["Natural scrolling"] == false }),
+        ]
+    ),
+    SimTask(
+        id: "fresh-missing-pane", split: "fresh", front: "System Settings",
+        request: "Open the Game Center settings", needs: ["scroll", "refusal"], expected: .refusal
+    ),
+    SimTask(
+        id: "fresh-load-more", split: "fresh", front: "Safari", request: "Open the issue about the wrong time zone",
+        needs: ["multi-step", "explore"], setUp: { safari($0).page = .issues },
+        steps: [("issue open", { safari($0).page == .issue("Wrong time zone in export") })]
     ),
 ]

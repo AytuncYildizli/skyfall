@@ -12,7 +12,8 @@ import SkyfallSession
 //
 // The tree carries only what `AXWalk` would report from such an app: static
 // text and controls without a label are drawn on the screenshot but are not
-// elements, and an element says nothing about its state.
+// elements. Switches say whether they are on, and what sits in a list says
+// how far that list is scrolled.
 // ---------------------------------------------------------------------------
 
 struct SimNode {
@@ -24,6 +25,8 @@ struct SimNode {
     var text: String
     var frame: CGRect
     var subrole: String?
+    var on: Bool?
+    var area: ScrollArea?
     var inTree: Bool { role != "AXStaticText" && !label.isEmpty }
 }
 
@@ -92,6 +95,14 @@ struct SimUI {
     }
     mutating func check(_ id: String, _ label: String, on: Bool, role: String = "AXCheckBox") {
         add(id, role, label: label, text: (on ? "[x] " : "[ ] ") + label)
+        nodes[nodes.count - 1].on = on
+    }
+    /// The nodes added in `body` are the visible part of a scrolled list.
+    mutating func list(above: Bool, below: Bool, _ body: (inout SimUI) -> Void) {
+        let first = nodes.count, top = y
+        body(&self)
+        let area = ScrollArea(x: x, y: top, width: width, height: y - top, above: above, below: below)
+        for index in first..<nodes.count { nodes[index].area = area }
     }
     /// A field without `label` is out of the tree while it is empty, like a
     /// real one: its value is the only name it has.
@@ -126,7 +137,7 @@ class SimApp {
     /// Return in a field, or with nothing focused.
     func commit(_ field: String?) {}
     func shortcut(_ keys: String) {}
-    func scroll(_ direction: Direction) {}
+    func scroll(_ direction: Direction, at node: SimNode?) {}
     func edited(_ field: String) {}
 
     func nodes() -> [SimNode] {
@@ -252,12 +263,15 @@ final class SimWorld: LiveScreenProbe, InputPosting, @unchecked Sendable {
             let app = apps.first { $0.pid == frontPid } ?? apps[frontIndex]
             let ids = elementIds()
             return app.nodes().filter(\.inTree).enumerated().map { index, node in
-                Element(
+                var element = Element(
                     id: index < ids.count ? ids[index] : String(index), role: node.role,
                     label: String(node.label.prefix(labelMaxChars)),
                     x: node.frame.minX, y: node.frame.minY,
                     width: node.frame.width, height: node.frame.height, enabled: true
                 )
+                element.on = node.on
+                element.area = node.area
+                return element
             }
         }
     }
@@ -294,7 +308,12 @@ final class SimWorld: LiveScreenProbe, InputPosting, @unchecked Sendable {
         }
     }
     func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
-        act("scroll \(direction.rawValue)") { $0.scroll(direction) }
+        // The list under the pointer scrolls; without a point it is the
+        // middle of the window.
+        let point = point ?? CGPoint(x: Self.size.width / 2, y: Self.size.height / 2)
+        act("scroll \(direction.rawValue)") { app in
+            app.scroll(direction, at: app.nodes().last { $0.frame.insetBy(dx: 0, dy: -4).contains(point) })
+        }
     }
 
     /// Run one input; only a screen that really changed sends notifications.

@@ -203,6 +203,11 @@ private func isRepeatableStep(_ action: PlannedAction) -> Bool {
     }
 }
 
+private func isScroll(_ action: PlannedAction) -> Bool {
+    if case .scroll = action { return true }
+    return false
+}
+
 /// A plain character key: several in a row ("2 + 2 =") need no settling.
 private func isCharacterKey(_ action: PlannedAction?) -> Bool {
     if case .press(let combo)? = action { return combo.modifiers.isEmpty && combo.key.count == 1 }
@@ -213,7 +218,7 @@ private func isCharacterKey(_ action: PlannedAction?) -> Bool {
 private func livePerformedSummary(_ action: PlannedAction) -> String {
     switch action {
     case .click(let element, _, _):
-        return "click \(element.label)" + (element.context.map { " (\($0))" } ?? "")
+        return "click \(element.label)" + (element.context.map { " (\($0))" } ?? "") + switchNote(element)
     case .clickPoint(_, _, let target): return "click \(target)"
     case .press(let combo): return "press \(combo.display)"
     case .type(let text, let into):
@@ -2283,7 +2288,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     withLock { timeline?.noteInputAck(durationMs: ackMs) }
                 }
                 let changed = ackMs != nil
-                    ? true : screenChanged(since: treeBefore, expectedPid: expectedPid)
+                    ? true : screenChanged(
+                        since: treeBefore, expectedPid: expectedPid, moved: isScroll(action)
+                    )
                 active.withLock { $0.lastStepChanged = changed }
                 logLiveAction(
                     action, active: active, appName: expectedName,
@@ -2300,10 +2307,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// Compare the screen with the tree the step was verified on, for a step
     /// no notification answered. nil when there is nothing to compare.
-    private func screenChanged(since before: [Element]?, expectedPid: Int32) -> Bool? {
+    private func screenChanged(since before: [Element]?, expectedPid: Int32, moved: Bool = false) -> Bool? {
         guard let before,
             let after = try? freshLiveTree(frontPid: pid_t(expectedPid), expectedPid: expectedPid)
         else { return nil }
+        // A web page has all its controls in the tree: scrolling moves them.
+        if moved, before.map(\.y) != after.map(\.y) { return true }
         return SkyfallCore.treeFingerprint(before) != SkyfallCore.treeFingerprint(after)
     }
 
@@ -2426,7 +2435,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     failure = "the front app changed"
                 } else {
                     switch relocate(target, in: elements) {
-                    case .found(let current): return (action.retargeted(to: current), elements)
+                    case .found(let current):
+                        // A click on a switch that changed by itself would
+                        // undo the very thing that was asked for.
+                        if case .click = action, target.on != current.on {
+                            throw LiveVerifyError.failed("\(current.label) changed in the meantime")
+                        }
+                        return (action.retargeted(to: current), elements)
                     case .ambiguous: failure = "the target moved"
                     case .missing: failure = "the target no longer exists"
                     }
@@ -2762,7 +2777,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .complete:
             return .complete
         case .stuck:
-            return .blocked("I can't tell what comes next. Check whether it is finished.")
+            return .blocked(
+                history.last.map(isExploring) == true
+                    ? "I looked further down and did not find it."
+                    : "I can't tell what comes next. Check whether it is finished."
+            )
+        case .scroll(let direction, let element):
+            return act(.scroll(direction: direction, amount: 1, at: element))
         case .ask(let question):
             return act(.ask(question: question))
         case .click(let element):
@@ -2791,8 +2812,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     /// A first step from the planner when the cascade found none; nil keeps
-    /// the cascade's own answer. Nothing is done yet that would vouch for the
-    /// request, so a pick has to be surer than one in the middle of a task.
+    /// the cascade's own answer.
     private func firstPlannedStep(
         _ active: ActiveRequest, after decision: Decision, target: TargetInfo
     ) async -> Decision? {
@@ -2805,7 +2825,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.expectedPid = target.pid
         }
         guard case .act(let planned) = await planLiveStep(
-            active, goal: active.info.text, history: [], threshold: 0.9
+            active, goal: active.info.text, history: [], threshold: firstStepThreshold
         ) else { return nil }
         return planned
     }

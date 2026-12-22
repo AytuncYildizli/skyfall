@@ -12,6 +12,13 @@
 - **Same names:** of several controls with one name, the one in the row the
   request mentions is used; otherwise Skyfall asks which one.
 - **Files:** new folders and renames work through the File menu.
+- **Switches:** Skyfall reads whether a switch is on and clicks only when it
+  has to. The switches of System Settings, which carry no label, are named by
+  the text beside them; before, they were not seen at all.
+- **Looking further:** what is not in view is looked for with "Load more" or
+  by scrolling the list, for up to six steps.
+- **Fix:** with System Settings open, "open the Trackpad settings" went to a
+  helper process of the current pane and was reported as done.
 - **Fix:** "Go to Appearance" no longer opens the App Store.
 - **Benchmark:** `skyfall bench tasks` runs whole requests through the live
   loop against simulated apps.

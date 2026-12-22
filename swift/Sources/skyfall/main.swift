@@ -82,8 +82,11 @@ struct AxDump: ParsableCommand {
     @Option(name: .long, help: "Tree file to parse instead of a live AX walk.")
     var treeFile: String?
 
+    @Option(name: .long, help: "Walk the app with this process id instead of the one in front.")
+    var pid: Int32?
+
     func run() throws {
-        try axDump(treeFile: treeFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) })
+        try axDump(treeFile: treeFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) }, pid: pid)
     }
 }
 
@@ -205,7 +208,7 @@ struct BenchTasks: AsyncParsableCommand {
         abstract: "Run whole tasks through the live loop against simulated apps"
     )
 
-    @Option(name: .long, help: "Only this split: dev (for tuning), test or heldout (only reported).")
+    @Option(name: .long, help: "Only this split: dev (for tuning), test, heldout or fresh (only reported).")
     var split: String?
 
     @Option(name: .long, help: "Only tasks whose id contains this text.")
