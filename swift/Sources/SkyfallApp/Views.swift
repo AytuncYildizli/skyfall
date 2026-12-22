@@ -396,7 +396,11 @@ public struct SkyfallCardView: View {
             // The proposed action's own body: the answer reply, the decline
             // reason, the clarification question. Point-borne kinds (click,
             // press, type, scroll, open) live on the pointer overlay.
-            ActionBodyView(action: snapshot.proposedAction, answer: answer)
+            if let partial = snapshot.partialAnswer {
+                ActionBodyRow(icon: "text.bubble", text: partial)
+            } else {
+                ActionBodyView(action: snapshot.proposedAction, answer: answer)
+            }
 
             if let app = snapshot.permission {
                 PermissionStripView(app: app, details: snapshot.confirmDetails, answer: permit)
