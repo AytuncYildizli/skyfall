@@ -149,6 +149,18 @@ enum RequestGate {
         return !toks.isEmpty && toks.allSatisfy { answerWords.contains($0) }
     }
 
+    private static let negativeWords: Set<String> = ["no", "nope", "nah", "cancel", "dont"]
+    /// Tokens of "don't", "do not", "never mind" and "not now".
+    private static let negativePairs = [["don", "t"], ["do", "not"], ["never", "mind"], ["not", "now"]]
+
+    /// A no, wherever it is in the reply: "yeah no" and "don't do it" are not
+    /// a yes. Check this before looking for one.
+    static func isNegative(_ text: String) -> Bool {
+        let toks = tokens(text)
+        return toks.contains(where: negativeWords.contains)
+            || zip(toks, toks.dropFirst()).contains { negativePairs.contains([$0, $1]) }
+    }
+
     /// A request phrase: the grammar parses it, or it carries a verb from the
     /// keymap's sets or names an app.
     static func hasPhrase(_ text: String) -> Bool {

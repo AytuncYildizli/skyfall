@@ -457,6 +457,40 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.session.snapshot.confirming)
     }
 
+    private func waitingForConfirmation(_ request: String) async throws -> LiveHarness {
+        let harness = try makeFixtureHarness()
+        harness.driver.confirmRoutineActions = true
+        harness.enableLive()
+        harness.driver.submitRequest(request)
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        return harness
+    }
+
+    @Test(
+        "A spoken no cancels, whatever else is said and whatever the action is",
+        arguments: ["No.", "Nope", "nah", "Yeah, no.", "Don\u{2019}t do it", "do not", "No thanks", "never mind", "Cancel"],
+        ["Click Put Back", "Click Move to Trash"]
+    )
+    func spokenNoCancels(reply: String, request: String) async throws {
+        let harness = try await waitingForConfirmation(request)
+        harness.driver.processDecodedFinal(reply, decodeMs: 0, started: 0)
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() != .completed)
+        #expect(!harness.session.snapshot.confirming)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("A spoken yes still confirms a reversible action", arguments: ["Yes.", "okay", "go ahead"])
+    func spokenYesConfirms(reply: String) async throws {
+        let harness = try await waitingForConfirmation("Click Put Back")
+        harness.driver.processDecodedFinal(reply, decodeMs: 0, started: 0)
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.postedAnything())
+    }
+
     @Test("A spoken yes after a physical click still cannot confirm an irreversible action")
     func spokenYeahAfterClickRefused() async throws {
         let harness = try makeFixtureHarness()
