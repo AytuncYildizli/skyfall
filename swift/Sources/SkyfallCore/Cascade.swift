@@ -338,6 +338,9 @@ func instantPlan(_ args: ActArgs, elements: [Element], keymap: Keymap?, frontApp
     if let arithmetic = arithmeticInstantPlan(args.task, elements: elements) {
         return arithmetic
     }
+    if let question = addressQuestion(args.task) {
+        return InstantPlan(steps: [.ask(question: question)], continues: false, note: "unclear address")
+    }
     guard let parse = parseRequest(args.task) else { return nil }
     switch parse {
     case .single(let command):

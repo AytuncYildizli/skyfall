@@ -73,11 +73,56 @@ private func isValidHost(_ host: String) -> Bool {
     }
 }
 
+// Speech recognition can drop the space after the verb: "Openamazon.com" is
+// "open amazon.com", but "openai.com" is an address of its own. Opening the
+// wrong one lands on a stranger's site, so an address nobody can tell is
+// asked about.
+
+private let gluedVerbs = ["open", "visit", "goto"]
+private let popularSites: Set<String> = [
+    "www", "amazon", "google", "gmail", "youtube", "github", "gitlab", "reddit", "wikipedia", "facebook",
+    "instagram", "twitter", "linkedin", "netflix", "ebay", "apple", "icloud", "microsoft", "bing",
+    "yahoo", "stackoverflow", "arxiv", "allegro", "spotify", "twitch", "huggingface", "cnn", "bbc",
+    "nytimes", "claude", "anthropic", "chatgpt", "openai", "paypal", "dropbox", "notion", "slack",
+    "figma", "booking", "airbnb", "whatsapp", "discord", "pinterest", "tiktok", "walmart", "etsy",
+]
+private let sitesNamedLikeAVerb: Set<String> = [
+    "openai", "opentable", "openstreetmap", "opensea", "opensource", "openweathermap", "openrouter",
+    "openlibrary", "openssl", "openssh", "openbsd", "openjdk", "openvpn", "openculture", "opendns",
+    "openstack", "opensuse", "opendoor", "openapis",
+]
+
+/// An address that starts with a verb: the two ways to read it, and whether
+/// it is clear that the verb is one. Nil when nothing is in doubt.
+private func gluedAddress(_ text: String) -> (verb: String, address: String, clear: Bool)? {
+    let token = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        .replacingOccurrences(of: " dot ", with: ".")
+        .prefix { !$0.isWhitespace }.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?"))
+    let labels = token.prefix { $0 != "/" }.split(separator: ".").map(String.init)
+    guard labels.count >= 2, !sitesNamedLikeAVerb.contains(labels[0]), validateHTTPURL(token) != nil,
+        let verb = gluedVerbs.first(where: { labels[0].hasPrefix($0) })
+    else { return nil }
+    let first = labels[0].dropFirst(verb.count)
+    guard first.count >= 2, first.first != "-" else { return nil }
+    let clear = popularSites.contains(String(first)) || (labels.count > 2 && popularSites.contains(labels[labels.count - 2]))
+    return (verb, String(token.dropFirst(verb.count)), clear)
+}
+
+/// The question for an address that may or may not start with a verb.
+public func addressQuestion(_ text: String) -> String? {
+    guard let glued = gluedAddress(text), !glued.clear else { return nil }
+    return "Is it \u{201C}\(glued.address)\u{201D} or \u{201C}\(glued.verb)\(glued.address)\u{201D}? Say \u{201C}open\u{201D} and then the address."
+}
+
 /// Turn a spoken request into an https URL when it names a site or a search.
 public func parseOpenURL(_ text: String) -> OpenURLRequest? {
     var lowered = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     while lowered.hasSuffix(".") { lowered = String(lowered.dropLast()).trimmingCharacters(in: .whitespaces) }
     lowered = lowered.replacingOccurrences(of: " dot ", with: ".")
+    if let glued = gluedAddress(lowered) {
+        guard glued.clear else { return nil }
+        lowered = "open " + lowered.dropFirst(glued.verb.count)
+    }
 
     var browser: String?
     if let range = lowered.range(of: " in ") ?? lowered.range(of: " on ") ?? lowered.range(of: " using ") {

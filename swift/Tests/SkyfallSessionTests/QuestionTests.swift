@@ -142,6 +142,17 @@ import SkyfallCore
         #expect(isYesNoQuestion("Did you mean Star? Reply yes or no."))
     }
 
+    @Test("An unclear address is asked about and nothing is opened")
+    func address() async throws {
+        let harness = try shop()
+        harness.enableLive()
+        harness.driver.routeFinal("Openfoobar.com")
+        try await done(harness, 1)
+        #expect(harness.collector.all.lastProposedAction()?.kind == .ask)
+        #expect(harness.collector.all.lastProposedAction()?.question?.contains("openfoobar.com") == true)
+        #expect(!harness.postedAnything())
+    }
+
     @Test("A question stays on the card long enough to answer it")
     func lingers() {
         var snapshot = SessionSnapshot()

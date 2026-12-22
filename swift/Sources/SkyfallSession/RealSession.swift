@@ -2886,7 +2886,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         _ active: ActiveRequest, after decision: Decision, target: TargetInfo
     ) async -> Decision? {
         switch decision.actions.first {
-        case .ask?, .decline?: break
+        // Which address was meant is only the user's to say.
+        case .ask?, .decline?: if addressQuestion(active.info.text) != nil { return nil }
         default: return nil
         }
         active.withLock {

@@ -12,6 +12,9 @@
   reported requests with two parts as done after the first.
 - **Fix:** on a page of cards with the button under each name, a request that
   names one of them clicked the button of the card above.
+- **Fix (voice):** "open amazon.com" heard without the space opened
+  openamazon.com. A well-known site after the verb is now opened, and an
+  address that could be read either way is asked about.
 - **Questions:** of several controls with one name, saying the name next to
   the one you mean ("the black one") now finishes the request. Before, it was
   taken for a new request.

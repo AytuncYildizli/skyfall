@@ -27,6 +27,45 @@ struct URLParseTests {
         #expect(parsed?.url.contains("arxiv.org") == true)
         #expect(parsed?.url.contains("attention") == true)
     }
+
+    @Test("A verb that lost its space is not part of the address", arguments: [
+        ("Openamazon.com", "https://amazon.com"), ("openamazon dot com.", "https://amazon.com"),
+        ("Openamazon.de", "https://amazon.de"), ("Visitgithub.com", "https://github.com"),
+        ("Openmail.google.com", "https://mail.google.com"), ("Openwww.example.com", "https://www.example.com"),
+        ("Openamazon.com/cart in Safari", "https://amazon.com/cart"),
+    ])
+    func gluedVerb(text: String, url: String) { #expect(parseOpenURL(text)?.url == url) }
+
+    @Test("Addresses that do start with that word are left alone", arguments: [
+        ("openai.com", "https://openai.com"), ("Open openai.com", "https://openai.com"),
+        ("opentable.com", "https://opentable.com"), ("open.spotify.com", "https://open.spotify.com"),
+        ("Open openfoobar.com", "https://openfoobar.com"), ("https://openfoobar.com", "https://openfoobar.com"),
+        ("Open amazon.com", "https://amazon.com"),
+    ])
+    func realAddress(text: String, url: String) {
+        #expect(parseOpenURL(text)?.url == url)
+        #expect(addressQuestion(text) == nil)
+    }
+
+    @Test("An address that could be either is asked about, never opened", arguments: [
+        "Openfoobar.com", "Openfoobar.com and scroll down", "Openfoobar dot com.", "Visitlondon.com",
+    ])
+    func unclearAddress(text: String) throws {
+        #expect(parseOpenURL(text) == nil)
+        let args = ActArgs(
+            task: text, treeFile: nil, image: nil, threshold: 0.9, noVision: true, shortlist: nil,
+            model: URL(fileURLWithPath: "/nonexistent"), litertLib: nil, dispatchDir: nil
+        )
+        let steps = try #require(instantPlan(args, elements: [], keymap: nil, frontApp: nil)).steps
+        guard steps.count == 1, case .ask(let question) = steps[0] else { Issue.record("\(steps)"); return }
+        #expect(!isYesNoQuestion(question))
+    }
+
+    @Test("The rest of the request is kept")
+    func gluedCompound() {
+        guard case .compound(let commands)? = parseRequest("Openamazon.com and scroll down") else { Issue.record("not a compound"); return }
+        #expect(commands.count == 2)
+    }
 }
 
 struct CustomWordsTests {
