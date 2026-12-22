@@ -54,8 +54,7 @@ First public release. Alpha software, built on nightly LiteRT-LM builds.
 - **Benchmarks:** `bench everyday` / `bench speed` over fixture trees,
   `scripts/bench_compare.py` → `bench/results/RESULTS.md` against a
   cloud-model desktop agent baseline; `scripts/eval_cascade.sh` 17-task
-  evaluation; `docs/parity-final.md` records the final acceptance run of the
-  Swift port against the Rust reference before the legacy code was removed.
+  evaluation.
 - **Release chain:** `config/app.env` identity, pinned runtime dylibs with
   SHA-256 locks, Developer ID signing, notarization, DMG
   (docs/RELEASING.md).

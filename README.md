@@ -381,10 +381,7 @@ AX walk drops 37 ms → 0 ms after the first walk
 A 17-task evaluation (`scripts/eval_cascade.sh`, against
 `tests/fixtures/safari_tree.txt`) reproduces the full cascade table: correct
 picks, fallthroughs, abstentions, the confirmation check and per-stage
-latency. [docs/parity-final.md](docs/parity-final.md) records the final
-acceptance run of the Swift port against the Rust reference implementation
-before the legacy code left the repository: identical stage, element, click
-point and `needs_confirmation` on every compared task, max |Δp| 0.00e+00.
+latency.
 
 ## Repository layout
 
@@ -412,7 +409,7 @@ swift/
 bench/           everyday/speed fixtures + results, voice fixtures + RESULTS,
                  E2E.md
 tests/fixtures/  safari tree + bench image for the eval and the tests
-docs/            RELEASING.md, parity-final.md, images/
+docs/            RELEASING.md, images/
 assets/          app icon source + .icns
 ```
 
