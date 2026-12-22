@@ -275,7 +275,6 @@ final class LiveHarness: @unchecked Sendable {
         // The first mouseMoved calibrates the cursor anchor; deliberate
         // movement past the drift threshold is what pauses the plan.
         harness.tap.firePhysical(type: .mouseMoved)
-        let firedAt = LiveClock.nowMs()
         harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 400, y: 400))
         try await harness.collector.waitUntil { events in
             events.contains { event in
@@ -283,19 +282,16 @@ final class LiveHarness: @unchecked Sendable {
                 return false
             }
         }
-        let latency = LiveClock.nowMs() - firedAt
         #expect(harness.session.snapshot.paused)
         #expect(harness.session.snapshot.statusText == "Paused — you took over")
         #expect(harness.driver.liveInputController().heldInputs.isEmpty)
         #expect(harness.poster.events.contains("keyUp a"))
-        #expect(latency < 50)
+        // From the input event to every held input released, as the session
+        // measured it. A clock around `waitUntil` would add its 20 ms polling,
+        // which a busy machine stretches past the limit.
         let stats = harness.driver.pauseMetrics.stats
-        print(
-            "pause latency ms: sample=\(String(format: "%.3f", latency)) "
-                + "median=\(stats.medianMs.map { String(format: "%.3f", $0) } ?? "n/a") "
-                + "p95=\(stats.p95Ms.map { String(format: "%.3f", $0) } ?? "n/a")"
-        )
-        #expect((stats.medianMs ?? 999) < 50)
+        #expect(stats.count == 1)
+        #expect((stats.maxMs ?? 999) < 50)
     }
 
     @Test("Trackpad drift does not pause a plan; deliberate movement does")
