@@ -594,7 +594,8 @@ public struct OnboardingRootView: View {
                 granted: permissions.accessibility,
                 required: true,
                 open: { controller.permissions.openAccessibilitySettings() },
-                request: { controller.permissions.requestAccessibility() }
+                request: { Task { await controller.permissions.requestAccessibility() } },
+                footnote: "macOS 27 lists this as Device Control and Data Access. Turn on Skyfall there. If it is missing, click + and add Skyfall.app; if it is on but not detected, remove it with − and add it again."
             )
             permissionRow(
                 title: "Screen Recording",
@@ -682,6 +683,7 @@ public struct OnboardingRootView: View {
                     Text(footnote)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()

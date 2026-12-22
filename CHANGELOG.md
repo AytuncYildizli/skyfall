@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fix (setup):** Grant… next to Accessibility did nothing when macOS did not
+  show its dialog. It now opens the Settings pane in that case, and on every
+  further click. The step also names the pane as macOS 27 does ("Device
+  Control and Data Access") and says what to do when Skyfall is not listed.
+
 ## 0.2.1 — 2026-12-22
 
 - **Fix (voice):** the first word of a spoken request could be missing from the

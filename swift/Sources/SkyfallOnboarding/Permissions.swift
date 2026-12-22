@@ -44,13 +44,42 @@ public final class Permissions: @unchecked Sendable {
 
     // MARK: Requests
 
-    /// Prompt for accessibility (the system pane's + / toggle).
-    public func requestAccessibility() {
+    /// Ask for Accessibility: the system dialog first, and the Settings pane
+    /// when that dialog does not come up (reported on macOS 27.3.1, not
+    /// reproduced on 27.2.1). macOS does not say whether it showed one, so
+    /// look for its window. Asking again goes straight to the pane: every further
+    /// prompt would only queue one more copy of the dialog.
+    @MainActor
+    public func requestAccessibility() async {
+        if !accessibilityRequested {
+            accessibilityRequested = true
+            promptForAccessibility()
+            for _ in 0..<10 {
+                try? await Task.sleep(for: dialogPollInterval)
+                if isAccessibilityDialogVisible() || isAccessibilityTrusted() { return }
+            }
+        }
+        openAccessibilitySettings()
+    }
+
+    @MainActor private var accessibilityRequested = false
+
+    // The system's side of the request, replaced in tests.
+    var dialogPollInterval: Duration = .milliseconds(200)
+    var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
+    var promptForAccessibility: () -> Void = {
         // The literal is the C constant kAXTrustedCheckOptionPrompt; importing
         // it as a var would trip Swift 6's shared-mutable-state check.
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
+    /// The dialog belongs to a system helper; window owner names are readable
+    /// without any permission.
+    var isAccessibilityDialogVisible: () -> Bool = {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return windows.contains { $0[kCGWindowOwnerName as String] as? String == "universalAccessAuthWarn" }
+    }
+    var openPane: (String) -> Void = { NSWorkspace.shared.open(URL(string: $0)!) }
 
     /// Ask macOS to register Skyfall for screen capture.
     ///
@@ -86,10 +115,6 @@ public final class Permissions: @unchecked Sendable {
 
     public func openMicrophoneSettings() {
         openPane("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-    }
-
-    private func openPane(_ url: String) {
-        NSWorkspace.shared.open(URL(string: url)!)
     }
 
     // MARK: Relaunch
