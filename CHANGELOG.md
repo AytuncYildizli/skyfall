@@ -26,6 +26,8 @@
   can do nothing. Settings › Agents
   lists the agents that are connected now, where they work and how much they asked for;
   the menu bar menu says so too.
+- **One Skyfall at a time:** a second copy, also of another version, says that Skyfall
+  is already running and quits. Two copies would both listen and click.
 - **Fix:** "type amazon.com in the search field and press Return" typed and then
   stopped. A key asked for after another step is now pressed.
 - **Fix:** pressing Tab was shown as "T".

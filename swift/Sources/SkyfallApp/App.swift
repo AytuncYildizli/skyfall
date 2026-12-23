@@ -1011,6 +1011,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The mock runs do not listen, click or serve agents.
+        if demo || focusTest || autopilot || SingleCopy.shared.claim() { return start() }
+        // Returns first: an update waits for the new copy to finish launching
+        // before the old one quits.
+        Task { @MainActor in
+            guard await SingleCopy.shared.claim(within: .seconds(5)) else { SingleCopy.shared.giveWay() }
+            start()
+        }
+    }
+
+    private func start() {
         PanelController.stopRequested = { [weak self] in self?.stopRequest() }
         PanelController.revealRequested = { [weak self] in self?.revealTarget() }
         PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
