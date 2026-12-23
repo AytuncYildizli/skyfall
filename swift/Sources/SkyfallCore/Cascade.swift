@@ -564,6 +564,15 @@ public func normalizePhrase(_ task: String) -> String {
             }
         }
     }
+    for suffix in [" tıkla", " tikla"] {
+        if withoutVerb.hasSuffix(suffix) {
+            let stripped = String(withoutVerb.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            if !stripped.isEmpty {
+                withoutVerb = stripped
+                break
+            }
+        }
+    }
     return withoutVerb
         .split(separator: " ", omittingEmptySubsequences: true)
         .filter { !STOP_WORDS.contains(String($0)) }

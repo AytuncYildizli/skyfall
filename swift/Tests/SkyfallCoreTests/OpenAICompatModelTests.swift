@@ -166,5 +166,13 @@ final class OpenAICompatModelTests: XCTestCase {
         XCTAssertEqual(parseRequest("yenile"), .single(.reload))
         XCTAssertEqual(parseRequest("Safari aç"), .openList(names: ["safari"]))
         XCTAssertEqual(parseRequest("calculator ac"), .openList(names: ["calculator"]))
+        XCTAssertEqual(parseRequest("dur"), .single(.sessionControl(verb: "stop")))
+        XCTAssertEqual(parseRequest("iptal"), .single(.sessionControl(verb: "cancel")))
+        XCTAssertEqual(parseRequest("geri"), .single(.back))
+        XCTAssertEqual(parseRequest("ileri"), .single(.forward))
+        XCTAssertEqual(parseRequest("Safari kapat"), .single(.quitApp(name: "safari")))
+        XCTAssertEqual(parseRequest("pencereyi kapat"), .single(.closeWindow))
+        XCTAssertEqual(normalizePhrase("Save tıkla"), "save")
+        XCTAssertEqual(normalizePhrase("Gönder tikla"), "gönder")
     }
 }

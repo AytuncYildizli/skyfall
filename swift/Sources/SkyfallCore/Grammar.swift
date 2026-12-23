@@ -233,14 +233,31 @@ private func foldTurkish(_ text: String) -> String {
 private func parseTurkishCommand(_ lowered: String) -> Command? {
     let folded = foldTurkish(lowered)
     switch folded {
-    case "asagi kaydir": return .scroll(.down, amount: 1)
-    case "yukari kaydir": return .scroll(.up, amount: 1)
-    case "sekmeyi kapat": return .closeTab
+    case "dur", "durdur", "bekle": return .sessionControl(verb: "stop")
+    case "iptal", "iptal et", "vazgec": return .sessionControl(verb: "cancel")
+    case "asagi kaydir", "asagi": return .scroll(.down, amount: 1)
+    case "yukari kaydir", "yukari": return .scroll(.up, amount: 1)
+    case "sekmeyi kapat", "sekme kapat": return .closeTab
     case "yeni sekme", "yeni sekme ac": return .newTab
-    case "geri git": return .back
-    case "ileri git": return .forward
+    case "sonraki sekme": return .nextTab
+    case "onceki sekme": return .prevTab
+    case "pencereyi kapat": return .closeWindow
+    case "yeni pencere", "yeni pencere ac": return .newWindow
+    case "geri", "geri git": return .back
+    case "ileri", "ileri git": return .forward
     case "yenile", "sayfayi yenile": return .reload
     default: break
+    }
+    // "<app> kapat" -> quit named app.
+    if lowered.hasSuffix(" kapat") {
+        let rest = String(lowered.dropLast(" kapat".count)).trimmingCharacters(in: .whitespaces)
+        let foldedRest = foldTurkish(rest)
+        if !rest.isEmpty,
+           foldedRest != "sekme", foldedRest != "sekmeyi",
+           foldedRest != "pencere", foldedRest != "pencereyi"
+        {
+            return .quitApp(name: rest)
+        }
     }
     // "<app> aç" / "<app> ac" -> .open(names:), resolved against the installed
     // app index by instantPlan so non-app phrases fall through to the model.

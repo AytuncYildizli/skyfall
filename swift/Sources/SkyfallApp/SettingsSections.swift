@@ -275,7 +275,7 @@ struct SpeechLanguageRow: View {
         } label: {
             Text("Language")
             Text(engine == .appleSpeechAnalyzer
-                 ? "macOS downloads a language the first time. Skyfall's instant commands and its check for risky buttons know English only."
+                 ? "macOS downloads a language the first time. Supports English (en-US) and Turkish (tr-TR) commands and replies."
                  : "Only for Apple SpeechAnalyzer.")
         }
         .pickerStyle(.menu)
@@ -283,9 +283,9 @@ struct SpeechLanguageRow: View {
         .task { languages = await AppleSpeechEngine.supportedLanguages() }
     }
 
-    /// The chosen one is there before the list has loaded.
+    /// English, Turkish (tr-TR), and the chosen locale are always available immediately.
     private var choices: [String] {
-        Set(languages + [chosen]).sorted {
+        Set(languages + [chosen, "en-US", "tr-TR"]).sorted {
             Self.name($0).localizedStandardCompare(Self.name($1)) == .orderedAscending
         }
     }
@@ -397,7 +397,7 @@ enum ReplyVoices {
         voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices(),
         languages: [String] = Locale.preferredLanguages
     ) -> [Choice] {
-        let wanted = Set((["en"] + languages).compactMap { Locale(identifier: $0).language.languageCode })
+        let wanted = Set((["en", "tr"] + languages).compactMap { Locale(identifier: $0).language.languageCode })
         return voices
             .filter { voice in
                 !voice.voiceTraits.contains(.isNoveltyVoice)
@@ -498,57 +498,3 @@ struct HistorySections: View {
             Text("History")
         } footer: {
             Footnote("History stays on this Mac. What you say into a password field is never saved.")
-        }
-        Section {
-            LabeledContent(count == 1 ? "1 entry" : "\(count) entries") {
-                Button("Open History…", action: openHistory)
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log.logURL]) }
-                    .disabled(!FileManager.default.fileExists(atPath: log.logURL.path))
-                Button("Clear…") { asked = .clear }.disabled(count == 0)
-            }
-        }
-        .onAppear(perform: reload)
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in reload() }
-        .alert(title, isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }), presenting: asked) {
-            question in
-            Button("Delete", role: .destructive) {
-                switch question {
-                case .clear: log.clear()
-                case .keep(let days, _): apply(days)
-                }
-                reload()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("You can't undo this.")
-        }
-    }
-
-    private var title: String {
-        switch asked {
-        case .keep(let days, let deletes):
-            "Delete \(deletes == 1 ? "1 entry" : "\(deletes) entries") older than \(days == 1 ? "1 day" : "\(days) days")?"
-        default: "Delete all history?"
-        }
-    }
-
-    private func reload() {
-        count = log.entries().count
-    }
-
-    private func keep(_ new: Int?) {
-        let deletes = new.map { log.countOlder(thanDays: $0) } ?? 0
-        if let new, deletes > 0 {
-            asked = .keep(days: new, deletes: deletes)
-        } else {
-            apply(new)
-        }
-    }
-
-    private func apply(_ new: Int?) {
-        days = new
-        settings.days = new
-        log.expire()
-        reload()
-    }
-}
