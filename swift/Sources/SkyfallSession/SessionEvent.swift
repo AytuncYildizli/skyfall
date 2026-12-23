@@ -255,6 +255,8 @@ public enum SessionEvent: Sendable {
     case statusText(String)
     case target(TargetInfo)
     case proposedAction(ProposedAction)
+    /// This step is being done right now, at the point it was checked at.
+    case performing(ProposedAction)
     /// An answer being written: the whole text so far. The finished answer
     /// follows as `proposedAction`.
     case answerProgress(requestId: String, text: String)

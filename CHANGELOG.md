@@ -22,6 +22,10 @@
   says so instead of clicking that window.
 - **Pause and Resume:** Skyfall goes on from what you did in between. A step you did
   yourself is not repeated.
+- **Skyfall's cursor:** a pointer with a tag now says what Skyfall is doing, such as
+  "Clicking" or "Typing", and "Click New Folder" while it only shows or asks. It
+  follows every step of a task, not only the first. Settings › Cursor
+  has two other styles (Ring, Glow), a color, a size and whether it glides.
 
 ## 0.2.7 — 2026-12-23
 

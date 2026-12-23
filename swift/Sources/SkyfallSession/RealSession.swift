@@ -2796,6 +2796,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if beforePost.paused { return .paused }
 
             send(.statusText(liveActionProgress(action)))
+            send(.performing(ProposedAction(action: action, p: nil, stage: .rule, needsConfirmation: false)))
             let probe = liveScreen()
             let beforeCount = probe.notificationCount
             let postedAt = LiveClock.nowMs()
