@@ -10,11 +10,10 @@ Every plotted number is computed from the files. Needs rsvg-convert.
 from __future__ import annotations
 
 import argparse
-import subprocess
-from html import escape
 from pathlib import Path
 
 from bench_compare import ROOT, load, pct
+from make_click_diagram import INK, MUTED, backdrop, panel, render, svg, text
 
 ROWS = (
     ("search", "Search"),
@@ -22,12 +21,12 @@ ROWS = (
     ("find", "Open the find bar"),
     ("scroll", "Scroll down"),
 )
-W, H = 1200, 826
-LEFT, RIGHT, TOP = 350, 1090, 212
-ROW, BAR = 100, 24
-INK, MUTED, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
-OURS, THEIRS = "#257de0", "#f47230"
-FONT = "Helvetica Neue, Helvetica, Arial, sans-serif"
+W, H = 1200, 904
+LEFT, RIGHT, TOP = 300, 1090, 180
+ROW, BAR = 84, 24
+GRID, AXIS = "#2c3772", "#5a68ab"
+# Darker than the cyan and amber of the other drawings: large areas glare.
+OURS, THEIRS = "#2a9be0", "#d98a1f"
 
 
 def median(data: dict, scenario: str, key: str = "action_ms") -> float:
@@ -46,12 +45,6 @@ def chip(data: dict) -> str:
     return data["machine"].split(",")[0]
 
 
-def text(x: float, y: float, s: str, size: int, fill: str = INK,
-         weight: int = 400, anchor: str = "start") -> str:
-    return (f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}" '
-            f'font-weight="{weight}" text-anchor="{anchor}">{escape(s)}</text>')
-
-
 def bar(y: float, width: float, fill: str) -> str:
     """Square at the baseline, 4px rounded at the data end."""
     width = max(width, 2)
@@ -60,7 +53,7 @@ def bar(y: float, width: float, fill: str) -> str:
             f'v{BAR - 2 * r} q0,{r} -{r},{r} h-{width - r:.1f} z"/>')
 
 
-def draw(ours: dict, theirs: dict) -> str:
+def draw(ours: dict, theirs: dict, everyday: dict) -> str:
     pairs = [(label, median(ours, k), median(theirs, k)) for k, label in ROWS]
     top = max(max(a, b) for _, a, b in pairs)
     step = 500
@@ -69,57 +62,71 @@ def draw(ours: dict, theirs: dict) -> str:
     bottom = TOP + ROW * len(pairs)
 
     out = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
-        f'viewBox="0 0 {W} {H}" font-family="{FONT}">',
-        f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
-        text(48, 66, "Time to first action", 34, weight=700),
-        text(48, 100, "Median time from request to first action. Shorter is faster.", 19, MUTED),
-        f'<rect x="48" y="132" width="16" height="16" rx="3" fill="{OURS}"/>',
-        text(74, 146, "Skyfall (on-device)", 18),
-        f'<rect x="268" y="132" width="16" height="16" rx="3" fill="{THEIRS}"/>',
-        text(294, 146, "Leading open-source agent (cloud models)", 18),
+        backdrop(W, H),
+        text(48, 66, "How fast Skyfall acts", 34, INK, 700),
+        text(48, 96, "Median time from request to first action. Shorter is faster.", 17, MUTED),
+        f'<rect x="48" y="126" width="14" height="14" rx="4" fill="{OURS}"/>',
+        text(72, 138, "Skyfall, on this Mac", 15),
+        f'<rect x="240" y="126" width="14" height="14" rx="4" fill="{THEIRS}"/>',
+        text(264, 138, "Leading open-source agent, cloud models", 15),
     ]
     for tick in range(0, limit + 1, step):
         x = LEFT + tick * scale
-        out.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{TOP - 12}" y2="{bottom}" '
+        out.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{TOP - 8}" y2="{bottom}" '
                    f'stroke="{GRID if tick else AXIS}"/>')
-        out.append(text(x, bottom + 26, f"{tick:,}" + (" ms" if tick == limit else ""),
-                        16, MUTED, anchor="middle"))
+        out.append(text(x, bottom + 24, f"{tick:,}" + (" ms" if tick == limit else ""),
+                        13, MUTED, anchor="middle"))
     for i, (label, a, b) in enumerate(pairs):
         y = TOP + i * ROW + (ROW - 2 * BAR - 2) / 2
-        out.append(text(LEFT - 20, y + BAR + 7, label, 20, weight=500, anchor="end"))
+        out.append(text(48, y + BAR + 7, label, 17, weight=600))
         for yy, value, fill in ((y, a, OURS), (y + BAR + 2, b, THEIRS)):
             out.append(bar(yy, value * scale, fill))
-            out.append(text(LEFT + max(value * scale, 2) + 10, yy + 18, ms(value), 18))
+            out.append(text(LEFT + max(value * scale, 2) + 10, yy + 17, ms(value), 15))
 
+    first = [r["first_request_ms"] for r in ours["results"]["first_request"]]
     ours_answer = median(ours, "answer") / 1000
     theirs_answer = median(theirs, "answer", "answer_ms") / 1000
+    outcomes = [case["outcome"] for case in everyday["results"]]
+    right = sum(o.startswith("CORRECT") for o in outcomes)
+    unmeasured = outcomes.count("NOT_MEASURABLE_IN_PREVIEW")
+    if right + unmeasured != len(outcomes):
+        raise SystemExit("everyday: some first actions are wrong, reword the card")
+    out.append(text(48, 606, "More from the same benchmarks", 19, INK, 600))
+    w, gap = 357.3, 16
+    for i, (value, title, *lines) in enumerate((
+        (f"{pct(first, 0.5):.0f} ms", "First search after launch",
+         f"Median of {len(first)} fresh starts.", "A rule answers it, so no model is loaded."),
+        (f"{ours_answer:.1f} s", "A full written answer",
+         "Not the same clock: the cloud agent’s time is", f"to its first text, {theirs_answer:.1f} s."),
+        (f"{right} of {len(outcomes)}", "Everyday requests start right",
+         "The first action is the correct one.", f"Not measurable in preview mode: {unmeasured}."),
+    )):
+        px = 48 + i * (w + gap)
+        out.append(panel(px, 626, w, 132, "#8a96cf"))
+        out.append(text(px + 16, 664, value, 28, INK, 700) + text(px + 16, 692, title, 15, INK, 600))
+        out += [text(px + 16, 716 + j * 20, line, 14, MUTED) for j, line in enumerate(lines)]
+
     runs = len(ours["results"]["search"]), len(theirs["results"]["search"])
-    notes = (
+    for i, note in enumerate((
         f"Skyfall: real local model, preview mode, {runs[0]} runs on {chip(ours)}, {ours['date']}; timed from the parsed screen. "
         "No speech-to-text on either side.",
         f"Cloud agent: its own published benchmark, {runs[1]} runs on {chip(theirs)}; simulated app, "
         "with model and safety-check delays set to its measured medians.",
         "Search: Skyfall opens the web results page by rule, without the model; the cloud agent types into a search field.",
-        f"Not charted: written answers. The cloud agent shows its first text after {theirs_answer:.1f} s; "
-        f"Skyfall's full answer takes {ours_answer:.1f} s.",
-    )
-    for i, note in enumerate(notes):
-        out.append(text(48, bottom + 78 + i * 26, note, 15, MUTED))
-    out.append("</svg>")
-    return "\n".join(out)
+    )):
+        out.append(text(48, 798 + i * 24, note, 13, MUTED))
+    return svg(W, H, "".join(out))
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--speed", type=Path, default=ROOT / "bench/results/speed.json")
+    ap.add_argument("--everyday", type=Path, default=ROOT / "bench/results/everyday.json")
     ap.add_argument("--baseline", type=Path,
                     default=ROOT / "build/baseline/speed-release-measured-model.json")
     ap.add_argument("--out", type=Path, default=ROOT / "docs/images/speed-comparison.png")
     args = ap.parse_args()
-    svg = draw(load(args.speed), load(args.baseline))
-    subprocess.run(["rsvg-convert", "--zoom", "2", "-o", str(args.out)],
-                   input=svg.encode(), check=True)
+    render(draw(load(args.speed), load(args.baseline), load(args.everyday)), W * 2, args.out)
     print(f"wrote {args.out}")
 
 
