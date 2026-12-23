@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-23
 
 - **"This" is what's under the mouse:** point at a button and say "click this" or
   "what does this do?". It works for icons without a visible name and for one of
