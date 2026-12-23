@@ -356,7 +356,7 @@ struct SpeechCorrectionsSection: View {
             Text("Speech corrections")
             Text("Does Skyfall keep mishearing a name? Add what it writes and what you really said. For example, “get hub” becomes “GitHub”.")
         } footer: {
-            Footnote("Used for every request from now on, except for text you ask Skyfall to type.")
+            Footnote("Matches whole words, in every request from now on. Text you ask Skyfall to type stays as you said it.")
         }
         .onChange(of: rows) { try? CustomWords.save(SpeechCorrection.words(rows)) }
     }

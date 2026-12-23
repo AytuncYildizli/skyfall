@@ -22,7 +22,8 @@
 - **Speech language:** Apple SpeechAnalyzer can listen for other languages than
   English. The instant commands and the check for risky buttons still know English only.
 - **Speech corrections:** two fields for each, "When Skyfall hears" and "You mean",
-  replace the text box that expected lines in a certain form.
+  replace the text box that expected lines in a certain form. A correction now
+  matches whole words only: one for "no" used to change "now" too.
 - **Spoken replies:** choose the voice and the speed, with a preview.
 - **History:** the new Privacy tab turns it off, deletes old entries after a time you
   choose, and clears it.
