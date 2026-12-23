@@ -222,7 +222,7 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
 
     @Test("Off means no answer at all")
     func off() async throws {
-        let setup = try Setup(AgentSettings())
+        let setup = try Setup(AgentSettings(isOn: false))
         setup.relay.receive(call(1, "look"))
         #expect(try await setup.lines.answer(1).isError)
         setup.relay.receive(call(2, "open", #"{"app":"Safari"}"#))
