@@ -86,9 +86,14 @@ import Testing
         arguments: ["stop", "Stop.", "Wait.", "Wait,", "Cancel.", "Stop it.", "No, stop!", "Stop, stop, stop.", "Hold on.", "Never mind."]
     )
     func spokenStopEndsRequest(_ spoken: String) async throws {
-        let (harness, _) = try harness(payload: "Fresh milk")
+        let (harness, model) = try harness(payload: "Fresh milk")
+        // Still deciding when the stop comes, also on a slow machine: a step
+        // that ran before it is none of its business.
+        let gate = DispatchSemaphore(value: 0)
+        model.gate = gate
         harness.driver.submitRequest("Make me a note that says fresh milk")
         harness.driver.processDecodedFinal(spoken, decodeMs: 0, started: 0)
+        for _ in 0..<8 { gate.signal() }
         try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .cancelled)
         try await Task.sleep(nanoseconds: 200_000_000)

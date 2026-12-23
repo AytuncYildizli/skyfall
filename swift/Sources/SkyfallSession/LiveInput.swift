@@ -543,19 +543,24 @@ public final class LiveInputController: @unchecked Sendable {
     /// Glide the cursor to `point` in short steps so the movement is
     /// visible, instead of teleporting. With a fake poster (tests) this is
     /// the same single instant move as before.
-    public func easeMouseTo(_ point: CGPoint) {
+    ///
+    /// The person may stop or take over on the way: the pointer then stays
+    /// where it is once `goesOn` is false. Returns whether it still goes on.
+    @discardableResult
+    public func easeMouseTo(_ point: CGPoint, while goesOn: () -> Bool = { true }) -> Bool {
         guard poster is CGEventPoster else {
             poster.mouseMove(to: point)
-            return
+            return goesOn()
         }
         let from = lock.withLock { lastMousePoint }
         let distance = hypot(point.x - from.x, point.y - from.y)
         guard distance > 4 else {
             lock.withLock { lastMousePoint = point }
-            return
+            return goesOn()
         }
         let steps = 5
         for step in 1...steps {
+            guard goesOn() else { return false }
             let t = CGFloat(step) / CGFloat(steps)
             poster.mouseMove(to: CGPoint(
                 x: from.x + (point.x - from.x) * t,
@@ -564,12 +569,17 @@ public final class LiveInputController: @unchecked Sendable {
             if step < steps { Thread.sleep(forTimeInterval: 0.02) }
         }
         lock.withLock { lastMousePoint = point }
+        return goesOn()
     }
 
-    public func click(at point: CGPoint) {
-        easeMouseTo(point)
+    /// Returns false, without a click, when `goesOn` is false by the time the
+    /// pointer is there.
+    @discardableResult
+    public func click(at point: CGPoint, while goesOn: () -> Bool = { true }) -> Bool {
+        guard easeMouseTo(point, while: goesOn) else { return false }
         mouseDown(at: point)
         mouseUp(at: point)
+        return true
     }
 
     public func scroll(direction: Direction, amount: Int, at point: CGPoint?) {

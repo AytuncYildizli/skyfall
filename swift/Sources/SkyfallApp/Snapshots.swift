@@ -324,15 +324,16 @@ enum Snapshots {
 
         let beats = [understanding, finding, confirm]
         for (index, snapshot) in beats.enumerated() {
-            try render(
+            // In a window: ImageRenderer cannot draw the Confirm button.
+            try renderInWindow(
                 barAndCard(snapshot)
                     .frame(width: 860, height: 360, alignment: .bottom)
                     .padding(.bottom, 28),
-                to: dir,
-                name: String(format: "frame-%02d", index + 1),
-                scale: 2
+                size: NSSize(width: 860, height: 388), dark: false, to: dir,
+                name: String(format: "frame-%02d", index + 1)
             )
         }
+        try ReadmeDemo.render(to: dir)
     }
 
     /// Onboarding: every step in Light and Dark, each on its own scratch
@@ -448,7 +449,7 @@ enum Snapshots {
 
     /// For views holding AppKit controls, which ImageRenderer leaves blank.
     @MainActor
-    private static func renderInWindow(
+    static func renderInWindow(
         _ view: some View, size: NSSize, dark: Bool, to dir: URL, name: String
     ) throws {
         let window = NSWindow(
@@ -461,9 +462,13 @@ enum Snapshots {
             view.frame(width: size.width, height: size.height), dark: dark))
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-            throw SnapshotsError.renderFailed(name)
-        }
+        // Two pixels a point, also when the main display has fewer.
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { throw SnapshotsError.renderFailed(name) }
+        rep.size = size
         host.cacheDisplay(in: host.bounds, to: rep)
         window.close()
         guard let image = rep.cgImage, let composited = backdropComposited(under: image),
