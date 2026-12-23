@@ -8,6 +8,20 @@
 - **Menu commands:** saying the exact name of a command in the app's menus, such as
   "export as PDF" or "actual size", chooses it without opening the menu, moving
   the pointer or asking the model. Commands that delete or send still ask first.
+- **Correct yourself:** "open Safari, actually open Notes" opens Notes. "No wait",
+  "I mean", "sorry" and "scratch that" work too; words to be typed or sent stay as
+  spoken. While Skyfall asks or works, "no, click Print instead" drops that and does
+  the new thing, which asks for its own confirmation when it needs one.
+- **Speak replies:** Skyfall no longer takes its own voice for a request. Saying
+  "stop" while it talks still works.
+- **Slightly faster voice requests:** planning begins when you fall silent, not
+  300 ms later. Requests the model decides start about 0.1 s sooner.
+- **Buttons only a screenshot shows:** when the button's name is written on it,
+  Skyfall reads it there in under 0.1 s instead of asking the model for 0.8 s.
+- **Covered buttons:** when another app's window covers the place to click, Skyfall
+  says so instead of clicking that window.
+- **Pause and Resume:** Skyfall goes on from what you did in between. A step you did
+  yourself is not repeated.
 - **Skyfall's cursor:** a pointer with a tag now says what Skyfall is doing, such as
   "Clicking" or "Typing", and "Click New Folder" while it only shows or asks. It
   follows every step of a task, not only the first. Settings › Cursor
