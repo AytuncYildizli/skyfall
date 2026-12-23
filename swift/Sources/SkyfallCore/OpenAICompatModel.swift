@@ -359,7 +359,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
                 .object([("role", .string("user")), ("content", userContent)]),
             ])),
             ("temperature", .int(0)),
-            ("max_tokens", .int(Int64(maxTokens))),
+            ("max_tokens", .int(maxTokens)),
             ("stream", .bool(false)),
         ])
 
