@@ -1055,6 +1055,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panels.rippleStore.look = look
             self.renderPanels(snapshot: self.store.snapshot)
         }
+        settings.onPointingChange = { [weak self] pointing in
+            (self?.driver as? RealSession)?.pointing = pointing
+        }
         settings.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
         settings.onHoldToTalkChange = { [weak self] enabled in
             (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
@@ -1152,6 +1155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.threshold = settings.threshold
             // Decide while the user is still finishing the sentence.
             real.speculativeDecide = true
+            real.pointing = settings.pointing
             real.confirmAppLaunches = settings.confirmAppLaunches
             real.confirmRoutineActions = settings.confirmRoutineActions
             real.setVoiceActivation(settings.holdToTalk ? .holdToTalk : .handsFree)

@@ -8,7 +8,7 @@ import SwiftUI
 
 /// The tabs of the Settings window, in toolbar order.
 enum SettingsTab: CaseIterable {
-    case general, actions, cursor, voice, models, about
+    case general, actions, pointing, cursor, voice, models, about
 
     static let width: CGFloat = 540
 
@@ -16,6 +16,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return "General"
         case .actions: return "Actions"
+        case .pointing: return "Pointing"
         case .cursor: return "Cursor"
         case .voice: return "Voice"
         case .models: return "Models"
@@ -27,6 +28,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .actions: return "cursorarrow.click.2"
+        case .pointing: return "hand.point.up.left"
         case .cursor: return "cursorarrow.rays"
         case .voice: return "mic"
         case .models: return "cpu"
@@ -38,6 +40,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return 470
         case .actions: return 470
+        case .pointing: return 500
         case .cursor: return 545
         case .voice: return 540
         case .models: return 470
@@ -74,6 +77,9 @@ final class SettingsController {
     var cursor = CursorLook.load() {
         didSet { cursor.save() }
     }
+    var pointing = PointingSettings.load() {
+        didSet { pointing.save() }
+    }
     var policy: ActingPolicy = LiveSettings().policy
     var demoMode = false
     var holdToTalk: Bool = VoiceSettings().holdToTalk {
@@ -99,6 +105,7 @@ final class SettingsController {
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
     var onPolicyChange: ((ActingPolicy) -> Void)?
     var onCursorChange: ((CursorLook) -> Void)?
+    var onPointingChange: ((PointingSettings) -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onHoldToTalkChange: ((Bool) -> Void)?
     var onTypeShortcutChange: ((TypeShortcut) -> Void)?
@@ -191,6 +198,11 @@ final class SettingsController {
                 self.onCursorChange?($0)
                 self.refresh()
             }),
+            pointing: Binding(get: { self.pointing }, set: {
+                self.pointing = $0
+                self.onPointingChange?($0)
+                self.refresh()
+            }),
             allowedApps: LiveSettings().allowedApps,
             onRemoveAllowedApp: { [weak self] bundleId in
                 LiveSettings().removeAllowedApp(bundleId: bundleId)
@@ -248,6 +260,7 @@ private struct SettingsPane: View {
     @Binding var confirmRoutineActions: Bool
     @Binding var policy: ActingPolicy
     @Binding var cursor: CursorLook
+    @Binding var pointing: PointingSettings
     let allowedApps: [String: String]
     let onRemoveAllowedApp: (String) -> Void
     @Binding var checksForUpdates: Bool
@@ -285,6 +298,7 @@ private struct SettingsPane: View {
             switch tab {
             case .general: general
             case .actions: actions
+            case .pointing: PointingSections(pointing: $pointing)
             case .cursor: CursorSections(look: $cursor)
             case .voice: voice
             case .models: models
@@ -543,16 +557,8 @@ private struct SettingsPane: View {
         .accessibilityAddTraits(preset == title ? .isSelected : [])
     }
 
-    /// The small print under a section.
     private func footnote(_ text: String, symbol: String? = nil) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
-            Text(text)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        SettingsFootnote(text, symbol: symbol)
     }
 
     private func duration(_ milliseconds: Double) -> String {

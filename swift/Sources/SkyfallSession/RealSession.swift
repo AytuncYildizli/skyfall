@@ -83,6 +83,8 @@ final class ActiveRequest: @unchecked Sendable {
     let previewOnly: Bool
     /// The question this request answers by naming one of several controls.
     let choice: PendingChoice?
+    /// Where the mouse was when this was asked; nil when it does not matter.
+    var pointer: CGPoint?
     /// What is to be done: the request's text, or for an answer the request
     /// that led to the question.
     var goal: String { choice?.request ?? info.text }
@@ -409,6 +411,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var coveringAppProvider: (@Sendable (CGPoint) -> String?)?
     /// Names the control the user clicked (tests).
     public var clickedControlProvider: (@Sendable (CGPoint) -> String?)?
+    /// Whether "this" may mean the control under the mouse.
+    public var pointing: PointingSettings {
+        get { withLock { pointingValue } }
+        set { withLock { pointingValue = newValue } }
+    }
+    /// Finds the control under the mouse, and says where the mouse is (tests).
+    public var pointedControlProvider: (@Sendable (CGPoint) -> PointedControl?)?
+    public var pointerProvider: (@Sendable () -> CGPoint?)?
     public var previousRequestOverride: FollowUpContext?
     /// Tests: a scripted decision for a continuation request ("add 2 and 2").
     public var followUpDecisionProvider: (@Sendable (String) async -> Decision?)?
@@ -461,6 +471,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Typed while another request ran; starts as soon as that one has ended.
     private var nextRequest: String?
     private var replyEcho = ReplyEcho()
+    private var pointingValue = PointingSettings()
+    private var pointerTrail = PointerTrail()
+    /// The mouse at the end of the last thing said, until a request takes it.
+    private var spokenPointer: (point: CGPoint, atMs: Double)?
     /// When the voice detector last noticed someone starting to speak.
     private var speechBeganMs: Double?
     private let takeoverQueue = DispatchQueue(label: "skyfall.takeover")
@@ -1132,6 +1146,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .endpoint(let start, let end):
             let now = uptimeMs()
             withLock {
+                spokenPointer = pointerTrail.point(atMs: now - vadSilenceMs).map { ($0, now) }
                 if timeline == nil {
                     timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
                 }
@@ -1153,7 +1168,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func handleMic(samples: [Float], rms: Double) {
         let now = uptimeMs()
         let holdBlocked = voiceSettings.holdToTalk && !withLock({ holdToTalkPressed })
+        let pointer = pointerNow()
         let feeder = withLock { () -> VoiceAudioFeeder? in
+            if let pointer { pointerTrail.note(pointer, atMs: now) }
             if now - lastLevelMs >= 33 {
                 lastLevelMs = now
                 send(.inputLevel(holdBlocked ? 0 : rms))
@@ -1241,6 +1258,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard !normalized.isEmpty else { return }
         // Never speculate on filler-only partials (round 10b item 1).
         guard !RequestGate.isFiller(text) else { return }
+        // What is under the mouse is read once, when the request is made.
+        guard pointerRequest(for: text) == nil else { return }
         // Never speculate on irreversible requests: they wait for the final
         // transcript (round 10 phase 2).
         guard !SkyfallCore.needsConfirmation(task: normalized, label: "") else { return }
@@ -1609,7 +1628,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         // "The Owala cup" is no whole request, but it is a whole answer.
         let answers = withLock { pendingChoice != nil } && namesChoice(stripped)
-        if !answers, RequestGate.isFragment(stripped) || SkyfallCore.endsInCorrection(stripped) {
+        if !answers, pointerRequest(for: stripped) == nil, RequestGate.isFragment(stripped) || SkyfallCore.endsInCorrection(stripped) {
             holdFragment(stripped)
             return
         }
@@ -1772,6 +1791,41 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    // MARK: Pointing
+
+    private func pointerNow() -> CGPoint? {
+        if let pointerProvider { return pointerProvider() }
+        return CGEvent(source: nil)?.location
+    }
+
+    /// The request about the control under the mouse, when that kind is on.
+    private func pointerRequest(for text: String) -> PointerRequest? {
+        let allowed = pointing
+        switch SkyfallCore.pointerRequest(text) {
+        case .click: return allowed.clicks ? .click : nil
+        case .describe: return allowed.answers ? .describe : nil
+        case nil: return nil
+        }
+    }
+
+    /// The decision about the control under the mouse; nil when the request
+    /// is about something else or there is no control there. "This" then means
+    /// what it did before: the last thing talked about.
+    private func decidePointed(
+        _ active: ActiveRequest, elements: [Element], target: TargetInfo, timings: Timings
+    ) -> Decision? {
+        let started = DispatchTime.now()
+        guard let point = active.pointer, let asked = pointerRequest(for: active.info.text) else { return nil }
+        let live = treeFileOverride == nil && screenProbeOverride == nil
+        guard let control = pointedControlProvider.map({ $0(point) })
+            ?? (live ? pointedControl(at: point, ownPid: ownPid) : nil)
+        else { return nil }
+        return pointerDecision(
+            asked, task: active.info.text, control: control, elements: elements, front: frontAppInfo(for: target),
+            frontPid: target.pid, timings: timings, totalStarted: started
+        )
+    }
+
     // MARK: Requests
 
     /// Start a request from typed text or a final transcript.
@@ -1787,13 +1841,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // "Open Notes, actually never mind."
         if trimmed != given, RequestGate.isStop(trimmed) { return }
         guard !trimmed.isEmpty else { return }
+        let pointer = asWritten || pointerRequest(for: trimmed) == nil ? nil : pointerNow()
         guard let (active, speculative) = withLock({ () -> (ActiveRequest, SpeculativeJob?)? in
             if request != nil { return nil }
+            defer { spokenPointer = nil }
             let active = ActiveRequest(
                 info: RequestInfo(id: UUID().uuidString, text: trimmed),
                 previewOnly: previewOnly,
                 choice: namesChoice(trimmed) ? pendingChoice : nil
             )
+            if pointer != nil {
+                // Spoken a moment ago: where the mouse was then.
+                let spoken = spokenPointer.flatMap { uptimeMs() - $0.atMs < 3000 ? $0.point : nil }
+                active.pointer = spoken ?? pointer
+            }
             request = active
             undoState = nil
             // A typed request has no mic timeline; the speech anchors stay
@@ -1994,7 +2055,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             ]))
 
             let frontApp = frontAppInfo(for: target)
-            if let choice = active.choice {
+            if let pointed = decidePointed(active, elements: elements, target: target, timings: timings) {
+                decision = pointed
+            } else if let choice = active.choice {
                 decision = decideChoice(choice, answer: active.info.text, elements: elements)
             } else {
                 do {
@@ -2042,7 +2105,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // The router places a request in one step; "create a note that says
         // milk" is several, and it gives up on it. When it can act the planner
         // gets to look for a first step before the person is asked.
-        if canAct, !active.previewOnly, active.choice == nil,
+        if canAct, !active.previewOnly, active.choice == nil, !decision.isPointed,
             let step = await firstPlannedStep(active, after: decision, target: target) {
             decision = step
         }
@@ -3015,7 +3078,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     if same.count == 1 { return (action.retargeted(to: same[0]), elements) }
                     failure = "the menu does not offer \(target.label) now"
                 } else {
-                    switch relocate(target, in: elements) {
+                    let place = target.isPointed
+                        ? currentPointed(target).map(Relocation.found) ?? .missing
+                        : relocate(target, in: elements)
+                    switch place {
                     case .found(let current):
                         // A click on a switch that changed by itself would
                         // undo the very thing that was asked for.

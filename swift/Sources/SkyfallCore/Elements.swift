@@ -58,6 +58,9 @@ public struct Element: Sendable {
     /// The menus that lead to this command of a closed menu. It has no place
     /// on screen: it is pressed, never clicked.
     public var menu: [String]?
+    /// Found under the mouse and not listed by the walk of the screen: it is
+    /// looked up by itself, not in the tree.
+    public var isPointed = false
 
     public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: AXRef? = nil) {
         self.ref = ref

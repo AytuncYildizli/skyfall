@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **"This" is what's under the mouse:** point at a button and say "click this" or
+  "what does this do?". It works for icons without a visible name and for one of
+  several buttons with the same name, and needs no model. A button the app gives no
+  name asks before it is clicked. Settings › Pointing turns each off.
 - **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
   usually ignored, because the speech engine writes "Stop." with a full stop. It
   now stops, also for "stop it", "no, stop", "hold on" and "never mind".

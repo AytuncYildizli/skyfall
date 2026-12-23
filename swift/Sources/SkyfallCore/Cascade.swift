@@ -122,6 +122,8 @@ public struct Decision: Sendable {
     public var visionSkipped: Bool = false
     /// Decided for the first part of "do this and then do that" only.
     public var isFirstPart: Bool = false
+    /// About the control under the mouse: there is nothing left to look for.
+    public var isPointed: Bool = false
 
     public init(
         task: String = "", stage: Stage = .rule, element: Element? = nil,

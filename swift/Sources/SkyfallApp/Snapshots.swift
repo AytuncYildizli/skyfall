@@ -79,6 +79,14 @@ enum Snapshots {
             }
         }
 
+        for dark in [false, true] {
+            try renderInWindow(
+                Form { PointingSections(pointing: .constant(PointingSettings(answers: dark))) }.formStyle(.grouped),
+                size: NSSize(width: SettingsTab.width, height: SettingsTab.pointing.height), dark: dark,
+                to: dir, name: "settings-pointing-\(dark ? "dark" : "light")"
+            )
+        }
+
         try renderInWindow(
             Form { CursorSections(look: .constant(CursorLook(tint: .orange, size: CursorLook.sizes.upperBound))) }
                 .formStyle(.grouped),

@@ -85,7 +85,19 @@ struct AxDump: ParsableCommand {
     @Option(name: .long, help: "Walk the app with this process id instead of the one in front.")
     var pid: Int32?
 
+    @Option(name: .long, help: "Describe the control at this point of the screen, as x,y, instead.")
+    var at: String?
+
     func run() throws {
+        if let at {
+            let parts = at.split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 2 else { throw ValidationError("--at takes x,y") }
+            let started = Date()
+            let control = pointedControl(at: CGPoint(x: parts[0], y: parts[1]), ownPid: getpid())
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            print("\(control?.spokenDescription ?? "nothing there") (\(ms) ms)")
+            return
+        }
         try axDump(treeFile: treeFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) }, pid: pid)
     }
 }
