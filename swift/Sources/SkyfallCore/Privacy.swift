@@ -84,6 +84,16 @@ public func focusedField(pid: pid_t? = nil) -> FocusedField? {
     )
 }
 
+/// The same for a field of a walked window, as if it had the focus.
+func field(of element: Element) -> FocusedField {
+    let subrole = element.ref.flatMap { axString($0.element, kAXSubroleAttribute as String) }
+    return FocusedField(
+        role: element.role, subrole: subrole, label: element.label,
+        secure: isSecureField(role: element.role, subrole: subrole),
+        inPage: element.ref.map { isInPage($0.element) } ?? false
+    )
+}
+
 /// True when a web area is among the elements around this one.
 private func isInPage(_ element: AXUIElement) -> Bool {
     var current = element

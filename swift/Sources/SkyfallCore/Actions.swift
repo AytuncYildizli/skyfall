@@ -164,6 +164,7 @@ public func keyGlyph(_ key: String) -> String {
     case "down": return "↓"
     case "left": return "←"
     case "right": return "→"
+    case "tab": return "⇥"
     default:
         guard let first = key.first else { return key }
         return first.isLetter ? String(first).uppercased() : key
@@ -177,7 +178,7 @@ public func normalizeComboNotation(_ keys: String) -> String {
     for (glyph, machine) in [("⌘", "cmd+"), ("⇧", "shift+"), ("⌥", "opt+"), ("⌃", "ctrl+")] {
         text = text.replacingOccurrences(of: glyph, with: machine)
     }
-    for (glyph, word) in [("↩", "return"), ("⎋", "escape"), ("⌫", "delete"), ("␣", "space"), ("↑", "up"), ("↓", "down"), ("←", "left"), ("→", "right")] {
+    for (glyph, word) in [("↩", "return"), ("⎋", "escape"), ("⌫", "delete"), ("␣", "space"), ("↑", "up"), ("↓", "down"), ("←", "left"), ("→", "right"), ("⇥", "tab")] {
         text = text.replacingOccurrences(of: glyph, with: word)
     }
     guard let combo = KeyCombo(machine: text) else { return text.lowercased() }
@@ -197,6 +198,9 @@ public enum PlannedAction: Sendable {
     case press(KeyCombo)
     case type(text: String, into: Element?)
     case scroll(direction: Direction, amount: Int, at: Element?)
+    /// Lines drawn with the mouse button held. The points go from 0 to 1
+    /// across the part of the element that shows.
+    case drag(lines: [[CGPoint]], on: Element)
     case open(app: AppRef)
     case openURL(url: String, browser: AppRef?)
     /// Guidance only: ring the target, do not click.
@@ -243,6 +247,12 @@ public enum PlannedAction: Sendable {
                 ("direction", .string(direction.rawValue)),
                 ("amount", .int(amount)),
                 ("at", at.map { $0.jsonValue } ?? .null),
+            ])
+        case .drag(let lines, let element):
+            return .object([
+                ("type", .string("drag")),
+                ("lines", .array(lines.map { .array($0.map { .array([.number($0.x), .number($0.y)]) }) })),
+                ("on", element.jsonValue),
             ])
         case .open(let app):
             return .object([
@@ -294,6 +304,8 @@ public enum PlannedAction: Sendable {
             return "type \(debugQuote(text))"
         case .scroll(let direction, let amount, _):
             return "scroll \(direction.rawValue) x\(amount)"
+        case .drag(let lines, let element):
+            return "drag \(lines.count) lines on \(debugQuote(element.label))"
         case .open(let app):
             return "open \(debugQuote(app.name))"
         case .openURL(let url, let browser):

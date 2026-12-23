@@ -7,6 +7,17 @@ import SkyfallSession
 
 /// The question on the action card, in a window off the screen.
 @MainActor @Suite struct QuestionCardTests {
+    @Test("VoiceOver finds the Confirm button but cannot press it")
+    func confirmButtonIsAccessible() {
+        let button = HardwareConfirmNSView()
+        var pressed = false
+        button.onConfirm = { pressed = true }
+        #expect(button.isAccessibilityElement())
+        #expect(button.accessibilityRole() == .button)
+        #expect(!button.accessibilityPerformPress())
+        #expect(!pressed)
+    }
+
     /// Clicks the card on a grid finer than its buttons; every answer given.
     private func answers(to question: String) -> Set<Bool> {
         _ = NSApplication.shared

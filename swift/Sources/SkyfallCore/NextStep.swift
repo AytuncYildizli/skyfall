@@ -400,7 +400,14 @@ public func planNextStep(
     if let payload, let carrier, done.last.flatMap(typedText) == payload, submits(carrier, payload: payload) {
         return PlannedStep(step: .press(KeyCombo(modifiers: [], key: "return")))
     }
+    /// The same key can be asked for twice: "type A, press tab, type B, press
+    /// tab" is done after two.
+    func hasPressed(_ combo: KeyCombo, asOf index: Int) -> Bool {
+        let asked = parts[...index].count { keyRequest($0) == combo }
+        return done.count { $0 == "press \(combo.display)" } >= asked
+    }
     let open = parts.enumerated().filter { index, part in
+        if let combo = keyRequest(part) { return !hasPressed(combo, asOf: index) }
         guard let wanted = switchRequest(part) else {
             return !isFinished(part: part, payload: text(of: part), done: done, appName: appName)
         }
@@ -434,6 +441,8 @@ public func planNextStep(
         if let app = appToOpen(part, appName: appName, done: done) {
             return PlannedStep(step: .open(app))
         }
+        // No control has to be found for a key.
+        if let combo = keyRequest(part) { return PlannedStep(step: .press(combo)) }
         let wanted = switchRequest(part)
         if let wanted, let element = switchNamed(wanted, in: elements, done: done, appName: appName) {
             // One click is all it gets: if that did not switch it, another

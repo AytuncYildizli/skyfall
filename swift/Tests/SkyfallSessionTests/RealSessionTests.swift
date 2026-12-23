@@ -83,6 +83,14 @@ final class FakeModel: Model, @unchecked Sendable {
         }
         return try generate(prompt, maxTokens: maxTokens)
     }
+    /// The second opinion: how likely "yes, ask the person" is; nil fails.
+    var doubt: Double? = 0
+    private(set) var judged: [String] = []
+    func judge(instructions: String, question: String, answers: [String]) throws -> [Double] {
+        judged.append(question)
+        guard let doubt else { throw SkyfallError("no opinion") }
+        return [doubt, 1 - doubt]
+    }
     func answer(image: URL, question: String) throws -> AnswerResult {
         AnswerResult(text: generateReply, firstTokenMs: 0, totalMs: 0)
     }

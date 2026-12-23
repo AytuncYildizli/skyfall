@@ -100,6 +100,13 @@ import Testing
         #expect(log == ["submit 메일 열어줘, shown false", "cancel"])
     }
 
+    @Test func theFieldDoesNotBringBackAnAppThatIsNoLongerInFront() throws {
+        let finder = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first)
+        #expect(RequestFieldController.takesKeyboardBack(finder, front: finder))
+        #expect(!RequestFieldController.takesKeyboardBack(finder, front: .current))
+        #expect(!RequestFieldController.takesKeyboardBack(nil, front: finder))
+    }
+
     // MARK: Clicks
 
     /// Clicks the middle of the status line of the live, unfolded bar.

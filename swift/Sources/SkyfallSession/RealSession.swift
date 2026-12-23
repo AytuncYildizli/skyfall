@@ -64,6 +64,14 @@ final class ActiveRequest: @unchecked Sendable {
     /// the same click separately, before or after.
     var reportedClickMs: Double?
     var approvedIndex: Int?
+    /// The step under way moves the person's own mouse.
+    var usesMouse = false
+    /// Where the person left the pointer, to put it back there after the
+    /// step; nil once they moved it themselves.
+    var mouseHome: CGPoint?
+    /// How far the person moved the mouse during the step.
+    var personMovedPt: CGFloat = 0
+    var approvedBy: ActionLogEntry.Confirmation?
     /// When a click confirmed the plan, until something else is confirmed:
     /// its release and the hand leaving the button are not a takeover.
     var confirmedByClickAtMs: Double?
@@ -261,6 +269,7 @@ private func stepTitle(_ action: PlannedAction) -> String {
     case .press(let combo): return combo.display
     case .type(let text, _): return "Type \"\(text)\""
     case .scroll(let direction, _, _): return "Scroll \(direction.rawValue)"
+    case .drag: return "Draw"
     case .open(let app): return "Open \(app.name)"
     case .openURL(let url, _): return "Open \(url)"
     case .point(_, _, _, let target): return "Point at \(target)"
@@ -282,6 +291,7 @@ private func liveActionSignature(_ action: PlannedAction) -> String {
     case .type(let text, _): return "type:\(text)"
     case .scroll(let direction, let amount, _):
         return "scroll:\(direction.rawValue):\(amount)"
+    case .drag(let lines, let element): return "drag:\(element.label):\(lines)"
     case .open(let app): return "open:\(app.bundleId)"
     case .openURL(let url, let browser): return "openURL:\(url):\(browser?.bundleId ?? "")"
     case .point(_, let x, let y, let target): return "point:\(Int(x)),\(Int(y)):\(target)"
@@ -330,6 +340,7 @@ private func livePerformedSummary(_ action: PlannedAction) -> String {
         return "type \"\(text)\""
     case .scroll(let direction, let amount, _):
         return "scroll \(direction.rawValue) \(amount)"
+    case .drag(let lines, _): return "draw \(lines.count) line\(lines.count == 1 ? "" : "s")"
     case .open(let app): return "open \(app.name)"
     case .openURL(let url, let browser):
         if let browser { return "open \(url) in \(browser.name)" }
@@ -350,6 +361,7 @@ private func actionSummary(_ action: PlannedAction) -> String {
     case .press(let combo): return "Proposed: press \(combo.display)"
     case .type(let text, _): return "Proposed: type \"\(text)\""
     case .scroll(let direction, _, _): return "Proposed: scroll \(direction.rawValue)"
+    case .drag: return "Proposed: draw"
     case .open(let app): return "Proposed: open \(app.name)"
     case .openURL(let url, _): return "Proposed: open \(url)"
     case .point(_, _, _, let target): return "Proposed: point at \(target)"
@@ -433,6 +445,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// is about to be performed, so the UI can show a click ripple there.
     /// Invoked on the live loop's task — hop to the main actor in the UI.
     public var clickFeedback: ((CGPoint) -> Void)?
+    /// Where the pointer is while it draws. Called off the main thread.
+    public var dragFeedback: ((CGPoint) -> Void)?
+    /// Returns when Skyfall's cursor shows at the start of a drawing: nothing
+    /// is drawn by a pointer that looks like the person's own.
+    public var dragCursorShown: (@Sendable (CGPoint) async -> Void)?
+    /// Before a step of an agent: the app's own text field gives the keyboard
+    /// back. Later it would get in the way of the step, or get its keys.
+    public var willStartAgentStep: (@Sendable () async -> Void)?
     /// Tests: fixed target chip instead of reading the frontmost app.
     public var targetOverride: TargetInfo?
     /// Tests: the request before this one, instead of the recorded decision.
@@ -462,6 +482,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var permissionTimeoutMs: Double = 60_000
     /// How long any question about an agent's request waits.
     public var agentTimeoutMs: Double = 180_000
+    /// An agent that gave the mouse back goes on when it was left alone for
+    /// this long.
+    public var agentMouseIdleMs: Double = 1500
+    /// An agent's step takes the mouse only after it was left alone for this
+    /// long. While the person goes on using it, the step waits, and after
+    /// `agentMouseWaitMs` the card says so.
+    public var agentMouseFreeMs: Double = 400
+    public var agentMouseWaitMs: Double = 10_000
+    /// Where the person left the pointer (tests); nil: ask macOS.
+    var mouseHomeProvider: (@Sendable () -> CGPoint?)?
+    private var lastPersonInputMs: Double = 0
     /// Tests: the bundle identifier of the app a step acts in.
     public var appIdentifierProvider: (@Sendable (_ pid: Int32) -> String?)?
     /// How recent a hardware event must be to confirm (500 ms).
@@ -478,6 +509,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var settleNoisyMs: Double = 600
     /// How long a page that reports itself loading may extend the wait.
     public var pageLoadTimeoutMs: Double = 2500
+    /// The same for a coding agent, which reads the screen right after: it
+    /// would take the old page for the new one.
+    public var agentPageLoadTimeoutMs: Double = 8000
+    /// How long `look` waits for a page that is still loading.
+    public var agentLookLoadTimeoutMs: Double = 4000
+    /// How long after a step a browser may take to begin loading.
+    public var pageLoadStartMs: Double = 300
     /// How long a step waits for its target (or its app) to appear.
     public var targetWaitMs: Double = 500
 
@@ -510,6 +548,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The coding agent whose request is running. Has a lock of its own:
     /// `send` is also called with `lock` held.
     private let agentBox = AgentBox()
+    /// What is known of each connected agent.
+    let agentMemories = AgentMemories()
     private var pointingValue = PointingSettings()
     private var pointerTrail = PointerTrail()
     /// The mouse at the end of the last thing said, until a request takes it.
@@ -1006,6 +1046,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// A program clicked Confirm or Allow. A mouse utility or a remote
+    /// desktop can be the reason, so say what is wrong.
+    public func reportRefusedClick() {
+        guard let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) else { return }
+        send(.statusText("That click came from a program. Use the mouse or trackpad itself."))
+    }
+
     private func hasHardwareProof(_ active: ActiveRequest) -> Bool {
         let proof = active.withLock { $0.hardwareProof }
         guard let proof, LiveClock.nowMs() - proof.timestampMs <= hardwareProofWindowMs else {
@@ -1025,9 +1072,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.confirmationTask = nil
             if let app = $0.permissionApp {
                 $0.allowedApps.insert(app.key)
+                if app.bundleId != nil { $0.agent?.memory.allow(app.key) }
                 $0.permissionApp = nil
             } else {
                 $0.approvedIndex = $0.planIndex
+                $0.approvedBy = byClick ? .click : .yes
             }
             $0.confirmationGeneration += 1
             if byClick {
@@ -1963,14 +2012,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         submit(text, previewOnly: previewOnly, asWritten: asWritten, agent: nil)
     }
 
-    /// A coding agent's task. False when another request is running.
-    func submit(_ task: String, for agent: AgentTask) -> Bool {
-        submit(task, previewOnly: false, asWritten: true, agent: agent)
+    /// The step of a coding agent. False when another request is running.
+    func submit(_ agent: AgentTask) -> Bool {
+        submit(agent.title, previewOnly: false, asWritten: true, agent: agent)
     }
 
     @discardableResult
     private func submit(_ text: String, previewOnly: Bool, asWritten: Bool, agent: AgentTask?) -> Bool {
-        let given = SkyfallCore.CustomWords.apply(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let given = agent == nil
+            ? SkyfallCore.CustomWords.apply(text.trimmingCharacters(in: .whitespacesAndNewlines)) : text
         let trimmed = asWritten ? given : SkyfallCore.withoutCorrectedPart(given)
         // "Open Notes, actually never mind."
         if trimmed != given, RequestGate.isStop(trimmed) { return false }
@@ -2018,7 +2068,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.requestStarted(id: active.info.id, text: active.info.text))
         if let agent { send(.requestedBy(agent.client)) }
         Task.detached(priority: .userInitiated) { [weak self] in
-            await self?.runRequest(active, speculative: speculative)
+            if let agent {
+                speculative?.task.cancel()
+                await self?.runAgentStep(active, agent)
+            } else {
+                await self?.runRequest(active, speculative: speculative)
+            }
         }
         return true
     }
@@ -2030,6 +2085,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     @discardableResult
     public func stopAgentTask() -> Bool { stopAgentTask(nil) }
 
+    /// After a change of the settings: a step that runs under older limits
+    /// ends, also when it waits for an answer.
+    public func stopAgentTask(unlessAllowedBy settings: AgentSettings) {
+        guard let agent = withLock({ request })?.agent else { return }
+        if settings.access == .look || settings.limits(for: agent.client) != agent.limits { stopAgentTask(agent) }
+    }
+
     @discardableResult
     func stopAgentTask(_ agent: AgentTask?) -> Bool {
         guard let running = withLock({ request }), let its = running.agent, agent == nil || its === agent
@@ -2038,15 +2100,96 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return true
     }
 
+    /// The agent has decided what to do: nothing is left to plan, only to
+    /// ask, check and do.
+    private func runAgentStep(_ active: ActiveRequest, _ agent: AgentTask) async {
+        guard let first = agent.plan.first else {
+            finish(active, .failed)
+            return
+        }
+        let target = agent.target
+        emitTarget(target)
+        send(.stepsUpdated(agent.plan.enumerated().map { index, action in
+            Step(title: stepTitle(action), status: index == 0 ? .current : .upcoming)
+        }))
+        send(.proposedAction(ProposedAction(action: first, p: nil, stage: .rule, needsConfirmation: false)))
+        send(.statusText(actionSummary(first)))
+        if active.cancelled.isSet {
+            finish(active, .cancelled)
+            return
+        }
+        guard canAct else {
+            send(.shownOnly)
+            withLock { sealTimelineLocked(reason: "shown-only", force: true) }
+            finish(active, .completed)
+            return
+        }
+        // Before any question: the tap is what proves the answer.
+        guard configureLiveTap() else {
+            withLock { sealTimelineLocked(reason: "no-tap", force: true) }
+            fail(active, Self.liveTapUnavailableMessage)
+            return
+        }
+        await willStartAgentStep?()
+        let generation: Int = active.withLock {
+            $0.plan = agent.plan
+            $0.target = target
+            $0.expectedAppName = target.appName
+            $0.expectedPid = target.pid
+            $0.executing = true
+            $0.executionGeneration += 1
+            return $0.executionGeneration
+        }
+        let outcome = await executeLivePlan(active, generation: generation)
+        await handleLiveOutcome(outcome, active: active)
+    }
+
+    /// True while macOS asks for a password or a permission.
+    func isSystemPromptShowing() -> Bool {
+        systemPromptProvider?() ?? (screenProbeOverride == nil && treeFileOverride == nil && SystemPrompts.isShowing())
+    }
+
+    /// The commands of the closed menus of an app that an agent reads.
+    func agentMenuCommands(pid: pid_t) -> [Element] { menuCommands(pid: pid) }
+
     /// Why an agent's step must not be done; nil for the person's own.
     private func agentRefusal(
         _ action: PlannedAction, active: ActiveRequest, appName: String, pid: Int32
     ) -> String? {
-        guard active.agent != nil,
-            let app = permissionApp(for: action, expectedName: appName, expectedPid: pid),
-            isOffLimitsForAgents(name: app.name, bundleId: app.bundleId)
-        else { return nil }
-        return "Coding agents can\u{2019}t use \(app.name) through Skyfall."
+        guard let agent = active.agent else { return nil }
+        // The time can run out while a question waits.
+        if agent.limits.hasEnded() { return AgentLimits.endedMessage }
+        guard let app = permissionApp(for: action, expectedName: appName, expectedPid: pid) else { return nil }
+        if isOffLimitsForAgents(name: app.name, bundleId: app.bundleId) {
+            return "Coding agents can\u{2019}t use \(app.name) through Skyfall."
+        }
+        return agent.limits.permits(bundleId: app.bundleId) ? nil : agent.limits.appRefusal
+    }
+
+    /// Why the person should be asked about a step the rules let through; nil
+    /// when the model sees nothing in it. It can only add a question. Without
+    /// an answer from it the person is asked too: a check that is switched on
+    /// must not be left out without a word.
+    private func doubt(about action: PlannedAction, agent: AgentTask, appName: String, pid: Int32) async -> String? {
+        // What is not asked about needs no look at the window.
+        guard agentStepContext(action, app: appName) != nil else { return nil }
+        var target = TargetInfo(appName: appName, pid: pid)
+        var items: [WindowItem] = []
+        var app = appName
+        if case .openURL = action {
+            app = permissionApp(for: action, expectedName: appName, expectedPid: pid)?.name ?? appName
+        } else {
+            target.location = targetOverride == nil ? TargetReader.windowTitle(pid: pid) : targetOverride?.location
+            items = await readWindow(target)?.reading.items ?? []
+        }
+        guard let context = agentStepContext(
+            action, app: app, window: target.location, items: items, earlier: agent.memory.earlier
+        ) else { return nil }
+        guard let model = await readyModel(),
+            let score = try? modelWork.withLock({ try secondOpinion(context, model: model) })
+        else { return "Skyfall\u{2019}s second opinion on this step is not available, so it asks you." }
+        return score >= SECOND_OPINION_THRESHOLD
+            ? "Skyfall is not sure this step is harmless. It may spend, send, delete or change something." : nil
     }
 
     func agentTarget() async -> TargetInfo {
@@ -2054,11 +2197,24 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return await TargetReader.read(excludePid: ownPid)
     }
 
-    func readScreen(_ target: TargetInfo) -> (elements: [Element], text: String)? {
-        var timings = Timings()
-        guard let elements = try? requestTree(target: target, timings: &timings) else { return nil }
-        let live = treeFileOverride == nil && screenProbeOverride == nil
-        return (elements, live ? windowText(pid: target.pid) : "")
+    /// The window as it is now, for an agent. Never the cached walk: that can
+    /// be the page before the last click. A page on its way gets a moment.
+    func readWindow(_ target: TargetInfo) async -> (reading: WindowReading, isLoading: Bool)? {
+        guard treeFileOverride == nil, screenProbeOverride == nil else {
+            var timings = Timings()
+            return (try? requestTree(target: target, timings: &timings)).map {
+                (WindowReading(items: $0.map { .control($0) }), false)
+            }
+        }
+        let deadline = LiveClock.nowMs() + agentLookLoadTimeoutMs
+        while true {
+            guard let tree = try? SkyfallCore.liveTree(excludePid: ownPid, frontPid: target.pid) else { return nil }
+            let isLoading = pageIsLoading(tree) || defaultScreenProbe.isFetchingPage(pid: target.pid)
+            if !isLoading || LiveClock.nowMs() >= deadline || Task.isCancelled {
+                return (SkyfallCore.readWindow(pid: target.pid, elements: tree.elements), isLoading)
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
     }
 
     /// Run `text` instead of the current request: that one stops first. When
@@ -2108,7 +2264,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         if let agent = active.agent {
             agentBox.clear(agent)
-            agent.end(status, performed: active.withLock { $0.performedSummaries })
+            let (performed, changed) = active.withLock { ($0.performedSummaries, $0.lastStepChanged) }
+            agent.end(status, performed: performed, changed: changed)
         }
         if let next { submitRequest(next) }
     }
@@ -2304,13 +2461,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // "yes" may confirm reversible actions only.
         let cascadeIrreversible = decision.needsConfirmation
             || (decision.actions.first.map {
-                liveActionIsIrreversible($0, task: active.goal, frontAppName: target.appName)
+                liveActionIsIrreversible(
+                    $0, task: active.goal, frontAppName: target.appName, forAgent: active.agent != nil
+                )
             } ?? false)
         if !decision.needsConfirmation, let firstAction = decision.actions.first {
             switch firstAction {
             case .open, .openURL:
                 decision.needsConfirmation = confirmAppLaunches
-            case .click, .clickPoint, .press, .type, .scroll:
+            case .click, .clickPoint, .press, .type, .scroll, .drag:
                 decision.needsConfirmation = confirmRoutineActions
             case .point, .highlight, .answer, .decline, .ask:
                 break
@@ -2541,6 +2700,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// press while a confirmation is pending is the only valid proof.
     private func handleTapEvent(_ event: TapEvent) {
         guard canAct else { return }
+        // Also between requests: the next one may come in mid-movement.
+        if event.isPhysical { withLock { lastPersonInputMs = LiveClock.nowMs() } }
         guard let active = withLock({ request }) else { return }
         trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
@@ -2575,6 +2736,31 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         guard event.isPhysicalTakeoverInput else { return }
         if isRestOfConfirmingClick(event, active: active) { return }
+        if active.agent != nil {
+            let usesMouse = active.withLock { $0.usesMouse }
+            // With the button held for a drawing, movement comes as a drag.
+            let moves = event.type == .mouseMoved || event.type == .scrollWheel
+                || event.type == .leftMouseDragged && usesMouse
+            if moves {
+                // The person works on; most steps of an agent need no mouse.
+                guard usesMouse else { return }
+                if event.type != .scrollWheel {
+                    // Skyfall moves the pointer too, so its place says little.
+                    let at = liveInput().mousePoint
+                    let moved = event.movedPt ?? hypot(event.location.x - at.x, event.location.y - at.y)
+                    let total = active.withLock {
+                        $0.personMovedPt += moved
+                        return $0.personMovedPt
+                    }
+                    guard total > Self.takeoverMovementThresholdPt else { return }
+                }
+                active.withLock { $0.mouseHome = nil }
+                pause(active, reason: "you are using the mouse. The agent goes on when you leave it", event: event)
+                goOnWhenIdle(active)
+                return
+            }
+        }
+        if event.type != .keyDown { active.withLock { $0.mouseHome = nil } }
         // Also the click that pauses the plan is something the user did.
         if event.type == .leftMouseDown { noteUserClick(at: event.location, active: active) }
         if event.type == .mouseMoved, !isDeliberateMovement(event) { return }
@@ -2656,6 +2842,86 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             result: "paused (released \(released.count) held input\(released.count == 1 ? "" : "s"))",
             event: event.map(Self.describe)
         ))
+    }
+
+    /// After an agent gave the mouse back: go on once the person has left it
+    /// alone and the app is in front. Resume and Stop work meanwhile.
+    private func goOnWhenIdle(_ active: ActiveRequest) {
+        let (paused, generation, name, pid) = active.withLock {
+            ($0.paused, $0.executionGeneration, $0.expectedAppName ?? "", $0.expectedPid)
+        }
+        guard paused else { return }
+        withLock { lastPersonInputMs = LiveClock.nowMs() }
+        let deadline = LiveClock.nowMs() + agentTimeoutMs
+        Task.detached { [weak self] in
+            while LiveClock.nowMs() < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, self.withLock({ self.request === active }),
+                    active.withLock({ $0.paused && !$0.cancelled.isSet && $0.executionGeneration == generation })
+                else { return }
+                let idle = LiveClock.nowMs() - self.withLock { self.lastPersonInputMs }
+                if idle >= self.agentMouseIdleMs, self.liveFrontAppMatches(expectedName: name, expectedPid: pid) {
+                    self.resumeLiveRequest()
+                    return
+                }
+            }
+        }
+    }
+
+    /// Before an agent's step that needs the mouse: wait until the person
+    /// leaves it alone. False when the step must not go on.
+    private func borrowMouse(_ active: ActiveRequest, while goesOn: () -> Bool) async -> Bool {
+        guard active.agent != nil else { return goesOn() }
+        let isReal = liveInput().poster is CGEventPoster
+        let started = LiveClock.nowMs()
+        var told = false
+        while LiveClock.nowMs() - withLock({ lastPersonInputMs }) < agentMouseFreeMs
+            || isReal && CGEventSource.buttonState(.combinedSessionState, button: .left) {
+            guard goesOn() else { return false }
+            if !told {
+                told = true
+                send(.statusText("Waiting until you leave the mouse alone"))
+            }
+            if LiveClock.nowMs() - started > agentMouseWaitMs {
+                pause(active, reason: "you are using the mouse. The agent goes on when you leave it")
+                goOnWhenIdle(active)
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard goesOn() else { return false }
+        let (name, pid) = active.withLock { ($0.expectedAppName ?? "", $0.expectedPid) }
+        guard liveFrontAppMatches(expectedName: name, expectedPid: pid) else {
+            pause(active, reason: "\(name) is not in front. The agent goes on when you go back to it")
+            goOnWhenIdle(active)
+            return false
+        }
+        let home = mouseHomeProvider?() ?? (isReal ? CGEvent(source: nil)?.location : nil)
+        active.withLock {
+            $0.usesMouse = true
+            $0.personMovedPt = 0
+            $0.mouseHome = home
+        }
+        return goesOn()
+    }
+
+    /// After the step: put the pointer back where the person left it, unless
+    /// they moved it meanwhile.
+    private func returnMouse(_ active: ActiveRequest) async {
+        let home = active.withLock {
+            defer {
+                $0.usesMouse = false
+                $0.mouseHome = nil
+            }
+            return $0.usesMouse ? $0.mouseHome : nil
+        }
+        guard let home else { return }
+        let input = liveInput()
+        let before = withLock { lastPersonInputMs }
+        // The app first takes in what happened under the pointer.
+        if input.poster is CGEventPoster { try? await Task.sleep(for: .milliseconds(80)) }
+        guard withLock({ lastPersonInputMs }) == before else { return }
+        input.moveMouse(to: home)
     }
 
     /// Tiny trackpad drift must not read as a takeover. Remember where the
@@ -2790,8 +3056,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func liveActionIsIrreversible(
-        _ action: PlannedAction, task: String, frontAppName: String?
+        _ action: PlannedAction, task: String, frontAppName: String?, forAgent: Bool
     ) -> Bool {
+        if forAgent {
+            return SkyfallCore.agentStepNeedsConfirmation(
+                action, frontAppName: frontAppName,
+                focused: focusedFieldProvider.map { $0() } ?? SkyfallCore.focusedField(),
+                dialog: focusedFieldProvider == nil ? SkyfallCore.openDialogText() : nil
+            )
+        }
         switch action {
         case .press(let combo) where combo.keys == "cmd+w":
             // "close tab"/"close window" is reversible (the undo offer reopens
@@ -2836,14 +3109,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 bundleId: handler.flatMap { Bundle(url: $0)?.bundleIdentifier },
                 name: handler?.deletingPathExtension().lastPathComponent ?? "the browser", opens: true
             )
-        case .click, .clickPoint, .press, .type, .scroll:
+        case .click, .clickPoint, .press, .type, .scroll, .drag:
             return AppPermissionRequest(
                 bundleId: bundleIdentifier(pid: expectedPid), name: expectedName.isEmpty ? "the front app" : expectedName
             )
         }
     }
 
-    private func bundleIdentifier(pid: Int32) -> String? {
+    func bundleIdentifier(pid: Int32) -> String? {
         if let provider = appIdentifierProvider { return provider(pid) }
         if let override = frontAppOverride { return override.bundleId }
         return NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier
@@ -2863,6 +3136,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private func isAllowed(_ app: AppPermissionRequest, active: ActiveRequest) -> Bool {
         if active.withLock({ $0.allowedApps.contains(app.key) }) { return true }
+        if app.bundleId != nil, active.agent?.memory.allows(app.key) == true { return true }
         if active.agent?.asksForEachApp == true { return false }
         if actingPolicy.actsEverywhere { return true }
         return app.bundleId.map { liveSettings.allowedApps[$0] != nil } ?? false
@@ -2872,7 +3146,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         switch action {
         case .open, .openURL:
             return confirmAppLaunches
-        case .click, .clickPoint, .press, .type, .scroll:
+        case .click, .clickPoint, .press, .type, .scroll, .drag:
             return confirmRoutineActions
         case .point, .highlight, .answer, .decline, .ask:
             return false
@@ -2897,6 +3171,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return ConfirmationDetails(action: "Type", target: target, app: app)
         case .scroll(let direction, let amount, _):
             return ConfirmationDetails(action: "Scroll \(direction.rawValue) \(amount)", target: "the page", app: app)
+        case .drag(_, let element):
+            return ConfirmationDetails(action: "Draw", target: "in \"\(element.label.prefix(40))\"", app: app)
         case .open(let appRef):
             return ConfirmationDetails(action: "Open", target: appRef.name, app: app)
         case .openURL(let url, _):
@@ -2918,6 +3194,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .press(let combo): return "Pressing \(combo.display)…"
         case .type(let text, _): return "Typing \"\(text)\"…"
         case .scroll(let direction, _, _): return "Scrolling \(direction.rawValue)…"
+        case .drag: return "Drawing…"
         case .open(let app): return "Opening \(app.name)…"
         case .openURL(let url, _): return "Opening \(url)…"
         case .point(_, _, _, let target): return "Pointing at \(target)…"
@@ -3003,15 +3280,31 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 index == 0 ? ($0.planNeedsConfirm, $0.planIrreversible) : (false, false)
             }
             let irreversible = flagged.irreversible || liveActionIsIrreversible(
-                action, task: taskText, frontAppName: expectedName
+                action, task: taskText, frontAppName: expectedName, forAgent: active.agent != nil
             )
             let prefConfirm = flagged.needs || livePrefRequiresConfirmation(action)
             let approved = active.withLock { $0.approvedIndex == index }
-            if confirms(active), !approved, irreversible || prefConfirm {
-                let details = liveConfirmationDetails(action, appName: expectedName)
+            let confirmed = approved ? active.withLock { $0.approvedBy } : nil
+            var doubt: String?
+            if !approved, !irreversible, !prefConfirm, let agent = active.agent, agent.asksSecondOpinion {
+                doubt = await self.doubt(about: action, agent: agent, appName: expectedName, pid: expectedPid)
+                // Loading the model can take a while.
+                let after = active.withLock {
+                    (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+                }
+                if after.generation != generation { return .superseded }
+                if after.cancelled { return .stopped }
+                if after.paused { return .paused }
+                if let refusal = agentRefusal(action, active: active, appName: expectedName, pid: expectedPid) {
+                    return .blocked(refusal)
+                }
+            }
+            if confirms(active), !approved, irreversible || prefConfirm || doubt != nil {
+                var details = liveConfirmationDetails(action, appName: expectedName)
+                details.doubt = doubt
                 active.withLock {
                     $0.pendingConfirm = true
-                    $0.confirmationIrreversible = irreversible
+                    $0.confirmationIrreversible = irreversible || doubt != nil
                     $0.hardwareProof = nil
                     $0.confirmationGeneration += 1
                     $0.executing = false
@@ -3077,6 +3370,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.statusText(liveActionProgress(action)))
             send(.performing(ProposedAction(action: action, p: nil, stage: .rule, needsConfirmation: false)))
             let probe = liveScreen()
+            var pagePid: pid_t?
+            if active.agent != nil, canOpenPage(action) {
+                pagePid = browserPid(for: action) ?? pid_t(expectedPid)
+                if let pid = pagePid, !probe.watchPage(pid: pid) { pagePid = nil }
+            }
             let beforeCount = probe.notificationCount
             let postedAt = LiveClock.nowMs()
             let result = await performLiveAction(action, active: active, generation: generation)
@@ -3100,19 +3398,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
             }
             if afterPost.generation != generation {
-                logLiveAction(action, active: active, appName: expectedName, result: afterPost.cancelled ? "stopped" : "paused")
+                logLiveAction(action, active: active, appName: expectedName, result: afterPost.cancelled ? "stopped" : "paused", confirmed: confirmed)
                 return afterPost.cancelled ? .stopped : .superseded
             }
             if afterPost.cancelled {
-                logLiveAction(action, active: active, appName: expectedName, result: "stopped")
+                logLiveAction(action, active: active, appName: expectedName, result: "stopped", confirmed: confirmed)
                 return .stopped
             }
             if afterPost.paused {
-                logLiveAction(action, active: active, appName: expectedName, result: "paused")
+                logLiveAction(action, active: active, appName: expectedName, result: "paused", confirmed: confirmed)
                 return .paused
             }
             if !result.ok {
-                logLiveAction(action, active: active, appName: expectedName, result: "failed: \(result.message)")
+                logLiveAction(action, active: active, appName: expectedName, result: "failed: \(result.message)", confirmed: confirmed)
                 return .failed(result.message)
             }
             offerUndo(after: action, active: active, appName: expectedName)
@@ -3121,7 +3419,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let settle = await waitForSettle(
                 active, generation: generation, probe: probe,
                 notificationsBefore: beforeCount, postedAt: postedAt,
-                betweenKeys: isCharacterKey(action) && isCharacterKey(nextAction)
+                betweenKeys: isCharacterKey(action) && isCharacterKey(nextAction),
+                pagePid: pagePid
             )
             switch settle {
             case .interrupted(let ackMs):
@@ -3132,7 +3431,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
                 }
                 let result = after.cancelled ? "stopped" : (after.paused ? "paused" : "superseded")
-                logLiveAction(action, active: active, appName: expectedName, result: result)
+                logLiveAction(action, active: active, appName: expectedName, result: result, confirmed: confirmed)
                 if after.generation != generation { return .superseded }
                 if after.cancelled { return .stopped }
                 if after.paused { return .paused }
@@ -3141,16 +3440,60 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 if let ackMs {
                     withLock { timeline?.noteInputAck(durationMs: ackMs) }
                 }
-                let changed = ackMs != nil
-                    ? true : screenChanged(
-                        since: treeBefore, expectedPid: expectedPid, moved: isScroll(action)
-                    )
+                var changed: Bool? = true
+                if ackMs == nil {
+                    // A drawing is no control: nothing here could tell.
+                    if case .drag = action { changed = nil } else {
+                        changed = screenChanged(
+                            since: treeBefore, expectedPid: expectedPid, moved: isScroll(action)
+                        )
+                    }
+                }
                 active.withLock { $0.lastStepChanged = changed }
                 logLiveAction(
                     action, active: active, appName: expectedName,
-                    result: changed == false ? "done (no visible change)" : "done"
+                    result: changed == false ? "done (no visible change)" : "done", confirmed: confirmed
                 )
             }
+        }
+    }
+
+    /// The browser an agent's address was opened in, when another app is in
+    /// front all the same.
+    func browserBehind(_ target: TargetInfo, after action: PlannedAction?) -> (pid: pid_t, name: String)? {
+        guard let action, let pid = browserPid(for: action), pid != target.pid else { return nil }
+        return (pid, NSRunningApplication(processIdentifier: pid)?.localizedName ?? "the browser")
+    }
+
+    /// The running browser an address opens in; nil for other steps.
+    private func browserPid(for action: PlannedAction) -> pid_t? {
+        guard case .openURL = action, screenProbeOverride == nil,
+            let bundleId = permissionApp(for: action, expectedName: "", expectedPid: 0)?.bundleId
+        else { return nil }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first?.processIdentifier
+    }
+
+    /// An address opened for an agent: wait until its browser is in front, so
+    /// that the next step is about that one.
+    private func followBrowser(_ action: PlannedAction, active: ActiveRequest) async {
+        for _ in 0..<40 where !active.cancelled.isSet {
+            if let pid = browserPid(for: action), let front = liveFrontApp(), front.pid == pid {
+                active.withLock {
+                    $0.expectedAppName = front.name
+                    $0.expectedPid = pid
+                }
+                treeFreshness.observeApp(pid)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Whether the step can lead a browser to another page.
+    private func canOpenPage(_ action: PlannedAction) -> Bool {
+        switch action {
+        case .click, .clickPoint, .press, .openURL: return true
+        default: return false
         }
     }
 
@@ -3173,13 +3516,28 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Wait until the screen has answered the action and come to rest: the
     /// first notification is only the start of a change, so wait for a pause
     /// in them, and for a page that says it is still loading. Without any
-    /// notification the wait ends at `settleTimeoutMs`.
+    /// notification the wait ends at `settleTimeoutMs`. `pagePid` is a browser
+    /// whose next page is waited for, too.
     private func waitForSettle(
         _ active: ActiveRequest, generation: Int, probe: LiveScreenProbe,
-        notificationsBefore: Int, postedAt: Double, betweenKeys: Bool
+        notificationsBefore: Int, postedAt: Double, betweenKeys: Bool, pagePid: pid_t? = nil
     ) async -> LiveSettleOutcome {
         let silentDeadline = postedAt + (betweenKeys ? min(120, settleTimeoutMs) : settleTimeoutMs)
         let pollMs = max(1, settlePollMs)
+        let loadTimeoutMs = pagePid == nil ? pageLoadTimeoutMs : max(pageLoadTimeoutMs, agentPageLoadTimeoutMs)
+        /// Whether to go on waiting for a page.
+        func awaitsPage(_ now: Double) -> Bool {
+            if let pagePid {
+                if now - postedAt < pageLoadStartMs { return true }
+                let loading = probe.isFetchingPage(pid: pagePid) || probe.isLoading
+                if loading, now - postedAt >= loadTimeoutMs {
+                    probe.stopWaitingForPage(pid: pagePid)
+                    return false
+                }
+                return loading
+            }
+            return now - postedAt < loadTimeoutMs && probe.isLoading
+        }
         var firstAckAt: Double?
         var seen = notificationsBefore
         var lastChangeAt = postedAt
@@ -3201,10 +3559,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if let firstAckAt {
                 let rested = betweenKeys || now - lastChangeAt >= settleQuietMs
                     || now - firstAckAt >= settleNoisyMs
-                if rested, betweenKeys || now - postedAt >= pageLoadTimeoutMs || !probe.isLoading {
+                if rested, betweenKeys || !awaitsPage(now) {
                     return .settled(ackMs: ackMs, notifications: seen - notificationsBefore)
                 }
-            } else if now >= silentDeadline {
+            } else if now >= silentDeadline, pagePid == nil || !awaitsPage(now) {
                 return .settled(ackMs: nil, notifications: 0)
             }
             try? await Task.sleep(nanoseconds: UInt64(pollMs * 1_000_000))
@@ -3295,8 +3653,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     failure = "the menu does not offer \(target.label) now"
                 } else {
                     let place = target.isPointed
-                        ? currentPointed(target).map(Relocation.found) ?? .missing
-                        : relocate(target, in: elements)
+                        ? (active.agent == nil ? currentPointed(target) : currentUnnamedField(target))
+                            .map(Relocation.found) ?? .missing
+                        : active.agent != nil ? relocateExactly(target, in: elements) : relocate(target, in: elements)
                     switch place {
                     case .found(let current):
                         // A click on a switch that changed by itself would
@@ -3329,11 +3688,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// or a permission, or the app reads a password where none was seen.
     private func protectedInputRefusal(_ action: PlannedAction, pid: Int32) -> String? {
         switch action {
-        case .click, .clickPoint, .press, .type, .scroll: break
+        case .click, .clickPoint, .press, .type, .scroll, .drag: break
         default: return nil
         }
         let live = screenProbeOverride == nil && treeFileOverride == nil
-        if systemPromptProvider?() ?? (live && SystemPrompts.isShowing()) {
+        if isSystemPromptShowing() {
             return "macOS is asking for a password or a permission. Answer that yourself, then ask again."
         }
         // A password field that says so is handled where it is recognized.
@@ -3356,7 +3715,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         )
     }
 
+    private static let outOfView = LivePostResult(
+        ok: false, message: "that control is scrolled out of view: scroll until it shows, then look again"
+    )
+
     private func performLiveAction(
+        _ action: PlannedAction, active: ActiveRequest, generation: Int
+    ) async -> LivePostResult {
+        let result = await performStep(action, active: active, generation: generation)
+        await returnMouse(active)
+        return result
+    }
+
+    private func performStep(
         _ action: PlannedAction, active: ActiveRequest, generation: Int
     ) async -> LivePostResult {
         let input = liveInput()
@@ -3383,13 +3754,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if liveAX {
                 // Glide the cursor there first so the AX press (which does
                 // not move the pointer) still shows where the click lands.
-                guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
+                // Not for an agent: the person may be using the mouse, and
+                // Skyfall's own cursor shows the place.
+                if active.agent == nil {
+                    guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
+                }
+                guard goesOn() else { return .interrupted }
                 if AXActions.press(element, pid: pid_t(pid)) {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
+            if active.agent != nil, liveAX, !AXActions.isInView(element, pid: pid_t(pid)) { return Self.outOfView }
             if let refusal = coveredRefusal(point, pid: pid, element: element) { return refusal }
-            guard input.click(at: point, while: goesOn) else { return .interrupted }
+            guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .clickPoint(let x, let y, let target):
             let point = CGPoint(x: x, y: y)
@@ -3400,8 +3778,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
             if let refusal = coveredRefusal(point, pid: pid, element: nil) { return refusal }
-            guard input.click(at: point, while: goesOn) else { return .interrupted }
+            guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .press(let combo):
             input.press(combo)
@@ -3410,21 +3789,29 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if SkyfallCore.isDeniedTypedText(text) {
                 return LivePostResult(ok: false, message: "refused to type that command")
             }
-            if liveAX, let into, AXActions.insert(text, into: into, pid: pid_t(pid)) {
-                return LivePostResult(ok: true, message: "typed")
-            }
-            if let into {
+            let inserted = liveAX && into.map { AXActions.insert(text, into: $0, pid: pid_t(pid)) } ?? false
+            let forAgent = active.agent != nil && liveAX
+            /// The Return after it goes to the field that has the focus.
+            let submits = forAgent && active.withLock { $0.planIndex + 1 < $0.plan.count }
+            if inserted, !submits { return LivePostResult(ok: true, message: "typed") }
+            // Selected text in the field stays selected without a click.
+            if let into, !(forAgent && AXActions.isFocused(into, pid: pid_t(pid))) {
                 let c = Self.center(into)
                 let point = CGPoint(x: c.x, y: c.y)
+                guard await borrowMouse(active, while: goesOn) else { return .interrupted }
+                if forAgent, !AXActions.isInView(into, pid: pid_t(pid)) { return Self.outOfView }
                 if let refusal = coveredRefusal(point, pid: pid, element: into) { return refusal }
-                guard input.click(at: point, while: goesOn) else { return .interrupted }
+                guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             }
+            if inserted { return LivePostResult(ok: true, message: "typed") }
             guard goesOn() else { return .interrupted }
             input.postText(text)
             return LivePostResult(ok: true, message: "typed")
         case .scroll(let direction, let amount, let at):
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
             let point: CGPoint?
             if let at {
+                if active.agent != nil, liveAX, !AXActions.isInView(at, pid: pid_t(pid)) { return Self.outOfView }
                 let c = Self.center(at)
                 point = CGPoint(x: c.x, y: c.y)
             } else {
@@ -3440,6 +3827,56 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             input.scroll(direction: direction, amount: max(1, amount), at: point)
             withLock { lastScrollMemory = (direction, amount) }
             return LivePostResult(ok: true, message: "scrolled")
+        case .drag(let lines, let element):
+            let window = liveAX ? workingWindowFrame(pid: pid_t(pid)) : nil
+            guard let frame = visibleFrame(of: element, window: window) else { return Self.outOfView }
+            // The last point of the area still belongs to it.
+            let onScreen = lines.map { line in
+                line.map { CGPoint(
+                    x: frame.minX + min($0.x * frame.width, frame.width - 1),
+                    y: frame.minY + min($0.y * frame.height, frame.height - 1)
+                ) }
+            }
+            let blocked = { [self] () -> LivePostResult? in
+                for start in onScreen.compactMap(\.first) {
+                    if let refusal = coveredRefusal(start, pid: pid, element: element) { return refusal }
+                    if liveAX, let other = AXActions.controlOver(element, at: start) {
+                        return LivePostResult(
+                            ok: false, message: "a line starts on \u{201C}\(other)\u{201D}: keep away from it"
+                        )
+                    }
+                }
+                return nil
+            }
+            let checkedAt = withLock { lastPersonInputMs }
+            if let refusal = blocked() { return refusal }
+            if let start = onScreen.first?.first { await dragCursorShown?(start) }
+            // The mouse is over whatever is in front. A drawing takes long
+            // enough to switch apps in it, and macOS may keep the keys of
+            // ⌘Tab to itself, so no key says so.
+            let name = active.withLock { $0.expectedAppName } ?? ""
+            let draws = { [self] in
+                guard goesOn() else { return false }
+                guard !liveFrontAppMatches(expectedName: name, expectedPid: pid) else { return true }
+                pause(active, reason: "\(name) is not in front. The agent draws the rest when you go back to it")
+                goOnWhenIdle(active)
+                return false
+            }
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
+            // They may have moved a window since.
+            if withLock({ lastPersonInputMs }) != checkedAt, let refusal = blocked() { return refusal }
+            guard draws() else { return .interrupted }
+            let done = input.drag(onScreen, moved: { dragFeedback?($0) }, while: draws)
+            guard done == lines.count else {
+                // Resume goes on with the rest and draws no line twice.
+                active.withLock {
+                    if $0.planIndex < $0.plan.count {
+                        $0.plan[$0.planIndex] = .drag(lines: Array(lines[done...]), on: element)
+                    }
+                }
+                return .interrupted
+            }
+            return LivePostResult(ok: true, message: "drawn")
         case .open(let app):
             let opened: LiveOpenedApp
             if let opener = liveAppOpener {
@@ -3483,6 +3920,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // Starting the browser took its time.
             guard goesOn() else { return .interrupted }
             let ok = liveURLOpener?(parsed) ?? NSWorkspace.shared.open(parsed)
+            if ok, active.agent != nil, liveURLOpener == nil { await followBrowser(action, active: active) }
             return LivePostResult(ok: ok, message: ok ? "opened \(url)" : "could not open \(url)")
         case .point, .highlight:
             return LivePostResult(ok: true, message: "shown")
@@ -3540,7 +3978,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func logLiveAction(
-        _ action: PlannedAction, active: ActiveRequest, appName: String?, result: String
+        _ action: PlannedAction, active: ActiveRequest, appName: String?, result: String,
+        confirmed: ActionLogEntry.Confirmation?
     ) {
         let target: String?
         switch action {
@@ -3553,6 +3992,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 target = into?.label ?? text
             }
         case .scroll(_, _, let at): target = at?.label
+        case .drag(_, let element): target = element.label
         case .open(let app): target = app.name
         case .openURL(let url, _): target = url
         case .point(_, _, _, let name): target = name
@@ -3571,7 +4011,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         actionLog.record(ActionLogEntry(
             request: active.loggedText, action: loggedAction,
-            target: target, app: appName, result: result
+            target: target, app: appName, result: result, confirmed: confirmed
         ))
     }
 
@@ -3889,6 +4329,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             )))
             withLock { sealTimelineLocked(reason: "live-blocked", force: true) }
             finish(active, .cancelled)
+        case .verificationFailed(let reason) where active.agent != nil:
+            await handleLiveOutcome(.blocked("\(reason). Look again."), active: active)
         case .verificationFailed(let reason):
             send(.statusText("Stopped — \(reason). Try again?"))
             send(.proposedAction(ProposedAction(

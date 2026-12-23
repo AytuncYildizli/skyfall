@@ -12,10 +12,45 @@
   skips the phrase for 10 or 30 seconds after a request. In loud noise it can miss
   the phrase.
 - **Coding agents (off by default):** Claude Code and other tools that speak MCP can
-  ask Skyfall to read a window or do a task. They can't approve anything: unless
-  you change it you click Allow for each app, and you always confirm risky steps.
+  read a window through Skyfall and click, type, press keys and scroll in it. They
+  can't approve anything: unless you change it you click Allow for each app, until the
+  agent disconnects, and you always confirm risky steps, including buttons like "Allow".
   Terminals, System Settings and password apps are off limits. Settings › Agents
   switches it on, limits it to reading, and has the setup command.
+  Reading gives the window from top to bottom, with each text next to its control,
+  and can search it and the menus. Each control has an id, and a click goes to that very
+  control or nowhere. Agents can also draw with the mouse inside a drawing area, and see
+  a picture of a window if you turn that on. After a click that opens a page in Safari or Chrome, the agent
+  hears back when the page is there. An agent that presses Return where that can send
+  something needs your click. While macOS asks for a password or a permission, agents
+  can do nothing. Settings › Agents
+  lists the agents that are connected now, where they work and how much they asked for;
+  the menu bar menu says so too.
+- **Limits for each agent:** Settings › Agents can hold one agent to reading, to certain
+  apps, or to a time after which it can do nothing. Limits only narrow what all agents
+  may do, and go by the name the agent gives itself.
+- **Second opinion on agents' steps:** the model on this Mac looks at clicks, typing and
+  web addresses that the rules let through, and has you asked when it is not sure. It
+  never approves anything. Settings › Agents turns it off.
+- **One Skyfall at a time:** a second copy, also of another version, says that Skyfall
+  is already running and quits. Two copies would both listen and click.
+- **History says what you confirmed:** a step you approved shows whether it was by click
+  or by a yes.
+- **Fix:** a program could pass off its own click on Confirm or Allow as a click of the
+  mouse. Now only a click that no program sent counts. If a mouse utility or a remote
+  desktop sends your clicks, Skyfall says so and you need the mouse or trackpad itself.
+- **Fix:** VoiceOver finds the Confirm and Allow buttons. They still need a real click.
+- **Fix:** with the typing field open, a page an agent opened could go straight back
+  behind the app that was in front before.
+- **Fix:** "type amazon.com in the search field and press Return" typed and then
+  stopped. A key asked for after another step is now pressed.
+- **Fix:** switching to another app while an agent was drawing left the mouse drawing
+  over that app. Skyfall now lets go, and draws the rest when you go back.
+- **Agents leave your mouse alone:** they press buttons without moving it, where the app
+  allows that, and your moving it no longer interrupts them. Drawing, scrolling and some
+  clicks still need it: Skyfall waits until you are not using it, puts the pointer back
+  afterwards, and lets go when you want it in between. Drawing is about three times as fast.
+- **Fix:** pressing Tab was shown as "T".
 - **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
   usually ignored, because the speech engine writes "Stop." with a full stop. It
   now stops, also for "stop it", "no, stop", "hold on" and "never mind".

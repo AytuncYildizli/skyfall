@@ -41,6 +41,8 @@ public protocol InputPosting: AnyObject, Sendable {
     func postText(_ text: String)
     func mouseMove(to point: CGPoint)
     func mouseDown(at point: CGPoint)
+    /// Move with the button held.
+    func mouseDrag(to point: CGPoint)
     func mouseUp(at point: CGPoint)
     func scroll(direction: Direction, amount: Int, at point: CGPoint?)
 }
@@ -177,6 +179,22 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
         event?.post(tap: .cghidEventTap)
     }
 
+    public func mouseDrag(to point: CGPoint) {
+        let from = lock.withLock { () -> CGPoint in
+            defer { lastMouse = point }
+            return lastMouse
+        }
+        let event = CGEvent(
+            mouseEventSource: source, mouseType: .leftMouseDragged,
+            mouseCursorPosition: point, mouseButton: .left
+        )
+        event?.setDoubleValueField(.mouseEventDeltaX, value: point.x - from.x)
+        event?.setDoubleValueField(.mouseEventDeltaY, value: point.y - from.y)
+        event?.setDoubleValueField(.mouseEventPressure, value: 1)
+        tag(event)
+        event?.post(tap: .cghidEventTap)
+    }
+
     public func mouseUp(at point: CGPoint) {
         lock.withLock { lastMouse = point }
         let event = CGEvent(
@@ -257,23 +275,49 @@ public struct TapEvent: Sendable {
     public var location: CGPoint
     public var userData: Int64
     public var sourceStateID: Int32
+    /// The program that posted the event; 0 for a mouse or a keyboard. Any
+    /// program can choose the state above, but macOS fills this in itself.
+    public var senderPid: Int64
     public var keyCode: Int64?
     /// The key is held down; this is not a new press.
     public var isRepeat: Bool
     public var timestampMs: Double
+    /// How far the mouse went, when the event says so.
+    public var movedPt: CGFloat?
 
     public init(
         type: CGEventType, location: CGPoint = .zero, userData: Int64 = 0,
-        sourceStateID: Int32 = SKYFALL_HID_EVENT_SOURCE_STATE,
+        sourceStateID: Int32 = SKYFALL_HID_EVENT_SOURCE_STATE, senderPid: Int64 = 0,
         keyCode: Int64? = nil, isRepeat: Bool = false, timestampMs: Double? = nil
     ) {
         self.type = type
         self.location = location
         self.userData = userData
         self.sourceStateID = sourceStateID
+        self.senderPid = senderPid
         self.keyCode = keyCode
         self.isRepeat = isRepeat
         self.timestampMs = timestampMs ?? LiveClock.nowMs()
+    }
+
+    /// An event as macOS delivered it.
+    public init(_ event: CGEvent, type: CGEventType) {
+        let isKey = [.keyDown, .keyUp, .flagsChanged].contains(type)
+        self.init(
+            type: type, location: event.location,
+            userData: event.getIntegerValueField(.eventSourceUserData),
+            sourceStateID: Int32(event.getIntegerValueField(.eventSourceStateID)),
+            senderPid: event.getIntegerValueField(.eventSourceUnixProcessID),
+            keyCode: isKey ? event.getIntegerValueField(.keyboardEventKeycode) : nil,
+            isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            timestampMs: event.timestamp > 0 ? Double(event.timestamp) / 1_000_000 : nil
+        )
+        if type == .mouseMoved || type == .leftMouseDragged {
+            let distance = hypot(
+                event.getDoubleValueField(.mouseEventDeltaX), event.getDoubleValueField(.mouseEventDeltaY)
+            )
+            movedPt = distance > 0 ? distance : nil
+        }
     }
 
     /// True when the event was posted by Skyfall itself.
@@ -282,9 +326,9 @@ public struct TapEvent: Sendable {
     /// A physical event: nothing Skyfall tagged.
     public var isPhysical: Bool { !isSkyfallEvent }
 
-    /// The tap event types that represent physical takeover input.
+    /// From a mouse, a trackpad or a keyboard, not from a program.
     public var isHardware: Bool {
-        !isSkyfallEvent && sourceStateID == SKYFALL_HID_EVENT_SOURCE_STATE
+        !isSkyfallEvent && sourceStateID == SKYFALL_HID_EVENT_SOURCE_STATE && senderPid == 0
     }
 
     public var isPhysicalTakeoverInput: Bool {
@@ -395,25 +439,7 @@ public final class CGEventTapMonitor: EventTapInstalling, @unchecked Sendable {
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
             return
         }
-        let location = event.location
-        let userData = event.getIntegerValueField(.eventSourceUserData)
-        let stateID = Int32(event.getIntegerValueField(.eventSourceStateID))
-        let keyCode: Int64? = {
-            switch type {
-            case .keyDown, .keyUp, .flagsChanged:
-                return event.getIntegerValueField(.keyboardEventKeycode)
-            default:
-                return nil
-            }
-        }()
-        let stampMs = event.timestamp > 0 ? Double(event.timestamp) / 1_000_000 : nil
-        let observed = TapEvent(
-            type: type, location: location, userData: userData,
-            sourceStateID: stateID, keyCode: keyCode,
-            isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-            timestampMs: stampMs
-        )
-        lock.withLock { handler }?(observed)
+        lock.withLock { handler }?(TapEvent(event, type: type))
     }
 }
 
@@ -491,6 +517,15 @@ public final class LiveInputController: @unchecked Sendable {
 
     public var heldInputs: [HeldInput] {
         lock.withLock { Array(heldKeys.keys) + heldButtons.map { .leftMouse(button: $0) } }
+    }
+
+    /// Where Skyfall last put the pointer.
+    public var mousePoint: CGPoint { lock.withLock { lastMousePoint } }
+
+    /// Put the pointer there at once.
+    public func moveMouse(to point: CGPoint) {
+        lock.withLock { lastMousePoint = point }
+        poster.mouseMove(to: point)
     }
 
     public func keyDown(_ combo: KeyCombo) {
@@ -573,13 +608,69 @@ public final class LiveInputController: @unchecked Sendable {
     }
 
     /// Returns false, without a click, when `goesOn` is false by the time the
-    /// pointer is there.
+    /// pointer is there. `atOnce` leaves out the way there.
     @discardableResult
-    public func click(at point: CGPoint, while goesOn: () -> Bool = { true }) -> Bool {
-        guard easeMouseTo(point, while: goesOn) else { return false }
+    public func click(at point: CGPoint, atOnce: Bool = false, while goesOn: () -> Bool = { true }) -> Bool {
+        if atOnce {
+            guard goesOn() else { return false }
+            moveMouse(to: point)
+            guard goesOn() else { return false }
+        } else {
+            guard easeMouseTo(point, while: goesOn) else { return false }
+        }
         mouseDown(at: point)
         mouseUp(at: point)
         return true
+    }
+
+    /// Draw each line with the button held. The person may stop or take over
+    /// in the middle: the button is let go then. Returns how many lines are
+    /// done. `moved` hears where the pointer is, about 60 times a second.
+    ///
+    /// The person waits for their mouse meanwhile, so this is about as fast as
+    /// Notes can follow: with 10 ms before a line, or 12 pt steps, it rounds
+    /// corners off.
+    public func drag(
+        _ lines: [[CGPoint]], moved: (CGPoint) -> Void = { _ in }, while goesOn: () -> Bool = { true }
+    ) -> Int {
+        var toldAt = 0.0
+        let isReal = poster is CGEventPoster
+        for (index, line) in lines.enumerated() {
+            guard let first = line.first, var last = line.last else { continue }
+            moved(first)
+            guard goesOn() else { return index }
+            moveMouse(to: first)
+            guard goesOn() else { return index }
+            mouseDown(at: first)
+            defer { mouseUp(at: last) }
+            // Notes leaves out the start of a line that moves on at once.
+            if isReal, line.count > 1 { Thread.sleep(forTimeInterval: 0.035) }
+            var from = first
+            for point in line.dropFirst() {
+                // Apps draw what they see of the way, so it is not skipped.
+                let steps = isReal ? max(1, Int((hypot(point.x - from.x, point.y - from.y) / 6).rounded(.up))) : 1
+                for step in 1...steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    let next = CGPoint(x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t)
+                    guard goesOn() else {
+                        last = lock.withLock { lastMousePoint }
+                        return index
+                    }
+                    lock.withLock { lastMousePoint = next }
+                    poster.mouseDrag(to: next)
+                    let now = LiveClock.nowMs()
+                    if now - toldAt >= 16 {
+                        toldAt = now
+                        moved(next)
+                    }
+                    if isReal { Thread.sleep(forTimeInterval: 0.001) }
+                }
+                from = point
+            }
+            moved(last)
+            if isReal { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        return lines.count
     }
 
     public func scroll(direction: Direction, amount: Int, at point: CGPoint?) {

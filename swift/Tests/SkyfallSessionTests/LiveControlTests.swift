@@ -43,6 +43,18 @@ final class RecordingPoster: InputPosting, @unchecked Sendable {
         hook?()
     }
     func mouseDown(at point: CGPoint) { add("mouseDown \(Int(point.x)),\(Int(point.y))") }
+    func mouseDrag(to point: CGPoint) {
+        add("drag \(Int(point.x)),\(Int(point.y))")
+        let hook = onDrag
+        onDrag = nil
+        hook?()
+    }
+    /// Runs once, in the middle of a line.
+    var onDrag: (@Sendable () -> Void)? {
+        get { lock.withLock { dragHook } }
+        set { lock.withLock { dragHook = newValue } }
+    }
+    private var dragHook: (@Sendable () -> Void)?
     func mouseUp(at point: CGPoint) { add("mouseUp \(Int(point.x)),\(Int(point.y))") }
     func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
         add("scroll \(direction.rawValue) \(amount)")
@@ -89,6 +101,22 @@ final class ScriptedLiveProbe: LiveScreenProbe, @unchecked Sendable {
         count += 1
         lastMs = LiveClock.nowMs()
         lock.unlock()
+    }
+
+    /// A browser that fetches a page for this long after the first look at it;
+    /// nil when the app is no browser.
+    var fetchMs: Double?
+    private var fetchStartedMs: Double?
+
+    func watchPage(pid: pid_t) -> Bool { fetchMs != nil }
+
+    func isFetchingPage(pid: pid_t) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let fetchMs else { return false }
+        let now = LiveClock.nowMs()
+        if fetchStartedMs == nil { fetchStartedMs = now }
+        return now - (fetchStartedMs ?? now) < fetchMs
     }
 
     func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element] {
@@ -815,6 +843,8 @@ final class LiveHarness: @unchecked Sendable {
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .completed)
         #expect(harness.postedAnything())
+        // The history says who let it through.
+        #expect(harness.log.entries().map(\.confirmed) == [.click])
     }
 
     @Test("Nothing is clicked while macOS asks for a password or a permission")
@@ -1128,6 +1158,7 @@ final class LiveHarness: @unchecked Sendable {
         let rows = harness.log.entries()
         #expect(rows.contains { $0.request == "Search" && $0.app == "Skyfall Fixture" && $0.result == "done" })
         #expect(rows.contains { $0.target == "Search" })
+        #expect(rows.allSatisfy { $0.confirmed == nil })
     }
 
     @Test("Opening an app skips unnecessary screen verification")
@@ -1335,6 +1366,11 @@ final class LiveHarness: @unchecked Sendable {
         #expect(!LiveConfirmationGate.isHardwareConfirmEvent(tagged))
         let synthetic = TapEvent(type: .leftMouseDown, userData: 0, sourceStateID: 0)
         #expect(!LiveConfirmationGate.isHardwareConfirmEvent(synthetic))
+        // A program can claim the hardware state, but not hide that it sent it.
+        let forged = TapEvent(type: .leftMouseDown, senderPid: 4242)
+        #expect(!LiveConfirmationGate.isHardwareConfirmEvent(forged))
+        // It still counts as someone taking over.
+        #expect(forged.isPhysicalTakeoverInput)
         let escape = TapEvent(type: .keyDown, keyCode: 53)
         #expect(!LiveConfirmationGate.isHardwareConfirmEvent(escape))
     }

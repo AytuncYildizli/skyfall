@@ -24,8 +24,12 @@ public enum SystemPrompts {
     ]
 
     static func isPrompt(bundleId: String?, name: String?, width: Double, height: Double, alpha: Double) -> Bool {
-        guard width >= 100, height >= 60, alpha > 0 else { return false }
-        return bundleId.map { owners.contains($0.lowercased()) } == true
+        width >= 100 && height >= 60 && alpha > 0 && owns(bundleId: bundleId, name: name)
+    }
+
+    /// True for a process whose windows are such prompts.
+    public static func owns(bundleId: String?, name: String?) -> Bool {
+        bundleId.map { owners.contains($0.lowercased()) } == true
             || name.map { names.contains($0.lowercased()) } == true
     }
 

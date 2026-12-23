@@ -76,6 +76,7 @@ import Testing
         // Software cannot report a click either.
         harness.driver.reportConfirmingClick(TapEvent(type: .leftMouseDown, userData: SKYFALL_EVENT_TAG))
         harness.driver.reportConfirmingClick(TapEvent(type: .leftMouseDown, sourceStateID: 0))
+        harness.driver.reportConfirmingClick(TapEvent(type: .leftMouseDown, senderPid: 4242))
         #expect(!harness.session.answerPermission(.once))
 
         // Made a second ago: the main thread was busy.

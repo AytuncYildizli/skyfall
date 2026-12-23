@@ -170,6 +170,7 @@ final class PanelController {
     private let pointerHost: EventForwardingHostingView<PointerPreviewView>
     private let rippleHost: EventForwardingHostingView<RippleOverlayView>
     let rippleStore = RippleStore()
+    let pointerTrack = PointerTrack()
 
     /// Target pid (for the screen choice), updated with each snapshot.
     private var targetPid: Int32 = 0
@@ -725,10 +726,18 @@ final class RequestFieldController: NSObject, NSTextFieldDelegate {
         isShown = false
         panel.orderOut(nil)
         if hadKeyboard {
-            previousFrontmost?.activate()
+            // Not when another app has come to the front meanwhile, as a
+            // browser does with a page: this would put it back behind.
+            if Self.takesKeyboardBack(previousFrontmost, front: NSWorkspace.shared.frontmostApplication) {
+                previousFrontmost?.activate()
+            }
             keyboardReturns?()
         }
         previousFrontmost = nil
+    }
+
+    static func takesKeyboardBack(_ previous: NSRunningApplication?, front: NSRunningApplication?) -> Bool {
+        previous != nil && previous == front
     }
 
     /// Keep the field on the bar while the HUD moves.
@@ -1016,12 +1025,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The mock runs do not listen, click or serve agents.
+        if demo || focusTest || autopilot || SingleCopy.shared.claim() { return start() }
+        // Returns first: an update waits for the new copy to finish launching
+        // before the old one quits.
+        Task { @MainActor in
+            guard await SingleCopy.shared.claim(within: .seconds(5)) else { SingleCopy.shared.giveWay() }
+            start()
+        }
+    }
+
+    private func start() {
         PanelController.stopRequested = { [weak self] in self?.stopRequest() }
         PanelController.revealRequested = { [weak self] in self?.revealTarget() }
         PanelController.confirmRequested = { [weak self] in self?.confirmAction() }
         HardwareConfirmNSView.clicked = { [weak self] in
             (self?.driver as? RealSession)?.reportConfirmingClick($0)
         }
+        HardwareConfirmNSView.refused = { [weak self] in (self?.driver as? RealSession)?.reportRefusedClick() }
         PanelController.permissionAnswered = { [weak self] in self?.answerPermission($0) }
         PanelController.answerRequested = { [weak self] in self?.answerQuestion(yes: $0) }
         PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }
@@ -1159,10 +1180,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Session
 
+    /// Someone who asked for the field over the request keeps it: that request
+    /// is paused.
+    private func giveKeyboardBack() {
+        if field.isKey, !typing.overRequest { field.hide() }
+    }
+
+    /// Put the cursor at `start` and wait until it is on screen, for a second
+    /// at most: a cursor that cannot be shown must not hold up the work.
+    private func showDrawingCursor(at start: CGPoint) async {
+        panels.pointerTrack.point = start
+        for _ in 0..<50 {
+            if panels.pointerPanel.isVisible, store.snapshot.performing?.kind == .drag { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        // Drawn with the next frames.
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+
     /// Listen for coding agents, or stop.
     private func applyAgentSettings() {
-        // From here on only reading is allowed: a task that runs ends.
-        if settings.agents.access == .look { (driver as? RealSession)?.stopAgentTask() }
+        (driver as? RealSession)?.stopAgentTask(unlessAllowedBy: settings.agents)
         settings.agentsModel.apply(settings.agents) { [weak self] call in
             guard let self, let real = self.driver as? RealSession else {
                 return AgentReply("Skyfall is still starting.", isError: true)
@@ -1196,6 +1234,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.clickFeedback = { [weak self] point in
                 Task { @MainActor in
                     self?.panels.ripple(at: point)
+                }
+            }
+            real.willStartAgentStep = { [weak self] in await self?.giveKeyboardBack() }
+            real.dragCursorShown = { [weak self] start in await self?.showDrawingCursor(at: start) }
+            real.dragFeedback = { [weak self] point in
+                // The main queue keeps the order.
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.panels.pointerTrack.point = point }
                 }
             }
             replySpeaker.onChange = { [weak real] text in
@@ -1433,9 +1479,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         card.typing = bar.typing
         field.showError(snapshot.statusIsError ? snapshot.statusText : nil)
-        let pointer = PointerPreviewView.content(of: snapshot).map {
-            PointerPreviewView(
-                action: $0.action, phase: $0.phase, look: settings.cursor, requestID: snapshot.request?.id
+        let pointer = PointerPreviewView.content(of: snapshot).flatMap { content -> PointerPreviewView? in
+            // Left in the middle of a line, it would float over another app.
+            guard !(snapshot.paused && content.action.kind == .drag) else { return nil }
+            return PointerPreviewView(
+                action: content.action, phase: content.phase, look: settings.cursor, requestID: snapshot.request?.id,
+                track: panels.pointerTrack
             )
         }
         let hasPointer = pointer != nil
@@ -1625,6 +1674,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let updateItem = menu.addItem(withTitle: "", action: #selector(checkForUpdates), keyEquivalent: "")
         updateItem.target = self
         updateMenuItem = updateItem
+        // Only while an agent is there.
+        let agentsItem = NSMenuItem(title: "", action: #selector(openAgentSettings), keyEquivalent: "")
+        agentsItem.target = self
+        agentsItem.isHidden = true
+        agentsItem.image = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)
+        menu.insertItem(agentsItem, at: 0)
+        let agents = settings.agentsModel
+        agents.$connected.combineLatest(agents.$activity)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak agents, weak agentsItem] _ in
+                let title = agents?.working.map { "Working for \($0.client)" } ?? agents?.presence
+                agentsItem?.isHidden = title == nil
+                if let title { agentsItem?.title = title }
+            }
+            .store(in: &subscriptions)
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
@@ -1877,6 +1941,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func endTyping() {
         typing = TypingMode()
         renderPanels(snapshot: store.snapshot)
+    }
+
+    @objc private func openAgentSettings() {
+        settings.select(.agents)
+        openSettings()
     }
 
     @objc private func openSettings() {

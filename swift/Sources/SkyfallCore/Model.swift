@@ -134,6 +134,10 @@ public protocol Model: AnyObject {
     /// request? The answer scores "yes" against "no".
     func verify(label: String, role: String, task: String) throws -> VerifyResult
 
+    /// How likely each of `answers` (one token each) is as the reply to a
+    /// question of its own. `instructions` are kept prepared between calls.
+    func judge(instructions: String, question: String, answers: [String]) throws -> [Double]
+
     /// Number of real engine inference calls made since creation or reset.
     var recordedCallCount: Int { get }
     /// Reset `recordedCallCount` to zero.
@@ -174,6 +178,10 @@ extension Model {
 
     public func verify(label: String, role: String, task: String) throws -> VerifyResult {
         throw SkyfallError("verify is unsupported by \(name)")
+    }
+
+    public func judge(instructions: String, question: String, answers: [String]) throws -> [Double] {
+        throw SkyfallError("judge is unsupported by \(name)")
     }
 
     public var recordedCallCount: Int { 0 }
@@ -456,6 +464,7 @@ public enum ModelRequest {
 
     /// Verification: does clicking this element perform the request?
     case verify(label: String, role: String, task: String)
+    case judge(instructions: String, question: String, answers: [String])
     case shutdown
 }
 
@@ -468,6 +477,7 @@ public enum ModelResponse {
     case generated(String)
     case answered(AnswerResult)
     case verified(VerifyResult)
+    case judged([Double])
     case failed(String)
 }
 
@@ -588,6 +598,8 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
     var shortcutBase: Session?
     var shortcutKey: String?
     var routerBase: Session?
+    var judgeBase: Session?
+    var judgeKey: String?
     var routerKey: String?
     var routerAppName: String?
     var routerSummary: String = ""
@@ -706,6 +718,14 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
             } catch {
                 try? responses.send(.failed("\(error)"))
             }
+        case .judge(let instructions, let question, let answers):
+            do {
+                guard let engine else { throw SkyfallError("engine not loaded") }
+                let result = try judgeOn(engine: engine, base: &judgeBase, baseKey: &judgeKey, instructions: instructions, question: question, answers: answers)
+                try? responses.send(.judged(result))
+            } catch {
+                try? responses.send(.failed("\(error)"))
+            }
         }
         if case .shutdown = request { break }
     }
@@ -717,10 +737,12 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
     shuffledBase?.delete()
     shortcutBase?.delete()
     routerBase?.delete()
+    judgeBase?.delete()
     base = nil
     shuffledBase = nil
     shortcutBase = nil
     routerBase = nil
+    judgeBase = nil
     engine = nil
     requests.close()
     responses.close()
@@ -908,6 +930,28 @@ private func routeOn(engine: Engine, base: inout Session?, baseKey: inout String
             )
         }
     }
+
+private func judgeOn(
+    engine: Engine, base: inout Session?, baseKey: inout String?, instructions: String, question: String,
+    answers: [String]
+) throws -> [Double] {
+    let prefix = "<|turn>system\n\(instructions)<turn|>\n<|turn>user\n"
+    if base == nil || baseKey != prefix {
+        let session = try engine.createSession(
+            SessionConfig(applyPromptTemplate: false, maxOutputTokens: 1, topK: 1, temperature: 0.0)
+        )
+        try session.prefill(prefix)
+        base = session
+        baseKey = prefix
+    }
+    guard let session = try base?.clone() else { throw SkyfallError("judge session missing") }
+    try session.prefill("\(question)<turn|>\n<|turn>model\n")
+    let scores = try session.score(targets: answers)
+    let peak = scores.max() ?? 0
+    let weights = scores.map { exp($0 - peak) }
+    let total = weights.reduce(0, +)
+    return weights.map { $0 / total }
+}
 
 /// Accumulates streamed text chunks in `O(chunk)` time instead of re-trimming
 /// the entire reply on every chunk. Leading whitespace/newlines are skipped
@@ -1220,6 +1264,16 @@ public final class FfiModel: Model {
         _ = try ensureReady()
         switch try request(.verify(label: label, role: role, task: task)) {
         case .verified(let result): return result
+        case .failed(let error): throw SkyfallError(error)
+        default: throw SkyfallError("unexpected FFI response")
+        }
+    }
+
+    public func judge(instructions: String, question: String, answers: [String]) throws -> [Double] {
+        _ = try ensureReady()
+        recordCall()
+        switch try request(.judge(instructions: instructions, question: question, answers: answers)) {
+        case .judged(let result): return result
         case .failed(let error): throw SkyfallError(error)
         default: throw SkyfallError("unexpected FFI response")
         }

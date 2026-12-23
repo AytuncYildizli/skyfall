@@ -25,11 +25,20 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
     /// The input event behind a pause or stop, when one triggered it
     /// (e.g. "mouseMoved @ (812, 443) src=2"). Diagnostics only.
     public var event: String?
+    /// How the person confirmed this very step; nil when it was not asked.
+    public var confirmed: Confirmation?
+
+    public enum Confirmation: String, Codable, Sendable {
+        /// The Confirm button, by hand.
+        case click
+        /// A spoken or typed yes.
+        case yes
+    }
 
     public init(
         timestamp: Date = Date(), request: String, action: String,
         target: String? = nil, app: String? = nil, result: String,
-        event: String? = nil
+        event: String? = nil, confirmed: Confirmation? = nil
     ) {
         self.timestamp = timestamp
         self.request = request
@@ -38,6 +47,7 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
         self.app = app
         self.result = result
         self.event = event
+        self.confirmed = confirmed
     }
 }
 
@@ -228,11 +238,21 @@ public protocol LiveScreenProbe: AnyObject, Sendable {
     var lastNotificationMs: Double? { get }
     /// True while the page on screen says it is still loading.
     var isLoading: Bool { get }
+    /// Before a step that may open another page; false when the app is no
+    /// browser whose loading shows.
+    func watchPage(pid: pid_t) -> Bool
+    /// True while the browser waits for a page, even if the old one is still
+    /// there and says it is complete.
+    func isFetchingPage(pid: pid_t) -> Bool
+    func stopWaitingForPage(pid: pid_t)
     func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element]
 }
 
 extension LiveScreenProbe {
     public var isLoading: Bool { false }
+    public func watchPage(pid: pid_t) -> Bool { false }
+    public func isFetchingPage(pid: pid_t) -> Bool { false }
+    public func stopWaitingForPage(pid: pid_t) {}
 }
 
 /// What the live loop does after a step.
@@ -247,6 +267,7 @@ public enum LiveNextStep: Sendable {
 /// The production screen probe backed by `TreeFreshness`.
 public final class TreeFreshnessProbe: LiveScreenProbe, @unchecked Sendable {
     private let freshness: TreeFreshness
+    private let page = PageLoadWatch()
 
     public init(_ freshness: TreeFreshness = TreeFreshness()) {
         self.freshness = freshness
@@ -255,6 +276,9 @@ public final class TreeFreshnessProbe: LiveScreenProbe, @unchecked Sendable {
     public var notificationCount: Int { freshness.notificationCount }
     public var lastNotificationMs: Double? { freshness.lastNotificationMs }
     public var isLoading: Bool { freshness.isLoading }
+    public func watchPage(pid: pid_t) -> Bool { page.begin(pid: pid) }
+    public func isFetchingPage(pid: pid_t) -> Bool { page.isLoading(pid: pid) }
+    public func stopWaitingForPage(pid: pid_t) { page.gaveUp(pid: pid) }
 
     public func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element] {
         try freshness.freshTree(frontPid: frontPid, excludePid: excludePid).tree.elements
@@ -348,11 +372,6 @@ public enum LiveConfirmationGate {
         guard event.isHardware else { return false }
         return event.type == .leftMouseDown
     }
-
-    /// True when a CoreGraphics event carries Skyfall's tag or is not HID.
-    public static func isSoftwareEvent(userData: Int64, sourceStateID: Int32) -> Bool {
-        userData == SKYFALL_EVENT_TAG || sourceStateID != SKYFALL_HID_EVENT_SOURCE_STATE
-    }
 }
 
 /// The exact action, target and app shown on a confirmation strip.
@@ -363,6 +382,8 @@ public struct ConfirmationDetails: Sendable, Equatable, Codable {
     public var target: String
     /// The app the action lands in.
     public var app: String
+    /// Why this is asked, when no rule did but the second opinion.
+    public var doubt: String?
     /// One-line rendering of all three, for accessibility and tests.
     public var summary: String
 

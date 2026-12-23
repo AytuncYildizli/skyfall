@@ -133,3 +133,29 @@ public func captureJPEG(
     guard CGImageDestinationFinalize(file) else { throw SkyfallError("could not write the screen capture") }
     return (path, directory)
 }
+
+/// The front window of `pid` as a JPEG up to `maxWidth` pixels wide, whatever
+/// lies over it. nil without the Screen Recording permission or a window.
+public func windowPicture(pid: pid_t, maxWidth: Double = 1400) async -> Data? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        as? [[String: Any]] ?? []
+    // Front to back.
+    let front = list.first { window in
+        let bounds = window[kCGWindowBounds as String] as? [String: Double] ?? [:]
+        return window[kCGWindowOwnerPID as String] as? pid_t == pid && window[kCGWindowLayer as String] as? Int == 0
+            && bounds["Width"] ?? 0 >= 100 && bounds["Height"] ?? 0 >= 60
+    }
+    guard let number = front?[kCGWindowNumber as String] as? CGWindowID,
+        let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+        let window = content.windows.first(where: { $0.windowID == number })
+    else { return nil }
+    let filter = SCContentFilter(desktopIndependentWindow: window)
+    let configuration = SCStreamConfiguration()
+    let width = min(maxWidth, window.frame.width * Double(filter.pointPixelScale))
+    configuration.width = Int(width)
+    configuration.height = Int((width * window.frame.height / window.frame.width).rounded())
+    configuration.showsCursor = false
+    guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+    else { return nil }
+    return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+}

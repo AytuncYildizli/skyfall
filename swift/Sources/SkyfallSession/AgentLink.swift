@@ -6,39 +6,72 @@ import Foundation
 //
 // The agent starts `Skyfall --mcp` (AgentRelay). For each tool call that
 // process opens a Unix socket to the app, writes one line and reads one line
-// back. Closing the connection early means: stop. Only the app has the
+// back. Closing the connection early means: stop. One more connection, `connect`,
+// stays open as long as the agent runs, so that the person can see who is there;
+// the system closes it even when the agent is killed. Only the app has the
 // permissions, the models and the person's settings, so all decisions are
 // made there; the relay cannot allow anything.
 // ---------------------------------------------------------------------------
 
 /// One tool call, as it goes over the socket.
 public struct AgentCall: Codable, Sendable, Equatable {
-    public enum Tool: String, Codable, Sendable { case look, act, stop }
+    /// `connect` is the relay's own and no tool an agent can call.
+    public enum Tool: String, Codable, Sendable { case look, click, type, press, scroll, drag, open, screenshot, stop, connect }
 
     public var tool: Tool
     /// What the agent calls itself. Shown to the person; proves nothing.
     public var client: String
     public var app: String?
-    public var task: String?
+    /// The control to click, type in or scroll, as `look` named it.
+    public var id: String?
+    public var text: String?
+    /// Press Return after the text.
+    public var submit: Bool?
+    public var keys: String?
+    public var direction: String?
+    public var amount: Int?
+    public var url: String?
+    /// Lines to draw: points as [x, y] from 0 to 1 across the control.
+    public var lines: [[[Double]]]?
+    /// Only the parts of the window that say this.
+    public var find: String?
+    /// The same for all calls of one relay.
+    public var session: String?
+    /// The folder the agent works in, to tell two of them apart.
+    public var folder: String?
 
-    public init(tool: Tool, client: String, app: String? = nil, task: String? = nil) {
+    public init(
+        tool: Tool, client: String, app: String? = nil, find: String? = nil,
+        session: String? = nil, folder: String? = nil
+    ) {
         self.tool = tool
         self.client = client
         self.app = app
-        self.task = task
+        self.find = find
+        self.session = session
+        self.folder = folder
     }
 
     /// Fit to show: one short line of visible characters.
-    static func shownName(_ name: String) -> String {
+    public static func shownName(_ name: String) -> String { shown(name) ?? "A coding agent" }
+
+    /// nil when nothing of it can be seen.
+    public static func shown(_ name: String) -> String? {
         let clean = name.unicodeScalars.filter { $0.properties.generalCategory != .control && $0.properties.generalCategory != .format }
         let text = String(String.UnicodeScalarView(clean)).trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? "A coding agent" : String(text.prefix(32))
+        return text.isEmpty ? nil : String(text.prefix(32))
     }
 }
 
 public struct AgentReply: Codable, Sendable, Equatable {
     public var text: String
     public var isError: Bool
+    /// A JPEG.
+    public var picture: Data?
+    /// What was asked for, for the person's list. Stays in the app.
+    public var what: String?
+
+    private enum CodingKeys: String, CodingKey { case text, isError, picture }
 
     public init(_ text: String, isError: Bool = false) {
         self.text = text
@@ -48,6 +81,8 @@ public struct AgentReply: Codable, Sendable, Equatable {
 
 public enum AgentSocket {
     static let lineLimit = 1 << 18
+    /// A reply can carry a picture.
+    static let replyLimit = 1 << 23
 
     public static func defaultURL() -> URL {
         URL(fileURLWithPath: NSHomeDirectory())
@@ -92,10 +127,10 @@ public enum AgentSocket {
     }
 
     /// Up to the first line break; nil when the peer closed before one.
-    static func readLine(from fd: Int32) -> Data? {
+    static func readLine(from fd: Int32, limit: Int = lineLimit) -> Data? {
         var line = Data()
-        var chunk = [UInt8](repeating: 0, count: 4096)
-        while line.count < lineLimit {
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        while line.count < limit {
             let count = Darwin.read(fd, &chunk, chunk.count)
             if count < 0, errno == EINTR { continue }
             guard count > 0 else { return nil }
@@ -244,7 +279,7 @@ public final class AgentConnection: @unchecked Sendable {
             var data = try? JSONEncoder().encode(call)
         else { return nil }
         data.append(0x0A)
-        guard AgentSocket.write(data, to: socket), let line = AgentSocket.readLine(from: socket) else { return nil }
+        guard AgentSocket.write(data, to: socket), let line = AgentSocket.readLine(from: socket, limit: AgentSocket.replyLimit) else { return nil }
         return try? JSONDecoder().decode(AgentReply.self, from: line)
     }
 

@@ -105,19 +105,34 @@ enum Snapshots {
         let agentsModel = AgentsModel()
         for dark in [false, true] {
             if dark {
+                agentsModel.connected = [
+                    ConnectedAgent(client: "Claude Code", folder: "skyfall", requests: 9, lastRequest: Date()),
+                    ConnectedAgent(client: "Claude Code", folder: "website"),
+                ]
                 agentsModel.activity = [
-                    AgentActivity(client: "Claude Code", what: "Click New Folder", state: .running),
+                    AgentActivity(client: "Claude Code", what: "Click \u{201C}New Folder\u{201D}", state: .running),
                     AgentActivity(client: "Claude Code", what: "Read Finder", state: .done),
                 ]
             }
+            let limits = AgentLimits(
+                readsOnly: true, apps: ["com.apple.Notes": "Notes", "com.apple.Safari": "Safari"],
+                until: Date().addingTimeInterval(8 * 3600)
+            )
+            var agents = AgentSettings(isOn: dark)
+            if dark { agents.setLimits(limits, for: "Claude Code") }
+            try renderInWindow(
+                AgentLimitsSheet(name: "Claude Code", limits: .constant(limits)),
+                size: NSSize(width: 440, height: 440), dark: dark,
+                to: dir, name: "agent-limits-\(dark ? "dark" : "light")"
+            )
             try renderInWindow(
                 Form {
                     AgentsSections(
-                        agents: .constant(AgentSettings(isOn: dark)), model: agentsModel,
+                        agents: .constant(agents), model: agentsModel,
                         executable: "/Applications/Skyfall.app/Contents/MacOS/Skyfall"
                     )
                 }.formStyle(.grouped),
-                size: NSSize(width: SettingsTab.width, height: dark ? 800 : SettingsTab.agents.height), dark: dark,
+                size: NSSize(width: SettingsTab.width, height: dark ? 1080 : SettingsTab.agents.height), dark: dark,
                 to: dir, name: "settings-agents-\(dark ? "dark" : "light")"
             )
         }
@@ -160,6 +175,16 @@ enum Snapshots {
         try renderInWindow(
             barAndCard(agentSnapshot), size: NSSize(width: 860, height: 400), dark: true, to: dir,
             name: "permission-agent"
+        )
+        var doubtSnapshot = modelSnapshot
+        doubtSnapshot.apply(.requestedBy("Claude Code"))
+        var doubtful = ConfirmationDetails(action: "Click", target: "\u{201C}Proceed\u{201D}", app: "Safari")
+        doubtful.doubt = "Skyfall is not sure this step is harmless. It may spend, send, delete or change something."
+        doubtSnapshot.apply(.confirmDetails(doubtful))
+        doubtSnapshot.apply(.confirmRequest)
+        try renderInWindow(
+            barAndCard(doubtSnapshot), size: NSSize(width: 860, height: 400), dark: true, to: dir,
+            name: "confirm-doubt"
         )
         var shownSnapshot = modelSnapshot
         shownSnapshot.apply(.shownOnly)

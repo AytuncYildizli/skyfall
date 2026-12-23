@@ -92,6 +92,9 @@ struct HistoryView: View {
             if let target = entry.target { labeled("Target", target) }
             if let app = entry.app { labeled("App", app) }
             labeled("Result", entry.result)
+            if let confirmed = entry.confirmed {
+                labeled("Confirmed", confirmed == .click ? "By your click" : "By your yes")
+            }
             labeled("Time", entry.timestamp.formatted(date: .abbreviated, time: .standard))
             Text("Stored locally at ~/Library/Application Support/Skyfall/action-log.jsonl")
                 .font(.caption)
