@@ -59,6 +59,18 @@ final class FixtureAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         redo.keyEquivalentModifierMask = [.command, .shift]
         redo.target = self
         editItem.submenu = editMenu
+
+        let itemItem = NSMenuItem()
+        main.addItem(itemItem)
+        let itemMenu = NSMenu(title: "Item")
+        let exportItem = itemMenu.addItem(withTitle: "Export As", action: nil, keyEquivalent: "")
+        exportItem.submenu = NSMenu(title: "Export As")
+        for format in ["PDF…", "Text…"] {
+            exportItem.submenu?.addItem(withTitle: format, action: #selector(exportPressed), keyEquivalent: "").target = self
+        }
+        // Without an action it is never enabled.
+        itemMenu.addItem(withTitle: "Merge Items", action: nil, keyEquivalent: "")
+        itemItem.submenu = itemMenu
         NSApp.mainMenu = main
     }
 
@@ -159,6 +171,10 @@ final class FixtureAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         resultCount += 1
         resultLabel.stringValue = "Result: \(resultCount) (\(query.isEmpty ? "all" : query))"
         statusLabel.stringValue = "Searched \(query.isEmpty ? "everything" : query)"
+    }
+
+    @objc private func exportPressed(_ sender: NSMenuItem) {
+        statusLabel.stringValue = "Exported \(sender.title)"
     }
 
     @objc private func countPressed() {

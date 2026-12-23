@@ -55,6 +55,9 @@ public struct Element: Sendable {
     public var area: ScrollArea?
     /// What the dialog this element is in says, when it is in one.
     public var dialog: String?
+    /// The menus that lead to this command of a closed menu. It has no place
+    /// on screen: it is pressed, never clicked.
+    public var menu: [String]?
 
     public init(id: String, role: String, label: String, x: Double, y: Double, width: Double, height: Double, enabled: Bool, ref: AXRef? = nil) {
         self.ref = ref

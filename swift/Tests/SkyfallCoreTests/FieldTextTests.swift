@@ -9,7 +9,7 @@ private func item(
 }
 
 /// Answers "none" to every pick and `reply` to every question.
-private final class SilentModel: Model, @unchecked Sendable {
+final class SilentModel: Model, @unchecked Sendable {
     var reply = "none"
     var pick: String?
     var name: String { "silent" }

@@ -209,6 +209,30 @@ final class SimWorld: LiveScreenProbe, InputPosting, @unchecked Sendable {
         frontIndex = apps.firstIndex { $0.name == front }!
     }
 
+    /// The commands in the front app's menus, which work without opening one.
+    func menuCommands() -> [Element] {
+        withLock {
+            front.menus.flatMap { menu in
+                menu.items.map { item in
+                    var command = Element(
+                        id: "?", role: "AXMenuItem", label: item, x: 0, y: 0, width: 60, height: 24, enabled: true
+                    )
+                    command.menu = [menu.title]
+                    return command
+                }
+            }
+        }
+    }
+
+    func choose(_ command: Element) -> Bool {
+        withLock {
+            trace.append("choose \(command.shownName)")
+            front.activate("item:\(command.label)")
+            answer()
+            return true
+        }
+    }
+
     var front: SimApp { withLock { apps[frontIndex] } }
 
     func app<T: SimApp>(_ type: T.Type) -> T { withLock { apps.compactMap { $0 as? T }.first! } }

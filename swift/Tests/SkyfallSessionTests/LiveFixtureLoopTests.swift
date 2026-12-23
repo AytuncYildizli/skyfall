@@ -64,6 +64,55 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
         }
     }
 
+    /// Needs no model, no pointer and no keyboard.
+    @Test(
+        "The real menus of an app are read and chosen from while closed",
+        .enabled(if: ProcessInfo.processInfo.environment["SKYFALL_LIVE_TESTS"] == "1")
+    )
+    func closedMenus() async throws {
+        // The session's window capture aborts in a process without it.
+        await MainActor.run { _ = NSApplication.shared }
+        let fixture = try Fixture()
+        defer { fixture.stop() }
+        var commands: [Element] = []
+        for _ in 0..<50 where commands.isEmpty {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            commands = closedMenuCommands(pid: fixture.pid)
+        }
+        #expect(commands.contains { $0.shownName == "Edit › Redo" })
+        #expect(commands.first { $0.label == "Merge Items" }?.enabled == false)
+        let export = try #require(menuCommand("export as PDF", screen: [], menus: { commands }))
+        #expect(export.shownName == "Item › Export As › PDF…")
+        #expect(AXActions.choose(export))
+        for _ in 0..<20 where fixture.value("Status") != "Exported PDF…" {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(fixture.value("Status") == "Exported PDF…")
+
+        // The same through the session, which checks the command again first.
+        let suite = NSTemporaryDirectory() + "skyfall.live.menus.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let driver = RealSession(
+            micEnabled: false, liveSettings: LiveSettings(defaults: defaults),
+            actionLog: ActionLog(directory: URL(fileURLWithPath: suite + ".log"))
+        )
+        let poster = RecordingPoster()
+        driver.eventPosterOverride = poster
+        driver.eventTapOverride = InjectedEventTap()
+        driver.modelOverride = FakeModel()
+        driver.targetOverride = TargetInfo(appName: "SkyfallFixtureApp", pid: fixture.pid)
+        driver.liveFrontAppProvider = { (fixture.pid, "SkyfallFixtureApp") }
+        let session = SkyfallSession(driver: driver)
+        let collector = startCollecting(session)
+        session.setActingPolicy(.always)
+        driver.submitRequest("Export this document as text, please.")
+        try await collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(collector.all.lastResponse() == .completed)
+        #expect(fixture.value("Status") == "Exported Text…")
+        #expect(poster.events.isEmpty)
+    }
+
     private final class Log: @unchecked Sendable {
         private let lock = NSLock()
         private var lines: [String] = []

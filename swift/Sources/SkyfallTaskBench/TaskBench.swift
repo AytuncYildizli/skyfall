@@ -248,6 +248,8 @@ func runTask(
     driver.eventPosterOverride = world
     driver.eventTapOverride = tap
     driver.screenProbeOverride = world
+    driver.menuCommandsProvider = { [world] _ in world.menuCommands() }
+    driver.menuChooser = { [world] in world.choose($0) }
     driver.focusedFieldProvider = { [world] in world.focusedField() }
     driver.liveFrontAppProvider = { [world] in (world.front.pid, world.front.name) }
     // The simulated apps answer at once: no need for the real waits.

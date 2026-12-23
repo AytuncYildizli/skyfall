@@ -61,14 +61,14 @@ private let axTimeoutOnce: Void = {
 
 /// Copy one AX attribute; nil value when unreadable. Swift's importer takes
 /// ownership of the +1 copy through the out parameter (no manual releases).
-private func axCopyAttribute(_ element: AXUIElement, _ attribute: String) -> (CFTypeRef?, Int32) {
+func axCopyAttribute(_ element: AXUIElement, _ attribute: String) -> (CFTypeRef?, Int32) {
     var value: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
     return (value, error.rawValue)
 }
 
 /// Several attributes in one round trip. Missing attributes are omitted.
-private func axCopyAttributes(_ element: AXUIElement, _ names: [String]) -> [String: CFTypeRef] {
+func axCopyAttributes(_ element: AXUIElement, _ names: [String]) -> [String: CFTypeRef] {
     var out: CFArray?
     let error = AXUIElementCopyMultipleAttributeValues(
         element, names as CFArray, AXCopyMultipleAttributeOptions(), &out
@@ -92,17 +92,17 @@ private func axCopyAttributes(_ element: AXUIElement, _ names: [String]) -> [Str
     return result
 }
 
-private func cfToString(_ value: CFTypeRef?) -> String? {
+func cfToString(_ value: CFTypeRef?) -> String? {
     guard let value, CFGetTypeID(value) == CFStringGetTypeID() else { return nil }
     return (value as! CFString) as String
 }
 
-private func cfToBool(_ value: CFTypeRef?) -> Bool? {
+func cfToBool(_ value: CFTypeRef?) -> Bool? {
     guard let value else { return nil }
     return (value as! NSNumber).boolValue
 }
 
-private func axPoint(_ value: CFTypeRef?) -> (Double, Double)? {
+func axPoint(_ value: CFTypeRef?) -> (Double, Double)? {
     guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     let axValue = value as! AXValue
     guard AXValueGetType(axValue) == .cgPoint else { return nil }
@@ -111,7 +111,7 @@ private func axPoint(_ value: CFTypeRef?) -> (Double, Double)? {
     return (Double(point.x), Double(point.y))
 }
 
-private func axSize(_ value: CFTypeRef?) -> (Double, Double)? {
+func axSize(_ value: CFTypeRef?) -> (Double, Double)? {
     guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     let axValue = value as! AXValue
     guard AXValueGetType(axValue) == .cgSize else { return nil }
@@ -264,7 +264,7 @@ private func rowElement(_ row: AXUIElement) -> RawElement? {
 }
 
 /// The elements of a CFArray as CFTypeRefs (empty when not an array).
-private func cfArrayElements(_ value: CFTypeRef) -> [CFTypeRef] {
+func cfArrayElements(_ value: CFTypeRef) -> [CFTypeRef] {
     guard CFGetTypeID(value) == CFArrayGetTypeID() else { return [] }
     let array = value as! CFArray
     var out: [CFTypeRef] = []
@@ -275,7 +275,7 @@ private func cfArrayElements(_ value: CFTypeRef) -> [CFTypeRef] {
 }
 
 /// Cast a CF value to an AXUIElement when it really is one.
-private func axElement(of value: CFTypeRef) -> AXUIElement? {
+func axElement(of value: CFTypeRef) -> AXUIElement? {
     guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
     return unsafeDowncast(value, to: AXUIElement.self)
 }

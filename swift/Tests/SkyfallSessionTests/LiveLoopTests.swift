@@ -117,6 +117,71 @@ import Testing
         #expect(!RequestGate.isStop(spoken))
     }
 
+    /// A harness whose app has these commands in its closed menus, and the
+    /// commands it was told to choose.
+    private func menuHarness(_ labels: [String]) throws -> (LiveHarness, Chosen) {
+        let (harness, _) = try harness()
+        let chosen = Chosen(labels)
+        harness.driver.menuCommandsProvider = { _ in chosen.offered }
+        harness.driver.menuChooser = { chosen.choose($0); return true }
+        return (harness, chosen)
+    }
+
+    private final class Chosen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var labels: [String]
+        private var names: [String] = []
+        init(_ labels: [String]) { self.labels = labels }
+        var all: [String] { lock.withLock { names } }
+        func choose(_ command: Element) { lock.withLock { names.append(command.shownName) } }
+        func offer(_ labels: [String]) { lock.withLock { self.labels = labels } }
+        var offered: [Element] {
+            lock.withLock { labels }.map {
+                var command = Element(
+                    id: "?", role: "AXMenuItem", label: $0, x: 40, y: 0, width: 40, height: 24, enabled: true
+                )
+                command.menu = ["File"]
+                return command
+            }
+        }
+    }
+
+    @Test("A menu command is chosen without the pointer")
+    func menuCommandIsChosen() async throws {
+        let (harness, chosen) = try menuHarness(["Export as PDF…", "Print…"])
+        #expect(try await run(harness, "Export as PDF, please") == .completed)
+        #expect(chosen.all == ["File › Export as PDF…"])
+        #expect(!harness.postedAnything())
+        #expect(statuses(harness).contains("Choosing File › Export as PDF…"))
+    }
+
+    @Test("A menu command that is gone when its turn comes is not chosen")
+    func menuCommandGone() async throws {
+        let (harness, chosen) = try menuHarness(["Export as PDF…"])
+        harness.driver.targetWaitMs = 100
+        harness.driver.confirmRoutineActions = true
+        harness.driver.submitRequest("Export as PDF")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        chosen.offer(["Print…"])
+        harness.driver.processDecodedFinal("Yes.", decodeMs: 0, started: 0)
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        #expect(chosen.all.isEmpty)
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("A menu command that deletes waits for a confirmation")
+    func riskyMenuCommandWaits() async throws {
+        let (harness, chosen) = try menuHarness(["Delete Note"])
+        harness.driver.submitRequest("Delete note")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        #expect(chosen.all.isEmpty)
+    }
+
     @Test("A planned step can open another app")
     func opensAnApp() async throws {
         let (harness, _) = try harness()
