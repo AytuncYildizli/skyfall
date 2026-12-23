@@ -86,6 +86,18 @@ enum Snapshots {
             to: dir, name: "settings-cursor-large"
         )
 
+        // The tabs with this Mac's own apps, voices and permissions.
+        let settings = SettingsController()
+        settings.models = try? OnboardingController(state: OnboardingState())
+        for tab in [SettingsTab.general, .actions, .voice, .privacy] {
+            for dark in [false, true] {
+                try renderInWindow(
+                    settings.snapshotView(tab), size: NSSize(width: SettingsTab.width, height: tab.height),
+                    dark: dark, to: dir, name: "settings-\(tab.title.lowercased())-\(dark ? "dark" : "light")"
+                )
+            }
+        }
+
         // The question about a new app, and the same action only shown.
         var permissionSnapshot = modelSnapshot
         permissionSnapshot.apply(.confirmDetails(ConfirmationDetails(

@@ -8,7 +8,7 @@ import SwiftUI
 
 /// The tabs of the Settings window, in toolbar order.
 enum SettingsTab: CaseIterable {
-    case general, actions, cursor, voice, models, about
+    case general, actions, cursor, voice, privacy, models, about
 
     static let width: CGFloat = 540
 
@@ -18,6 +18,7 @@ enum SettingsTab: CaseIterable {
         case .actions: return "Actions"
         case .cursor: return "Cursor"
         case .voice: return "Voice"
+        case .privacy: return "Privacy"
         case .models: return "Models"
         case .about: return "About"
         }
@@ -29,6 +30,7 @@ enum SettingsTab: CaseIterable {
         case .actions: return "cursorarrow.click.2"
         case .cursor: return "cursorarrow.rays"
         case .voice: return "mic"
+        case .privacy: return "hand.raised"
         case .models: return "cpu"
         case .about: return "info.circle"
         }
@@ -36,10 +38,11 @@ enum SettingsTab: CaseIterable {
 
     var height: CGFloat {
         switch self {
-        case .general: return 470
-        case .actions: return 470
+        case .general: return 620
+        case .actions: return 560
         case .cursor: return 545
-        case .voice: return 540
+        case .voice: return 660
+        case .privacy: return 270
         case .models: return 470
         case .about: return 410
         }
@@ -56,7 +59,7 @@ final class SettingsController {
     var threshold: Double = UserDefaults.standard.object(forKey: "skyfall.confidenceThreshold") as? Double ?? 0.5 {
         didSet { UserDefaults.standard.set(threshold, forKey: "skyfall.confidenceThreshold") }
     }
-    var micEnabled: Bool = true
+    var micEnabled: Bool = VoiceSettings().voiceInput
     var speakReplies: Bool = VoiceSettings().speakReplies {
         didSet {
             var settings = VoiceSettings()
@@ -102,6 +105,13 @@ final class SettingsController {
     var onTypeShortcutChange: ((TypeShortcut) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
+    var onInputDeviceChange: (() -> Void)?
+    var onSpeechLanguageChange: (() -> Void)?
+    var onPreviewVoice: (() -> Void)?
+    var onMicrophoneAllowed: (() -> Void)?
+    var onOpenHistory: (() -> Void)?
+    /// For the input level.
+    var store = SnapshotStore()
     /// Setup and the downloaded models (nil when the app launched without
     /// onboarding, e.g. demo/focus-test).
     var models: OnboardingController?
@@ -154,6 +164,9 @@ final class SettingsController {
         self.window = window
     }
 
+    /// One tab as the window shows it, for the snapshots.
+    func snapshotView(_ tab: SettingsTab) -> some View { makePane(tab) }
+
     private func makePane(_ tab: SettingsTab) -> SettingsPane {
         SettingsPane(
             tab: tab,
@@ -194,6 +207,15 @@ final class SettingsController {
                 LiveSettings().removeAllowedApp(bundleId: bundleId)
                 self?.refresh()
             },
+            blockedApps: LiveSettings().blockedApps,
+            onBlockApp: { [weak self] bundleId, name in
+                LiveSettings().blockApp(bundleId: bundleId, name: name)
+                self?.refresh()
+            },
+            onUnblockApp: { [weak self] bundleId in
+                LiveSettings().unblockApp(bundleId: bundleId)
+                self?.refresh()
+            },
             checksForUpdates: Binding(get: { UpdateModel.checksAutomatically }, set: {
                 UpdateModel.checksAutomatically = $0
                 self.refresh()
@@ -221,7 +243,14 @@ final class SettingsController {
             lastActionMs: lastActionMs,
             medianActionMs: medianActionMs,
             demoMode: demoMode,
-            library: models
+            library: models,
+            store: store,
+            isOnScreen: { [weak self] in self?.window?.isVisible ?? false },
+            onInputDeviceChange: { [weak self] in self?.onInputDeviceChange?() },
+            onSpeechLanguageChange: { [weak self] in self?.onSpeechLanguageChange?() },
+            onPreviewVoice: { [weak self] in self?.onPreviewVoice?() },
+            onMicrophoneAllowed: { [weak self] in self?.onMicrophoneAllowed?() },
+            onOpenHistory: { [weak self] in self?.onOpenHistory?() }
         )
     }
 }
@@ -248,6 +277,9 @@ private struct SettingsPane: View {
     @Binding var cursor: CursorLook
     let allowedApps: [String: String]
     let onRemoveAllowedApp: (String) -> Void
+    let blockedApps: [String: String]
+    let onBlockApp: (String, String) -> Void
+    let onUnblockApp: (String) -> Void
     @Binding var checksForUpdates: Bool
     let onCheckForUpdates: () -> Void
     @Binding var holdToTalk: Bool
@@ -258,6 +290,13 @@ private struct SettingsPane: View {
     let medianActionMs: Double?
     let demoMode: Bool
     let library: OnboardingController?
+    let store: SnapshotStore
+    let isOnScreen: () -> Bool
+    let onInputDeviceChange: () -> Void
+    let onSpeechLanguageChange: () -> Void
+    let onPreviewVoice: () -> Void
+    let onMicrophoneAllowed: () -> Void
+    let onOpenHistory: () -> Void
 
     @State private var advancedThreshold = false
 
@@ -285,6 +324,7 @@ private struct SettingsPane: View {
             case .actions: actions
             case .cursor: CursorSections(look: $cursor)
             case .voice: voice
+            case .privacy: HistorySections(log: .shared, openHistory: onOpenHistory)
             case .models: models
             case .about: about
             }
@@ -297,6 +337,12 @@ private struct SettingsPane: View {
     @ViewBuilder
     private var general: some View {
         if demoMode { demo }
+        if let library {
+            StartAtLoginSection(state: library.state)
+            PermissionsSection(
+                permissions: library.permissions, isOnScreen: isOnScreen, onMicrophoneAllowed: onMicrophoneAllowed
+            )
+        }
         Section("Suggestions") {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Choose how readily Skyfall accepts a model suggestion.")
@@ -397,6 +443,7 @@ private struct SettingsPane: View {
                 }
             }
         }
+        BlockedAppsSection(apps: blockedApps, block: onBlockApp, unblock: onUnblockApp)
         Section {
             Group {
                 Toggle("Opening or switching apps", isOn: $confirmAppLaunches)
@@ -433,12 +480,15 @@ private struct SettingsPane: View {
                 Text(voiceEngine.detail)
             }
             .pickerStyle(.menu)
+            SpeechLanguageRow(engine: voiceEngine, onChange: onSpeechLanguageChange)
+            MicrophoneRows(store: store, onChange: onInputDeviceChange)
         }
         Section("Replies") {
             Toggle(isOn: $speakReplies) {
                 Text("Speak replies")
-                Text("Skyfall reads its answers out loud with the system voice.")
+                Text("Skyfall reads its answers out loud.")
             }
+            ReplyVoiceRows(speaks: speakReplies, preview: onPreviewVoice)
         }
         Section {
             TextEditor(text: $customWordsText)

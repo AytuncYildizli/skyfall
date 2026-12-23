@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import SkyfallVoice
 
@@ -10,6 +11,9 @@ import SkyfallVoice
 //
 // The input can change while listening (headphones connect, another device is
 // chosen): the engine stops then, and is started again on the new one.
+//
+// A microphone chosen in Settings is used while it is connected. Without it
+// the system's input is, until it is back.
 // ---------------------------------------------------------------------------
 
 public enum MicError: Error {
@@ -23,8 +27,18 @@ final class MicSource: @unchecked Sendable {
     private var observer: NSObjectProtocol?
     private let restarts = DispatchQueue(label: "skyfall.mic.restart")
     private var stopped = false
+    /// The UID of the chosen microphone; nil follows the system.
+    private let deviceUID: String?
+    private var deviceListener: AudioObjectPropertyListenerBlock?
+
+    init(deviceUID: String? = nil) {
+        self.deviceUID = deviceUID
+    }
+
+    deinit { removeDeviceListener() }
 
     func start() throws {
+        addDeviceListener()
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
@@ -35,7 +49,46 @@ final class MicSource: @unchecked Sendable {
         try restarts.sync { try listen() }
     }
 
+    /// The device to listen to; nil leaves the choice to the engine.
+    private var wantedDevice: AudioDeviceID? {
+        deviceUID.flatMap { AudioInputs.device(uid: $0) ?? AudioInputs.systemDefault() }
+    }
+
+    /// An engine set to one device no longer follows the system, and does not
+    /// notice that its microphone is back.
+    private static let watched = [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice]
+
+    private func addDeviceListener() {
+        guard deviceUID != nil, deviceListener == nil else { return }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, !stopped, let wanted = wantedDevice,
+                wanted != engine.inputNode.withAUAudioUnit({ $0.deviceID })
+            else { return }
+            restart(attemptsLeft: 5)
+        }
+        deviceListener = listener
+        for selector in Self.watched {
+            var address = AudioInputs.globalAddress(selector)
+            AudioObjectAddPropertyListenerBlock(AudioInputs.system, &address, restarts, listener)
+        }
+    }
+
+    private func removeDeviceListener() {
+        guard let listener = deviceListener else { return }
+        deviceListener = nil
+        for selector in Self.watched {
+            var address = AudioInputs.globalAddress(selector)
+            AudioObjectRemovePropertyListenerBlock(AudioInputs.system, &address, restarts, listener)
+        }
+    }
+
     private func listen() throws {
+        // Before the format is read: it is the device's.
+        if let wanted = wantedDevice {
+            try engine.inputNode.withAUAudioUnit { unit in
+                if unit.deviceID != wanted { try unit.setDeviceID(wanted) }
+            }
+        }
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw MicError.noInputFormat }
         let resampler = MicResampler()
@@ -65,6 +118,7 @@ final class MicSource: @unchecked Sendable {
     func stop() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+        removeDeviceListener()
         restarts.sync {
             stopped = true
             engine.inputNode.removeTap(onBus: 0)

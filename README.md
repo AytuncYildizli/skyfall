@@ -138,6 +138,11 @@ readout, model management (download, pause, resume and remove for each model) an
 shortcut list. The Cursor tab picks how Skyfall's cursor looks (Tag, which says what
 it is doing, Ring or Glow), its color and size, and whether it glides between
 targets. A red dot on the bar means every app is allowed.
+General also has start at login and the state of the three permissions. Actions has
+a list of apps Skyfall never opens, clicks or types in, whatever the policy; it can
+still read them. Voice picks the microphone (with its level), the language for Apple
+SpeechAnalyzer, and the voice and speed of spoken replies. Privacy turns the action
+history off, limits how long it is kept, and clears it.
 It also has the update check: at launch and once a day Skyfall asks GitHub for a
 newer release, and installs it only after a click on Update and Relaunch. During a request
 the card has a Stop button, and Undo when the last action can be undone.
