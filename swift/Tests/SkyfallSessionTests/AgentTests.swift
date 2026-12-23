@@ -689,6 +689,123 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         var points: [CGPoint] { lock.withLock { all } }
     }
 
+    @Test("Switching apps in the middle of a drawing pauses it, and going back draws the rest", arguments: [true, false])
+    func drawingLeft(resumes: Bool) async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.driver.agentMouseIdleMs = resumes ? 60_000 : 200
+        setup.harness.enableLive()
+        let id = try await setup.id("Name Field")
+        let front = setup.harness.front
+        let home = front.current
+        setup.harness.poster.onDrag = { front.set(pid: 777, name: "Safari") }
+        setup.relay.receive(call(1, "drag", "{\"id\":\"\(id)\",\"lines\":[[[0,0],[0.5,0.5],[1,1]],[[0.25,0.5]]]}"))
+        try await setup.wait { if case .livePaused(let info?) = $0 { info.reason.contains("not in front") } else { false } }
+        try await Task.sleep(for: .milliseconds(500))
+        let before = setup.harness.poster.events
+        #expect(before.filter { $0.hasPrefix("drag") } == ["drag 180,132"], "\(before)")
+        #expect(before.last?.hasPrefix("mouseUp") == true, "\(before)")
+        #expect(before.filter { $0.hasPrefix("mouseUp") }.count == 1, "\(before)")
+
+        front.set(pid: home.pid, name: home.name)
+        if resumes { setup.harness.driver.resumeLiveRequest() }
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(setup.harness.poster.events.last == "mouseUp 110,132")
+    }
+
+    @Test("A drawing makes way for the person's mouse and goes on when it is left alone")
+    func drawingSharesTheMouse() async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        setup.harness.driver.agentMouseIdleMs = 300
+        let id = try await setup.id("Name Field")
+        let tap = setup.harness.tap
+        setup.harness.poster.onDrag = { tap.fire(TapEvent(type: .leftMouseDragged, location: CGPoint(x: 900, y: 700))) }
+        setup.relay.receive(call(1, "drag", "{\"id\":\"\(id)\",\"lines\":[[[0,0],[0.5,0.5],[1,1]]]}"))
+        try await setup.wait { if case .livePaused(let info?) = $0 { info.reason.contains("using the mouse") } else { false } }
+        #expect(setup.harness.poster.events.last?.hasPrefix("mouseUp") == true)
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(setup.harness.poster.events.suffix(4) == ["mouseDown 40,120", "drag 180,132", "drag 319,143", "mouseUp 319,143"])
+    }
+
+    @Test("A step waits for the mouse, takes it at once, and puts the pointer back")
+    func borrowsTheMouse() async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        setup.harness.driver.mouseHomeProvider = { CGPoint(x: 900, y: 700) }
+        let id = try await setup.id("Name Field")
+        let tap = setup.harness.tap
+        setup.relay.receive(call(1, "drag", "{\"id\":\"\(id)\",\"lines\":[[[0,0],[1,1]]]}"))
+        var moves = 0
+        for step in 0..<60 {
+            tap.fire(TapEvent(type: .mouseMoved, location: CGPoint(x: 600 + step * 5, y: 700)))
+            moves += setup.harness.poster.events.count
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(moves == 0, "it took the mouse from the person")
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(setup.harness.poster.events == [
+            "move 40,120", "mouseDown 40,120", "drag 319,143", "mouseUp 319,143", "move 900,700",
+        ])
+    }
+
+    @Test("A person who keeps using the mouse is told, and the step goes on later")
+    func mouseNeverFree() async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        setup.harness.driver.agentMouseWaitMs = 200
+        setup.harness.driver.agentMouseIdleMs = 500
+        let id = try await setup.id("Name Field")
+        let tap = setup.harness.tap
+        setup.relay.receive(call(1, "drag", "{\"id\":\"\(id)\",\"lines\":[[[0,0],[1,1]]]}"))
+        let using = Task { while !Task.isCancelled { tap.fire(TapEvent(type: .mouseMoved, location: CGPoint(x: 600, y: 700))); try? await Task.sleep(for: .milliseconds(10)) } }
+        defer { using.cancel() }
+        try await setup.wait { if case .livePaused(let info?) = $0 { info.reason.contains("using the mouse") } else { false } }
+        #expect(setup.harness.poster.events.isEmpty)
+        using.cancel()
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(setup.harness.poster.events.last == "mouseUp 319,143")
+    }
+
+    @Test("The pointer stays where the person moved it; a nudge does not stop a drawing", arguments: [true, false])
+    func takenBack(nudge: Bool) async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        setup.harness.driver.agentMouseIdleMs = 60_000
+        setup.harness.driver.mouseHomeProvider = { CGPoint(x: 900, y: 700) }
+        let id = try await setup.id("Name Field")
+        let tap = setup.harness.tap
+        setup.harness.poster.onDrag = {
+            var event = TapEvent(type: .leftMouseDragged, location: CGPoint(x: 200, y: 140))
+            event.movedPt = nudge ? 3 : 40
+            tap.fire(event)
+        }
+        setup.relay.receive(call(1, "drag", "{\"id\":\"\(id)\",\"lines\":[[[0,0],[0.5,0.5],[1,1]]]}"))
+        if nudge {
+            #expect(try await !setup.lines.answer(1).isError)
+            #expect(!setup.harness.collector.all.contains { if case .livePaused(.some) = $0 { true } else { false } })
+        } else {
+            try await setup.wait { if case .livePaused(.some) = $0 { true } else { false } }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(setup.harness.poster.events.last?.hasPrefix("mouseUp") == true)
+        }
+        #expect(setup.harness.poster.events.contains("move 900,700") == nudge)
+    }
+
+    @Test("Moving the mouse does not interrupt an agent's step that needs no mouse")
+    func movingIsNoTakeover() async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        let id = try await setup.id("Search")
+        _ = id
+        setup.relay.receive(call(1, "press", #"{"keys":"escape"}"#))
+        for step in 0..<40 {
+            setup.harness.tap.fire(TapEvent(type: .mouseMoved, location: CGPoint(x: step * 40, y: 300)))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(!setup.harness.collector.all.contains { if case .livePaused(.some) = $0 { true } else { false } })
+    }
+
     @Test("Stopping in the middle of a line lets go of the button")
     func drawingStopped() async throws {
         let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))

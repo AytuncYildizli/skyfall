@@ -599,3 +599,8 @@ their plan. It pauses on physical mouse or keyboard takeover, and
 stops on Esc, the action card's Stop button, or ⇧⌘Esc. Irreversible actions
 need a hardware click or key press. Every performed action is logged locally under
 `~/Library/Application Support/Skyfall`.
+
+## Support Skyfall
+
+Skyfall is free and open source. If it is useful to you, you can support its
+development through [GitHub Sponsors](https://github.com/sponsors/PycKamil).

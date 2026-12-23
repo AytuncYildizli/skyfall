@@ -1479,9 +1479,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         card.typing = bar.typing
         field.showError(snapshot.statusIsError ? snapshot.statusText : nil)
-        let pointer = PointerPreviewView.content(of: snapshot).map {
-            PointerPreviewView(
-                action: $0.action, phase: $0.phase, look: settings.cursor, requestID: snapshot.request?.id,
+        let pointer = PointerPreviewView.content(of: snapshot).flatMap { content -> PointerPreviewView? in
+            // Left in the middle of a line, it would float over another app.
+            guard !(snapshot.paused && content.action.kind == .drag) else { return nil }
+            return PointerPreviewView(
+                action: content.action, phase: content.phase, look: settings.cursor, requestID: snapshot.request?.id,
                 track: panels.pointerTrack
             )
         }

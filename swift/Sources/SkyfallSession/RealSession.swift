@@ -64,6 +64,13 @@ final class ActiveRequest: @unchecked Sendable {
     /// the same click separately, before or after.
     var reportedClickMs: Double?
     var approvedIndex: Int?
+    /// The step under way moves the person's own mouse.
+    var usesMouse = false
+    /// Where the person left the pointer, to put it back there after the
+    /// step; nil once they moved it themselves.
+    var mouseHome: CGPoint?
+    /// How far the person moved the mouse during the step.
+    var personMovedPt: CGFloat = 0
     var approvedBy: ActionLogEntry.Confirmation?
     /// When a click confirmed the plan, until something else is confirmed:
     /// its release and the hand leaving the button are not a takeover.
@@ -475,6 +482,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var permissionTimeoutMs: Double = 60_000
     /// How long any question about an agent's request waits.
     public var agentTimeoutMs: Double = 180_000
+    /// An agent that gave the mouse back goes on when it was left alone for
+    /// this long.
+    public var agentMouseIdleMs: Double = 1500
+    /// An agent's step takes the mouse only after it was left alone for this
+    /// long. While the person goes on using it, the step waits, and after
+    /// `agentMouseWaitMs` the card says so.
+    public var agentMouseFreeMs: Double = 400
+    public var agentMouseWaitMs: Double = 10_000
+    /// Where the person left the pointer (tests); nil: ask macOS.
+    var mouseHomeProvider: (@Sendable () -> CGPoint?)?
+    private var lastPersonInputMs: Double = 0
     /// Tests: the bundle identifier of the app a step acts in.
     public var appIdentifierProvider: (@Sendable (_ pid: Int32) -> String?)?
     /// How recent a hardware event must be to confirm (500 ms).
@@ -2682,6 +2700,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// press while a confirmation is pending is the only valid proof.
     private func handleTapEvent(_ event: TapEvent) {
         guard canAct else { return }
+        // Also between requests: the next one may come in mid-movement.
+        if event.isPhysical { withLock { lastPersonInputMs = LiveClock.nowMs() } }
         guard let active = withLock({ request }) else { return }
         trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
@@ -2716,6 +2736,31 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         guard event.isPhysicalTakeoverInput else { return }
         if isRestOfConfirmingClick(event, active: active) { return }
+        if active.agent != nil {
+            let usesMouse = active.withLock { $0.usesMouse }
+            // With the button held for a drawing, movement comes as a drag.
+            let moves = event.type == .mouseMoved || event.type == .scrollWheel
+                || event.type == .leftMouseDragged && usesMouse
+            if moves {
+                // The person works on; most steps of an agent need no mouse.
+                guard usesMouse else { return }
+                if event.type != .scrollWheel {
+                    // Skyfall moves the pointer too, so its place says little.
+                    let at = liveInput().mousePoint
+                    let moved = event.movedPt ?? hypot(event.location.x - at.x, event.location.y - at.y)
+                    let total = active.withLock {
+                        $0.personMovedPt += moved
+                        return $0.personMovedPt
+                    }
+                    guard total > Self.takeoverMovementThresholdPt else { return }
+                }
+                active.withLock { $0.mouseHome = nil }
+                pause(active, reason: "you are using the mouse. The agent goes on when you leave it", event: event)
+                goOnWhenIdle(active)
+                return
+            }
+        }
+        if event.type != .keyDown { active.withLock { $0.mouseHome = nil } }
         // Also the click that pauses the plan is something the user did.
         if event.type == .leftMouseDown { noteUserClick(at: event.location, active: active) }
         if event.type == .mouseMoved, !isDeliberateMovement(event) { return }
@@ -2797,6 +2842,86 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             result: "paused (released \(released.count) held input\(released.count == 1 ? "" : "s"))",
             event: event.map(Self.describe)
         ))
+    }
+
+    /// After an agent gave the mouse back: go on once the person has left it
+    /// alone and the app is in front. Resume and Stop work meanwhile.
+    private func goOnWhenIdle(_ active: ActiveRequest) {
+        let (paused, generation, name, pid) = active.withLock {
+            ($0.paused, $0.executionGeneration, $0.expectedAppName ?? "", $0.expectedPid)
+        }
+        guard paused else { return }
+        withLock { lastPersonInputMs = LiveClock.nowMs() }
+        let deadline = LiveClock.nowMs() + agentTimeoutMs
+        Task.detached { [weak self] in
+            while LiveClock.nowMs() < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, self.withLock({ self.request === active }),
+                    active.withLock({ $0.paused && !$0.cancelled.isSet && $0.executionGeneration == generation })
+                else { return }
+                let idle = LiveClock.nowMs() - self.withLock { self.lastPersonInputMs }
+                if idle >= self.agentMouseIdleMs, self.liveFrontAppMatches(expectedName: name, expectedPid: pid) {
+                    self.resumeLiveRequest()
+                    return
+                }
+            }
+        }
+    }
+
+    /// Before an agent's step that needs the mouse: wait until the person
+    /// leaves it alone. False when the step must not go on.
+    private func borrowMouse(_ active: ActiveRequest, while goesOn: () -> Bool) async -> Bool {
+        guard active.agent != nil else { return goesOn() }
+        let isReal = liveInput().poster is CGEventPoster
+        let started = LiveClock.nowMs()
+        var told = false
+        while LiveClock.nowMs() - withLock({ lastPersonInputMs }) < agentMouseFreeMs
+            || isReal && CGEventSource.buttonState(.combinedSessionState, button: .left) {
+            guard goesOn() else { return false }
+            if !told {
+                told = true
+                send(.statusText("Waiting until you leave the mouse alone"))
+            }
+            if LiveClock.nowMs() - started > agentMouseWaitMs {
+                pause(active, reason: "you are using the mouse. The agent goes on when you leave it")
+                goOnWhenIdle(active)
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard goesOn() else { return false }
+        let (name, pid) = active.withLock { ($0.expectedAppName ?? "", $0.expectedPid) }
+        guard liveFrontAppMatches(expectedName: name, expectedPid: pid) else {
+            pause(active, reason: "\(name) is not in front. The agent goes on when you go back to it")
+            goOnWhenIdle(active)
+            return false
+        }
+        let home = mouseHomeProvider?() ?? (isReal ? CGEvent(source: nil)?.location : nil)
+        active.withLock {
+            $0.usesMouse = true
+            $0.personMovedPt = 0
+            $0.mouseHome = home
+        }
+        return goesOn()
+    }
+
+    /// After the step: put the pointer back where the person left it, unless
+    /// they moved it meanwhile.
+    private func returnMouse(_ active: ActiveRequest) async {
+        let home = active.withLock {
+            defer {
+                $0.usesMouse = false
+                $0.mouseHome = nil
+            }
+            return $0.usesMouse ? $0.mouseHome : nil
+        }
+        guard let home else { return }
+        let input = liveInput()
+        let before = withLock { lastPersonInputMs }
+        // The app first takes in what happened under the pointer.
+        if input.poster is CGEventPoster { try? await Task.sleep(for: .milliseconds(80)) }
+        guard withLock({ lastPersonInputMs }) == before else { return }
+        input.moveMouse(to: home)
     }
 
     /// Tiny trackpad drift must not read as a takeover. Remember where the
@@ -3597,6 +3722,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func performLiveAction(
         _ action: PlannedAction, active: ActiveRequest, generation: Int
     ) async -> LivePostResult {
+        let result = await performStep(action, active: active, generation: generation)
+        await returnMouse(active)
+        return result
+    }
+
+    private func performStep(
+        _ action: PlannedAction, active: ActiveRequest, generation: Int
+    ) async -> LivePostResult {
         let input = liveInput()
         // A step takes a moment, and the person may stop or take over in it.
         let goesOn = {
@@ -3621,14 +3754,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if liveAX {
                 // Glide the cursor there first so the AX press (which does
                 // not move the pointer) still shows where the click lands.
-                guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
+                // Not for an agent: the person may be using the mouse, and
+                // Skyfall's own cursor shows the place.
+                if active.agent == nil {
+                    guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
+                }
+                guard goesOn() else { return .interrupted }
                 if AXActions.press(element, pid: pid_t(pid)) {
                     return LivePostResult(ok: true, message: "pressed")
                 }
-                if active.agent != nil, !AXActions.isInView(element, pid: pid_t(pid)) { return Self.outOfView }
             }
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
+            if active.agent != nil, liveAX, !AXActions.isInView(element, pid: pid_t(pid)) { return Self.outOfView }
             if let refusal = coveredRefusal(point, pid: pid, element: element) { return refusal }
-            guard input.click(at: point, while: goesOn) else { return .interrupted }
+            guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .clickPoint(let x, let y, let target):
             let point = CGPoint(x: x, y: y)
@@ -3639,8 +3778,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
             if let refusal = coveredRefusal(point, pid: pid, element: nil) { return refusal }
-            guard input.click(at: point, while: goesOn) else { return .interrupted }
+            guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .press(let combo):
             input.press(combo)
@@ -3658,15 +3798,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if let into, !(forAgent && AXActions.isFocused(into, pid: pid_t(pid))) {
                 let c = Self.center(into)
                 let point = CGPoint(x: c.x, y: c.y)
+                guard await borrowMouse(active, while: goesOn) else { return .interrupted }
                 if forAgent, !AXActions.isInView(into, pid: pid_t(pid)) { return Self.outOfView }
                 if let refusal = coveredRefusal(point, pid: pid, element: into) { return refusal }
-                guard input.click(at: point, while: goesOn) else { return .interrupted }
+                guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             }
             if inserted { return LivePostResult(ok: true, message: "typed") }
             guard goesOn() else { return .interrupted }
             input.postText(text)
             return LivePostResult(ok: true, message: "typed")
         case .scroll(let direction, let amount, let at):
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
             let point: CGPoint?
             if let at {
                 if active.agent != nil, liveAX, !AXActions.isInView(at, pid: pid_t(pid)) { return Self.outOfView }
@@ -3695,15 +3837,36 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     y: frame.minY + min($0.y * frame.height, frame.height - 1)
                 ) }
             }
-            for start in onScreen.compactMap(\.first) {
-                if let refusal = coveredRefusal(start, pid: pid, element: element) { return refusal }
-                if liveAX, let other = AXActions.controlOver(element, at: start) {
-                    return LivePostResult(ok: false, message: "a line starts on \u{201C}\(other)\u{201D}: keep away from it")
+            let blocked = { [self] () -> LivePostResult? in
+                for start in onScreen.compactMap(\.first) {
+                    if let refusal = coveredRefusal(start, pid: pid, element: element) { return refusal }
+                    if liveAX, let other = AXActions.controlOver(element, at: start) {
+                        return LivePostResult(
+                            ok: false, message: "a line starts on \u{201C}\(other)\u{201D}: keep away from it"
+                        )
+                    }
                 }
+                return nil
             }
+            let checkedAt = withLock { lastPersonInputMs }
+            if let refusal = blocked() { return refusal }
             if let start = onScreen.first?.first { await dragCursorShown?(start) }
-            guard goesOn() else { return .interrupted }
-            let done = input.drag(onScreen, moved: { dragFeedback?($0) }, while: goesOn)
+            // The mouse is over whatever is in front. A drawing takes long
+            // enough to switch apps in it, and macOS may keep the keys of
+            // ⌘Tab to itself, so no key says so.
+            let name = active.withLock { $0.expectedAppName } ?? ""
+            let draws = { [self] in
+                guard goesOn() else { return false }
+                guard !liveFrontAppMatches(expectedName: name, expectedPid: pid) else { return true }
+                pause(active, reason: "\(name) is not in front. The agent draws the rest when you go back to it")
+                goOnWhenIdle(active)
+                return false
+            }
+            guard await borrowMouse(active, while: goesOn) else { return .interrupted }
+            // They may have moved a window since.
+            if withLock({ lastPersonInputMs }) != checkedAt, let refusal = blocked() { return refusal }
+            guard draws() else { return .interrupted }
+            let done = input.drag(onScreen, moved: { dragFeedback?($0) }, while: draws)
             guard done == lines.count else {
                 // Resume goes on with the rest and draws no line twice.
                 active.withLock {
