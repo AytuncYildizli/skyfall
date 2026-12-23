@@ -135,7 +135,9 @@ irreversible actions always confirm, except with "never ask"), what to do when S
 turns every confirmation off) with the list of
 apps always allowed, the voice-input toggle, a last/recent-median response
 readout, model management (download, pause, resume and remove for each model) and the fixed
-shortcut list. A red dot on the bar means every app is allowed.
+shortcut list. The Cursor tab picks how Skyfall's cursor looks (Tag, which says what
+it is doing, Ring or Glow), its color and size, and whether it glides between
+targets. A red dot on the bar means every app is allowed.
 It also has the update check: at launch and once a day Skyfall asks GitHub for a
 newer release, and installs it only after a click on Update and Relaunch. During a request
 the card has a Stop button, and Undo when the last action can be undone.

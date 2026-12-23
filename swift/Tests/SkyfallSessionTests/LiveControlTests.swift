@@ -1169,6 +1169,12 @@ final class LiveHarness: @unchecked Sendable {
         #expect(keys.contains("2"))
         #expect(keys.contains("+"))
         #expect(keys.contains("="))
+        // Every step is announced as it is done, not only the first one.
+        let performed = harness.collector.all.compactMap { event -> ActionKind? in
+            if case .performing(let action) = event { action.kind } else { nil }
+        }
+        #expect(performed.first == .open)
+        #expect(performed.filter { $0 == .key }.count == keys.count)
     }
 
     @Test("A screen-dependent request keeps going after the first live step")
