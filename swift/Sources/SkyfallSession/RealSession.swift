@@ -25,6 +25,30 @@ struct PendingChoice: Sendable {
     let history: [String]
 }
 
+private final class AgentBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: AgentTask?
+
+    var value: AgentTask? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return task
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            task = newValue
+        }
+    }
+
+    func clear(_ ended: AgentTask) {
+        lock.lock()
+        defer { lock.unlock() }
+        if task === ended { task = nil }
+    }
+}
+
 final class ActiveRequest: @unchecked Sendable {
     let info: RequestInfo
     let cancelled = CancelFlag()
@@ -85,12 +109,17 @@ final class ActiveRequest: @unchecked Sendable {
     let choice: PendingChoice?
     /// Where the mouse was when this was asked; nil when it does not matter.
     var pointer: CGPoint?
+    /// The coding agent that asked for this; nil for the person's own.
+    let agent: AgentTask?
     /// What is to be done: the request's text, or for an answer the request
     /// that led to the question.
     var goal: String { choice?.request ?? info.text }
+    /// The history says who asked.
+    var loggedText: String { agent.map { "\($0.client): \(info.text)" } ?? info.text }
 
-    init(info: RequestInfo, previewOnly: Bool = false, choice: PendingChoice? = nil) {
+    init(info: RequestInfo, previewOnly: Bool = false, choice: PendingChoice? = nil, agent: AgentTask? = nil) {
         self.info = info
+        self.agent = agent
         self.previewOnly = previewOnly
         self.choice = choice
         self.currentTaskText = choice?.request ?? info.text
@@ -429,6 +458,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var confirmationTimeoutMs: Double = 15_000
     /// The question about an app is new to the reader: it waits longer.
     public var permissionTimeoutMs: Double = 60_000
+    /// How long any question about an agent's request waits.
+    public var agentTimeoutMs: Double = 180_000
     /// Tests: the bundle identifier of the app a step acts in.
     public var appIdentifierProvider: (@Sendable (_ pid: Int32) -> String?)?
     /// How recent a hardware event must be to confirm (500 ms).
@@ -471,6 +502,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Typed while another request ran; starts as soon as that one has ended.
     private var nextRequest: String?
     private var replyEcho = ReplyEcho()
+    /// The coding agent whose request is running. Has a lock of its own:
+    /// `send` is also called with `lock` held.
+    private let agentBox = AgentBox()
     private var pointingValue = PointingSettings()
     private var pointerTrail = PointerTrail()
     /// The mouse at the end of the last thing said, until a request takes it.
@@ -604,9 +638,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var canAct: Bool { actingPolicy != .showOnly }
 
     /// False when the person turned every confirmation off.
-    private var confirms: Bool { actingPolicy != .neverAsk }
+    /// That choice was made for the person's own requests, not for an agent's.
+    private func confirms(_ active: ActiveRequest) -> Bool { actingPolicy != .neverAsk || active.agent != nil }
 
     private func send(_ event: SessionEvent) {
+        if case .inputLevel = event {} else { agentBox.value?.note(event) }
         session?.send(event)
     }
 
@@ -720,7 +756,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         withLock { sealTimelineLocked(reason: "global-stop", force: true) }
         send(.statusText(released > 0 ? "Stopped — released \(released) held input(s)" : "Stopped"))
         actionLog.record(ActionLogEntry(
-            request: active.info.text, action: "Stop", target: nil,
+            request: active.loggedText, action: "Stop", target: nil,
             app: active.withLock { $0.expectedAppName },
             result: released > 0 ? "stopped (released \(released) held input)" : "stopped"
         ))
@@ -956,6 +992,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     @discardableResult
     public func confirmPendingRequestByVoice() -> Bool {
         guard let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) else {
+            return false
+        }
+        // An agent could have the Mac say yes.
+        if active.agent != nil {
+            send(.statusText("A coding agent asked for this. Click the button to allow it."))
             return false
         }
         let irreversible = active.withLock { $0.confirmationIrreversible }
@@ -1836,11 +1877,21 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// `asWritten`: Skyfall put the request together from a control's name, which
     /// may contain any words; nobody corrected themselves in it.
     public func submitRequest(_ text: String, previewOnly: Bool = false, asWritten: Bool = false) {
+        submit(text, previewOnly: previewOnly, asWritten: asWritten, agent: nil)
+    }
+
+    /// A coding agent's task. False when another request is running.
+    func submit(_ task: String, for agent: AgentTask) -> Bool {
+        submit(task, previewOnly: false, asWritten: true, agent: agent)
+    }
+
+    @discardableResult
+    private func submit(_ text: String, previewOnly: Bool, asWritten: Bool, agent: AgentTask?) -> Bool {
         let given = SkyfallCore.CustomWords.apply(text.trimmingCharacters(in: .whitespacesAndNewlines))
         let trimmed = asWritten ? given : SkyfallCore.withoutCorrectedPart(given)
         // "Open Notes, actually never mind."
-        if trimmed != given, RequestGate.isStop(trimmed) { return }
-        guard !trimmed.isEmpty else { return }
+        if trimmed != given, RequestGate.isStop(trimmed) { return false }
+        guard !trimmed.isEmpty else { return false }
         let pointer = asWritten || pointerRequest(for: trimmed) == nil ? nil : pointerNow()
         guard let (active, speculative) = withLock({ () -> (ActiveRequest, SpeculativeJob?)? in
             if request != nil { return nil }
@@ -1848,7 +1899,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let active = ActiveRequest(
                 info: RequestInfo(id: UUID().uuidString, text: trimmed),
                 previewOnly: previewOnly,
-                choice: namesChoice(trimmed) ? pendingChoice : nil
+                // What Skyfall asked, it asked the person.
+                choice: agent == nil && namesChoice(trimmed) ? pendingChoice : nil,
+                agent: agent
             )
             if pointer != nil {
                 // Spoken a moment ago: where the mouse was then.
@@ -1874,14 +1927,55 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return (active, candidate)
         }) else {
             vadDebugLog("submit dropped: request active")
-            return
+            return false
         }
 
+        agentBox.value = agent
         send(.state(.acting))
         send(.requestStarted(id: active.info.id, text: active.info.text))
+        if let agent { send(.requestedBy(agent.client)) }
         Task.detached(priority: .userInitiated) { [weak self] in
             await self?.runRequest(active, speculative: speculative)
         }
+        return true
+    }
+
+    // MARK: Coding agents
+
+    /// Stop what runs for `agent`, or for any agent; the person's own request
+    /// goes on. False when there was nothing.
+    @discardableResult
+    public func stopAgentTask() -> Bool { stopAgentTask(nil) }
+
+    @discardableResult
+    func stopAgentTask(_ agent: AgentTask?) -> Bool {
+        guard let running = withLock({ request }), let its = running.agent, agent == nil || its === agent
+        else { return false }
+        stop(running)
+        return true
+    }
+
+    /// Why an agent's step must not be done; nil for the person's own.
+    private func agentRefusal(
+        _ action: PlannedAction, active: ActiveRequest, appName: String, pid: Int32
+    ) -> String? {
+        guard active.agent != nil,
+            let app = permissionApp(for: action, expectedName: appName, expectedPid: pid),
+            isOffLimitsForAgents(name: app.name, bundleId: app.bundleId)
+        else { return nil }
+        return "Coding agents can\u{2019}t use \(app.name) through Skyfall."
+    }
+
+    func agentTarget() async -> TargetInfo {
+        if let targetOverride { return targetOverride }
+        return await TargetReader.read(excludePid: ownPid)
+    }
+
+    func readScreen(_ target: TargetInfo) -> (elements: [Element], text: String)? {
+        var timings = Timings()
+        guard let elements = try? requestTree(target: target, timings: &timings) else { return nil }
+        let live = treeFileOverride == nil && screenProbeOverride == nil
+        return (elements, live ? windowText(pid: target.pid) : "")
     }
 
     /// Run `text` instead of the current request: that one stops first. When
@@ -1925,6 +2019,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // its Stop button after the request is over.
         let listening = withLock { micEnabled && mic != nil }
         send(.state(listening ? .listening : .micMuted))
+        if let agent = active.agent {
+            agentBox.clear(agent)
+            agent.end(status, performed: active.withLock { $0.performedSummaries })
+        }
         if let next { submitRequest(next) }
     }
 
@@ -2131,7 +2229,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 break
             }
         }
-        if !confirms { decision.needsConfirmation = false }
+        if !confirms(active) { decision.needsConfirmation = false }
         // First: a question nobody gets to see must not wait for an answer.
         if checkCancelled() { return }
         if case .ask(let question)? = decision.actions.first {
@@ -2212,7 +2310,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.paused = false
                 $0.executing = false
             }
-            if confirms, decision.needsConfirmation || cascadeIrreversible {
+            if let refusal = agentRefusal(first, active: active, appName: target.appName, pid: target.pid) {
+                await handleLiveOutcome(.blocked(refusal), active: active)
+                return
+            }
+            if confirms(active), decision.needsConfirmation || cascadeIrreversible {
                 active.withLock {
                     $0.pendingConfirm = true
                     $0.confirmationIrreversible = cascadeIrreversible
@@ -2457,7 +2559,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         )))
         send(.statusText("Paused — \(reason)"))
         actionLog.record(ActionLogEntry(
-            request: active.info.text, action: "Pause", target: nil,
+            request: active.loggedText, action: "Pause", target: nil,
             app: active.withLock { $0.expectedAppName },
             result: "paused (released \(released.count) held input\(released.count == 1 ? "" : "s"))",
             event: event.map(Self.describe)
@@ -2534,7 +2636,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private func scheduleConfirmationTimeout(_ active: ActiveRequest) {
         let (generation, permission) = active.withLock { ($0.confirmationGeneration, $0.permissionApp != nil) }
-        let timeoutMs = permission ? permissionTimeoutMs : confirmationTimeoutMs
+        // Nobody expects a question from an agent: they may be elsewhere.
+        let timeoutMs = active.agent != nil
+            ? agentTimeoutMs : permission ? permissionTimeoutMs : confirmationTimeoutMs
         active.withLock { $0.confirmationTask?.cancel() }
         let task = Task.detached(priority: .utility) { [weak self] in
             let nanos = UInt64(max(1, timeoutMs) * 1_000_000)
@@ -2656,8 +2760,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func isAllowed(_ app: AppPermissionRequest, active: ActiveRequest) -> Bool {
-        if actingPolicy.actsEverywhere { return true }
         if active.withLock({ $0.allowedApps.contains(app.key) }) { return true }
+        if active.agent?.asksForEachApp == true { return false }
+        if actingPolicy.actsEverywhere { return true }
         return app.bundleId.map { liveSettings.allowedApps[$0] != nil } ?? false
     }
 
@@ -2781,6 +2886,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 continue
             }
 
+            if let refusal = agentRefusal(action, active: active, appName: expectedName, pid: expectedPid) {
+                return .blocked(refusal)
+            }
+
             // Confirmations: irreversible actions (and preference-flagged
             // ones) need a hardware confirmation before they run.
             let flagged: (needs: Bool, irreversible: Bool) = active.withLock {
@@ -2791,7 +2900,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             )
             let prefConfirm = flagged.needs || livePrefRequiresConfirmation(action)
             let approved = active.withLock { $0.approvedIndex == index }
-            if confirms, !approved, irreversible || prefConfirm {
+            if confirms(active), !approved, irreversible || prefConfirm {
                 let details = liveConfirmationDetails(action, appName: expectedName)
                 active.withLock {
                     $0.pendingConfirm = true
@@ -3354,7 +3463,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             loggedAction = action.description
         }
         actionLog.record(ActionLogEntry(
-            request: active.info.text, action: loggedAction,
+            request: active.loggedText, action: loggedAction,
             target: target, app: appName, result: result
         ))
     }
@@ -3634,7 +3743,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         send(.proposedAction(ProposedAction(
             action: first, p: decision.p, stage: decision.stage,
-            needsConfirmation: confirms && decision.needsConfirmation
+            needsConfirmation: confirms(active) && decision.needsConfirmation
         )))
         send(.statusText(actionSummary(first)))
         return nil

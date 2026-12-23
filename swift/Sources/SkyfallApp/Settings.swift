@@ -8,7 +8,7 @@ import SwiftUI
 
 /// The tabs of the Settings window, in toolbar order.
 enum SettingsTab: CaseIterable {
-    case general, actions, pointing, cursor, voice, models, about
+    case general, actions, pointing, cursor, voice, agents, models, about
 
     static let width: CGFloat = 540
 
@@ -19,6 +19,7 @@ enum SettingsTab: CaseIterable {
         case .pointing: return "Pointing"
         case .cursor: return "Cursor"
         case .voice: return "Voice"
+        case .agents: return "Agents"
         case .models: return "Models"
         case .about: return "About"
         }
@@ -31,6 +32,7 @@ enum SettingsTab: CaseIterable {
         case .pointing: return "hand.point.up.left"
         case .cursor: return "cursorarrow.rays"
         case .voice: return "mic"
+        case .agents: return "terminal"
         case .models: return "cpu"
         case .about: return "info.circle"
         }
@@ -43,6 +45,7 @@ enum SettingsTab: CaseIterable {
         case .pointing: return 500
         case .cursor: return 545
         case .voice: return 540
+        case .agents: return 640
         case .models: return 470
         case .about: return 410
         }
@@ -80,6 +83,10 @@ final class SettingsController {
     var pointing = PointingSettings.load() {
         didSet { pointing.save() }
     }
+    var agents = AgentSettings.load() {
+        didSet { agents.save() }
+    }
+    let agentsModel = AgentsModel()
     var policy: ActingPolicy = LiveSettings().policy
     var demoMode = false
     var holdToTalk: Bool = VoiceSettings().holdToTalk {
@@ -106,6 +113,7 @@ final class SettingsController {
     var onPolicyChange: ((ActingPolicy) -> Void)?
     var onCursorChange: ((CursorLook) -> Void)?
     var onPointingChange: ((PointingSettings) -> Void)?
+    var onAgentsChange: ((AgentSettings) -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onHoldToTalkChange: ((Bool) -> Void)?
     var onTypeShortcutChange: ((TypeShortcut) -> Void)?
@@ -203,6 +211,12 @@ final class SettingsController {
                 self.onPointingChange?($0)
                 self.refresh()
             }),
+            agents: Binding(get: { self.agents }, set: {
+                self.agents = $0
+                self.onAgentsChange?($0)
+                self.refresh()
+            }),
+            agentsModel: agentsModel,
             allowedApps: LiveSettings().allowedApps,
             onRemoveAllowedApp: { [weak self] bundleId in
                 LiveSettings().removeAllowedApp(bundleId: bundleId)
@@ -261,6 +275,8 @@ private struct SettingsPane: View {
     @Binding var policy: ActingPolicy
     @Binding var cursor: CursorLook
     @Binding var pointing: PointingSettings
+    @Binding var agents: AgentSettings
+    let agentsModel: AgentsModel
     let allowedApps: [String: String]
     let onRemoveAllowedApp: (String) -> Void
     @Binding var checksForUpdates: Bool
@@ -301,6 +317,7 @@ private struct SettingsPane: View {
             case .pointing: PointingSections(pointing: $pointing)
             case .cursor: CursorSections(look: $cursor)
             case .voice: voice
+            case .agents: AgentsSections(agents: $agents, model: agentsModel)
             case .models: models
             case .about: about
             }

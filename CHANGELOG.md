@@ -6,6 +6,11 @@
   "what does this do?". It works for icons without a visible name and for one of
   several buttons with the same name, and needs no model. A button the app gives no
   name asks before it is clicked. Settings › Pointing turns each off.
+- **Coding agents (off by default):** Claude Code and other tools that speak MCP can
+  ask Skyfall to read a window or do a task. They can't approve anything: you click
+  Allow for each app and confirm every risky step, also when Skyfall never asks you.
+  Terminals, System Settings and password apps are off limits. Settings › Agents
+  switches it on, limits it to reading, and has the setup command.
 - **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
   usually ignored, because the speech engine writes "Stop." with a full stop. It
   now stops, also for "stop it", "no, stop", "hold on" and "never mind".

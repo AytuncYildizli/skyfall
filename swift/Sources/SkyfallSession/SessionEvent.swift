@@ -250,6 +250,8 @@ public enum SessionEvent: Sendable {
     case transcriptPartial(String)
     case transcriptFinal(String)
     case requestStarted(id: String, text: String)
+    /// A coding agent of this name made the request that just started.
+    case requestedBy(String)
     case stepsUpdated([Step])
     case progress(Double?)
     case statusText(String)

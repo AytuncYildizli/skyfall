@@ -85,10 +85,25 @@ struct AxDump: ParsableCommand {
     @Option(name: .long, help: "Walk the app with this process id instead of the one in front.")
     var pid: Int32?
 
+    @Flag(name: .long, help: "Print what a coding agent gets for --pid.")
+    var forAgent = false
+
     @Option(name: .long, help: "Describe the control at this point of the screen, as x,y, instead.")
     var at: String?
 
     func run() throws {
+        if forAgent {
+            guard let pid else { throw ValidationError("--for-agent needs --pid") }
+            let started = Date()
+            let elements = try liveTree(frontPid: pid).elements
+            let walked = Date()
+            let text = windowText(pid: pid)
+            print(agentListing(app: "pid \(pid)", window: nil, elements: elements, text: text))
+            FileHandle.standardError.write(Data(
+                "controls \(Int(walked.timeIntervalSince(started) * 1000)) ms, text \(Int(-walked.timeIntervalSinceNow * 1000)) ms\n".utf8
+            ))
+            return
+        }
         if let at {
             let parts = at.split(separator: ",").compactMap { Double($0) }
             guard parts.count == 2 else { throw ValidationError("--at takes x,y") }

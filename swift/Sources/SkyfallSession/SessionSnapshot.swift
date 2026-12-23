@@ -19,6 +19,8 @@ public struct SessionSnapshot: Sendable {
     // Request lifecycle.
     /// The current (or just-finished) request; nil when nothing has run.
     public var request: RequestInfo?
+    /// The coding agent that made it; nil for the person's own.
+    public var requestedBy: String?
     public var steps: [Step] = []
     public var progress: Double?
     public var statusText: String?
@@ -101,6 +103,7 @@ public struct SessionSnapshot: Sendable {
             transcript = ""
         case let .requestStarted(id, text):
             request = RequestInfo(id: id, text: text)
+            requestedBy = nil
             steps = []
             progress = nil
             statusText = nil
@@ -119,6 +122,8 @@ public struct SessionSnapshot: Sendable {
             pauseLatencyMs = nil
             undoOffer = nil
             dismissed = false
+        case let .requestedBy(agent):
+            requestedBy = agent
         case let .stepsUpdated(steps):
             self.steps = steps
         case let .progress(progress):

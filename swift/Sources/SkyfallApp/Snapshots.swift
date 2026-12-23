@@ -87,6 +87,26 @@ enum Snapshots {
             )
         }
 
+        let agentsModel = AgentsModel()
+        for dark in [false, true] {
+            if dark {
+                agentsModel.activity = [
+                    AgentActivity(client: "Claude Code", what: "Click New Folder", state: .running),
+                    AgentActivity(client: "Claude Code", what: "Read Finder", state: .done),
+                ]
+            }
+            try renderInWindow(
+                Form {
+                    AgentsSections(
+                        agents: .constant(AgentSettings(isOn: dark)), model: agentsModel,
+                        executable: "/Applications/Skyfall.app/Contents/MacOS/Skyfall"
+                    )
+                }.formStyle(.grouped),
+                size: NSSize(width: SettingsTab.width, height: dark ? 800 : SettingsTab.agents.height), dark: dark,
+                to: dir, name: "settings-agents-\(dark ? "dark" : "light")"
+            )
+        }
+
         try renderInWindow(
             Form { CursorSections(look: .constant(CursorLook(tint: .orange, size: CursorLook.sizes.upperBound))) }
                 .formStyle(.grouped),
@@ -100,6 +120,12 @@ enum Snapshots {
             action: "Click", target: "\"Weather forecast\"", app: "Safari")))
         permissionSnapshot.apply(.permissionRequest(
             AppPermissionRequest(bundleId: "com.apple.Safari", name: "Safari")))
+        var agentSnapshot = permissionSnapshot
+        agentSnapshot.apply(.requestedBy("Claude Code"))
+        try renderInWindow(
+            barAndCard(agentSnapshot), size: NSSize(width: 860, height: 400), dark: true, to: dir,
+            name: "permission-agent"
+        )
         var shownSnapshot = modelSnapshot
         shownSnapshot.apply(.shownOnly)
         shownSnapshot.apply(.responseDone(.completed))
