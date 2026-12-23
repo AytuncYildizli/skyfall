@@ -1269,6 +1269,7 @@ public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Dec
         liveFront = tree.app
         timings.axWalkMs = tree.walkMs
     }
+    let walked = elements
     // The decide prompt addresses at most 51 single-token ids.
     if elements.count > maxModelIds {
         let screen = screenCandidates(elements, task: args.task)
@@ -1276,6 +1277,15 @@ public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Dec
         args.overflow = screen.overflow
     }
     let frontApp = frontAppInfo(args: args, live: liveFront)
+    if let pid = liveFront?.pid {
+        if let decision = cascadeRules(
+            args, elements: elements, frontApp: frontApp, timings: &timings, totalStarted: totalStarted
+        ) { return decision }
+        if let decision = menuDecision(
+            args.task, screen: walked, frontApp: frontApp, timings: timings, totalStarted: totalStarted,
+            menus: { closedMenuCommands(pid: pid) }
+        ) { return decision }
+    }
     return try cascadeDecide(
         args, elements: elements, frontApp: frontApp,
         model: &model, timings: &timings, totalStarted: totalStarted

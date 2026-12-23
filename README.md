@@ -224,6 +224,9 @@ layer, a router, and the route's turn:
    Compound tasks ("open calculator and add 2 and 2") split into segments and
    the first segment answers. A label equal to the remaining phrase still
    picks its element with P = 1.0.
+   A request that says the exact name of a command in the app's menus ("export
+   as PDF") is answered here too: the items of closed menus are read through
+   Accessibility and pressed without opening the menu (`ClosedMenus.swift`).
 2. **Router (one short model call).** The cascade builds a screen summary
    (app name plus a capped element list) and the model scores eight routes —
    click, press, type, scroll, open, answer, decline, ask. The best route

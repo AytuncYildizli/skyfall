@@ -25,6 +25,12 @@ public enum AXActions {
         return press(ref.element)
     }
 
+    /// Choose a command of a closed menu. There is no click to fall back on.
+    public static func choose(_ command: Element) -> Bool {
+        guard AXIsProcessTrusted(), let ref = command.ref else { return false }
+        return press(ref.element)
+    }
+
     /// Press the element under `point` whose label matches, when it supports
     /// AXPress (a vision target has no walked element).
     public static func press(at point: CGPoint, pid: pid_t, label: String?) -> Bool {

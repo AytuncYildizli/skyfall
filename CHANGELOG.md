@@ -5,6 +5,9 @@
 - **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
   usually ignored, because the speech engine writes "Stop." with a full stop. It
   now stops, also for "stop it", "no, stop", "hold on" and "never mind".
+- **Menu commands:** saying the exact name of a command in the app's menus, such as
+  "export as PDF" or "actual size", chooses it without opening the menu, moving
+  the pointer or asking the model. Commands that delete or send still ask first.
 
 ## 0.2.7 — 2026-12-23
 

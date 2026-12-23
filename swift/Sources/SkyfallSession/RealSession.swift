@@ -216,9 +216,14 @@ func isCompleteRequest(_ text: String) -> Bool {
 }
 
 /// The step-tracker title of one planned action.
+/// "Export as PDF…" already ends in the dots a status line adds.
+private func withoutDots(_ name: String) -> String {
+    name.hasSuffix("\u{2026}") ? String(name.dropLast()) : name
+}
+
 private func stepTitle(_ action: PlannedAction) -> String {
     switch action {
-    case .click(let element, _, _): return element.label
+    case .click(let element, _, _): return element.shownName
     case .clickPoint(_, _, let target): return target
     case .press(let combo): return combo.display
     case .type(let text, _): return "Type \"\(text)\""
@@ -307,7 +312,7 @@ private func livePerformedSummary(_ action: PlannedAction) -> String {
 /// The status line of one proposed action.
 private func actionSummary(_ action: PlannedAction) -> String {
     switch action {
-    case .click(let element, _, _): return "Proposed: \(element.label)"
+    case .click(let element, _, _): return "Proposed: \(element.shownName)"
     case .clickPoint(_, _, let target): return "Proposed: \(target)"
     case .press(let combo): return "Proposed: press \(combo.display)"
     case .type(let text, _): return "Proposed: type \"\(text)\""
@@ -333,6 +338,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var modelOverride: (any Model)?
     /// A tree file to walk instead of the live AX tree (fixture trees).
     public var treeFileOverride: URL?
+    /// Tests and the benchmark: the commands of an app's closed menus, and
+    /// choosing one, instead of the live menus.
+    public var menuCommandsProvider: ((pid_t) -> [Element])?
+    public var menuChooser: ((Element) -> Bool)?
     /// A screen image for the vision stage instead of a live capture.
     public var visionImageOverride: URL?
     /// Round 10 phase 3: the AXObserver-backed tree freshness cache.
@@ -1154,7 +1163,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             !Task.isCancelled
         else { return nil }
         guard let decision = try? await decide(
-            text, elements: elements, frontApp: frontAppInfo(for: target), noVision: true,
+            text, elements: elements, frontApp: frontAppInfo(for: target), pid: target.pid, noVision: true,
             followUp: currentFollowUpContext(), timings: &timings,
             publish: { decided.set($0) }, answerProgress: { answer.receive($0) }
         ), !decision.visionSkipped else { return nil }
@@ -1175,6 +1184,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let tree = try treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
         timings.axWalkMs = tree.walkMs
         return tree.tree.elements
+    }
+
+    /// The commands in the closed menus of an app; none for a fixture.
+    private func menuCommands(pid: pid_t) -> [Element] {
+        if let menuCommandsProvider { return menuCommandsProvider(pid) }
+        guard treeFileOverride == nil, screenProbeOverride == nil else { return [] }
+        return closedMenuCommands(pid: pid)
     }
 
     private func frontAppInfo(for target: TargetInfo) -> FrontAppInfo? {
@@ -1214,7 +1230,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// need no model, so an instant command never waits for one to load or
     /// for a prefill.
     private func decide(
-        _ task: String, elements: [Element], frontApp: FrontAppInfo?, noVision: Bool = false,
+        _ task: String, elements: [Element], frontApp: FrontAppInfo?, pid: pid_t? = nil, noVision: Bool = false,
         followUp: FollowUpContext? = nil, timings: inout Timings,
         publish: ((Decision) -> Void)? = nil, answerProgress: ReplyProgress? = nil
     ) async throws -> Decision {
@@ -1228,11 +1244,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             publish?(decision)
             return decision
         }
+        // A command the app has in a menu, said by its name.
+        if let pid, let decision = menuDecision(
+            task, screen: elements, frontApp: frontApp, timings: timings, totalStarted: started,
+            menus: { menuCommands(pid: pid) }
+        ) {
+            publish?(decision)
+            return decision
+        }
         // "Do this and then do that": the model decides one step, so it gets
         // the first part; the live loop plans the rest from the full request.
         if let part = leadingPart(task) {
             var first = try await decide(
-                part, elements: elements, frontApp: frontApp, noVision: noVision,
+                part, elements: elements, frontApp: frontApp, pid: pid, noVision: noVision,
                 followUp: followUp, timings: &timings, answerProgress: answerProgress
             )
             first.isFirstPart = true
@@ -1795,7 +1819,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             } else {
                 do {
                     decision = try await decide(
-                        active.info.text, elements: elements, frontApp: frontApp,
+                        active.info.text, elements: elements, frontApp: frontApp, pid: target.pid,
                         followUp: currentFollowUpContext(), timings: &timings,
                         answerProgress: answerProgress(for: active)
                     )
@@ -2345,7 +2369,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let app = appName ?? "the front app"
         switch action {
         case .click(let element, _, _):
-            return ConfirmationDetails(action: "Click", target: "\"\(element.label)\"", app: app)
+            return ConfirmationDetails(
+                action: element.menu == nil ? "Click" : "Choose", target: "\"\(element.shownName)\"", app: app
+            )
         case .clickPoint(_, _, let target):
             return ConfirmationDetails(action: "Click", target: "\"\(target)\"", app: app)
         case .press(let combo):
@@ -2370,7 +2396,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private func liveActionProgress(_ action: PlannedAction) -> String {
         switch action {
-        case .click(let element, _, _): return "Clicking \(element.label)…"
+        case .click(let element, _, _):
+            return (element.menu == nil ? "Clicking" : "Choosing") + " \(withoutDots(element.shownName))…"
         case .clickPoint(_, _, let target): return "Clicking \(target)…"
         case .press(let combo): return "Pressing \(combo.display)…"
         case .type(let text, _): return "Typing \"\(text)\"…"
@@ -2725,6 +2752,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 // The walk takes time: the app must still be in front.
                 if !liveFrontAppMatches(expectedName: expectedName, expectedPid: expectedPid) {
                     failure = "the front app changed"
+                } else if target.menu != nil {
+                    // Not in the tree: the menus say whether it is still there.
+                    let same = menuCommands(pid: pid_t(expectedPid)).filter { $0.enabled && $0.isSameCommand(as: target) }
+                    try checkInterrupted()
+                    if same.count == 1 { return (action.retargeted(to: same[0]), elements) }
+                    failure = "the menu does not offer \(target.label) now"
                 } else {
                     switch relocate(target, in: elements) {
                     case .found(let current):
@@ -2783,6 +2816,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return LivePostResult(ok: false, message: refusal)
         }
         switch action {
+        case .click(let command, _, _) where command.menu != nil:
+            let chosen = menuChooser.map { $0(command) } ?? AXActions.choose(command)
+            return LivePostResult(
+                ok: chosen, message: chosen ? "chosen" : "\(command.shownName) could not be chosen"
+            )
         case .click(let element, let x, let y):
             let point = CGPoint(x: x, y: y)
             clickFeedback?(point)
@@ -3059,7 +3097,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let screen = await liveScreenNow(active) else { return nil }
         var timings = Timings()
         return try? await decide(
-            text, elements: screen.elements, frontApp: frontAppInfo(for: screen.target),
+            text, elements: screen.elements, frontApp: frontAppInfo(for: screen.target), pid: screen.target.pid,
             timings: &timings
         )
     }
@@ -3077,7 +3115,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let planned = try? modelWork.withLock({
             try planNextStep(
                 goal: goal, done: history, elements: screen.elements,
-                appName: frontAppInfo(for: screen.target)?.name, model: model, threshold: threshold
+                appName: frontAppInfo(for: screen.target)?.name, model: model, threshold: threshold,
+                menus: { menuCommands(pid: screen.target.pid) }
             )
         }) else { return .blocked("I could not plan the next step.") }
 

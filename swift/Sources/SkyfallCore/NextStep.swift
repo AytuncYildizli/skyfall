@@ -371,10 +371,11 @@ private func phrasings(of part: String, done: [String], appName: String?) -> [St
 
 /// Choose the next step of `goal` on this screen. `done` holds the finished
 /// steps in history form ("click Send", `type "hello" into Body`).
-/// `threshold` is what a pick of the model has to reach.
+/// `threshold` is what a pick of the model has to reach. `menus` reads the
+/// app's closed menus.
 public func planNextStep(
     goal: String, done: [String], elements: [Element], appName: String?, model: any Model,
-    threshold: Double? = nil
+    threshold: Double? = nil, menus: () -> [Element] = { [] }
 ) throws -> PlannedStep {
     // Looking around is no progress: what it brings up has to be as clear as
     // a first step.
@@ -480,6 +481,9 @@ public func planNextStep(
         }
         if let control = creationControl(elements, goal: part, done: done) {
             return click(control)
+        }
+        if let command = menuCommand(part, screen: elements, menus: menus), !hasClicked(command.label, done) {
+            return PlannedStep(step: .click(command))
         }
         let offered = screenCandidates(usable, task: part).top
         guard !offered.isEmpty else { continue }
