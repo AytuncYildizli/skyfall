@@ -33,6 +33,18 @@ import SkyfallSession
         #expect(model.connected.isEmpty)
     }
 
+    @Test("Limits are said in a few words, and an agent keeps its row while it is away")
+    func limitsInWords() {
+        let now = Date()
+        #expect(AgentLimits().summary(at: now) == "No limits of its own")
+        #expect(AgentLimits(readsOnly: true, apps: ["b": "Safari", "a": "Notes"]).summary(at: now)
+            == "Reads only \u{00B7} Notes, Safari")
+        #expect(AgentLimits(apps: [:]).summary(at: now) == "No apps")
+        #expect(AgentLimits(until: now.addingTimeInterval(-1)).summary(at: now).hasPrefix("Ended"))
+        #expect(AgentLimits(until: now.addingTimeInterval(60)).summary(at: now).hasPrefix("Until"))
+        #expect(AgentLimitsSection.names(connected: ["Codex", "Codex"], limited: ["Claude Code"]) == ["Claude Code", "Codex"])
+    }
+
     @Test("The setup command survives a path with spaces and quotes")
     func setupCommand() throws {
         let path = "/Volumes/My Apps/Kim's/Skyfall.app/Contents/MacOS/Skyfall"

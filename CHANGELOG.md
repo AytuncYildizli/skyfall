@@ -26,6 +26,9 @@
   can do nothing. Settings › Agents
   lists the agents that are connected now, where they work and how much they asked for;
   the menu bar menu says so too.
+- **Limits for each agent:** Settings › Agents can hold one agent to reading, to certain
+  apps, or to a time after which it can do nothing. Limits only narrow what all agents
+  may do, and go by the name the agent gives itself.
 - **One Skyfall at a time:** a second copy, also of another version, says that Skyfall
   is already running and quits. Two copies would both listen and click.
 - **History says what you confirmed:** a step you approved shows whether it was by click

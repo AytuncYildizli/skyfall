@@ -312,6 +312,90 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         #expect(!setup.harness.postedAnything())
     }
 
+    private static func limited(_ limits: AgentLimits, client: String = "test-agent") -> AgentSettings {
+        var settings = AgentSettings(isOn: true, asksForEachApp: false)
+        settings.setLimits(limits, for: client)
+        return settings
+    }
+
+    @Test("One agent can be held to reading, and another is not", arguments: [("test-agent", true), ("other", false)])
+    func oneReadsOnly(client: String, isHeld: Bool) async throws {
+        let setup = try Setup(Self.limited(AgentLimits(readsOnly: true), client: client))
+        setup.harness.enableLive()
+        try await setup.click(1, "Search")
+        let answer = try await setup.lines.answer(1)
+        #expect(answer.isError == isHeld, "\(answer.text)")
+        #expect(setup.harness.postedAnything() != isHeld)
+    }
+
+    @Test("An agent whose time is over can neither read nor act")
+    func timeIsOver() async throws {
+        let setup = try Setup(Self.limited(AgentLimits(until: Date().addingTimeInterval(-1))))
+        for (index, line) in [call(1, "look"), call(2, "open", #"{"app":"Safari"}"#), call(3, "screenshot")].enumerated() {
+            setup.relay.receive(line)
+            let answer = try await setup.lines.answer(index + 1)
+            #expect(answer.isError && answer.text.contains("has ended"), "\(answer.text)")
+        }
+        #expect(!setup.harness.postedAnything())
+    }
+
+    @Test("A yes that comes after the time is over does nothing")
+    func timeEndsDuringQuestion() async throws {
+        var settings = Self.limited(AgentLimits(until: Date().addingTimeInterval(1.5)))
+        settings.asksForEachApp = true
+        let setup = try Setup(settings)
+        try await setup.click(1, "Search")
+        try await setup.wait(for: Self.isPermission)
+        try await Task.sleep(for: .milliseconds(1700))
+        setup.click()
+        _ = setup.harness.driver.answerPermission(.once)
+        let answer = try await setup.lines.answer(1)
+        #expect(answer.isError && answer.text.contains("has ended"), "\(answer.text)")
+        #expect(!setup.harness.postedAnything())
+    }
+
+    @Test("An agent reads and works only in the apps on its list", arguments: [true, false])
+    func onlyTheseApps(isListed: Bool) async throws {
+        let apps = isListed ? ["com.example.fixture": "Skyfall Fixture"] : ["com.apple.Notes": "Notes"]
+        let setup = try Setup(Self.limited(AgentLimits(apps: apps)))
+        setup.harness.enableLive()
+        setup.harness.driver.appIdentifierProvider = { _ in "com.example.fixture" }
+        setup.relay.receive(call(1, "look"))
+        let look = try await setup.lines.answer(1)
+        #expect(look.isError != isListed, "\(look.text)")
+        guard isListed else {
+            #expect(look.text.contains("only: Notes"))
+            #expect(!look.text.contains("Fixture"))
+            // A page opens in the browser, which is not on the list either.
+            setup.relay.receive(call(2, "open", #"{"url":"https://example.com"}"#))
+            let open = try await setup.lines.answer(2)
+            #expect(open.isError && open.text.contains("only: Notes"), "\(open.text)")
+            #expect(!open.text.contains("Fixture"))
+            #expect(!setup.harness.postedAnything())
+            return
+        }
+        try await setup.click(2, "Search")
+        #expect(try await !setup.lines.answer(2).isError)
+        // On the list is not approved.
+        try await setup.click(3, "Move to Trash")
+        try await setup.wait(for: Self.isConfirm)
+        setup.harness.driver.globalStop()
+        #expect(try await setup.lines.answer(3).isError)
+    }
+
+    @Test("New limits end the step that waits, other changes do not")
+    func newLimits() async throws {
+        let setup = try Setup()
+        try await setup.click(1, "Search")
+        try await setup.wait(for: Self.isPermission)
+        setup.harness.driver.stopAgentTask(unlessAllowedBy: Self.limited(AgentLimits(readsOnly: true), client: "other"))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!setup.lines.messages.contains { $0["id"] as? Int == 1 })
+        setup.harness.driver.stopAgentTask(unlessAllowedBy: Self.limited(AgentLimits(readsOnly: true)))
+        #expect(try await setup.lines.answer(1).isError)
+        #expect(!setup.harness.postedAnything())
+    }
+
     @Test("The app is asked for even when the person allows all apps, and a spoken yes does not count")
     func asksForTheApp() async throws {
         let setup = try Setup()
@@ -623,6 +707,23 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         defer { try? FileManager.default.removeItem(at: url) }
         #expect(!AgentServer(url: url) { _ in AgentReply("") }.start())
         #expect(try Data(contentsOf: url) == Data("mine".utf8))
+    }
+
+    @Test("Limits are kept by the shown name, and unreadable ones switch agents off")
+    func storedLimits() throws {
+        let defaults = try #require(UserDefaults(suiteName: NSTemporaryDirectory() + "skyfall.agents.\(UUID())"))
+        var settings = AgentSettings(isOn: true)
+        let limits = AgentLimits(readsOnly: true, apps: ["com.apple.Notes": "Notes"], until: Date(timeIntervalSince1970: 2_000_000_000))
+        settings.setLimits(limits, for: " Claude Code\n")
+        settings.save(to: defaults)
+        #expect(AgentSettings.load(from: defaults) == settings)
+        #expect(AgentSettings.load(from: defaults).limits(for: "Claude Code") == limits)
+        #expect(AgentSettings.load(from: defaults).limits(for: "Codex").isEmpty)
+        settings.setLimits(AgentLimits(), for: "Claude Code")
+        #expect(settings.limits.isEmpty)
+        defaults.set("?", forKey: "skyfall.agentLimits")
+        #expect(!AgentSettings.load(from: defaults).isOn)
+        #expect(!AgentLimits(apps: ["com.apple.Notes": "Notes"]).permits(bundleId: nil))
     }
 
     @Test("Off until switched on, and an unknown access is the narrow one")

@@ -2060,6 +2060,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     @discardableResult
     public func stopAgentTask() -> Bool { stopAgentTask(nil) }
 
+    /// After a change of the settings: a step that runs under older limits
+    /// ends, also when it waits for an answer.
+    public func stopAgentTask(unlessAllowedBy settings: AgentSettings) {
+        guard let agent = withLock({ request })?.agent else { return }
+        if settings.access == .look || settings.limits(for: agent.client) != agent.limits { stopAgentTask(agent) }
+    }
+
     @discardableResult
     func stopAgentTask(_ agent: AgentTask?) -> Bool {
         guard let running = withLock({ request }), let its = running.agent, agent == nil || its === agent
@@ -2124,11 +2131,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func agentRefusal(
         _ action: PlannedAction, active: ActiveRequest, appName: String, pid: Int32
     ) -> String? {
-        guard active.agent != nil,
-            let app = permissionApp(for: action, expectedName: appName, expectedPid: pid),
-            isOffLimitsForAgents(name: app.name, bundleId: app.bundleId)
-        else { return nil }
-        return "Coding agents can\u{2019}t use \(app.name) through Skyfall."
+        guard let agent = active.agent else { return nil }
+        // The time can run out while a question waits.
+        if agent.limits.hasEnded() { return AgentLimits.endedMessage }
+        guard let app = permissionApp(for: action, expectedName: appName, expectedPid: pid) else { return nil }
+        if isOffLimitsForAgents(name: app.name, bundleId: app.bundleId) {
+            return "Coding agents can\u{2019}t use \(app.name) through Skyfall."
+        }
+        return agent.limits.permits(bundleId: app.bundleId) ? nil : agent.limits.appRefusal
     }
 
     func agentTarget() async -> TargetInfo {
@@ -2948,7 +2958,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
-    private func bundleIdentifier(pid: Int32) -> String? {
+    func bundleIdentifier(pid: Int32) -> String? {
         if let provider = appIdentifierProvider { return provider(pid) }
         if let override = frontAppOverride { return override.bundleId }
         return NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier

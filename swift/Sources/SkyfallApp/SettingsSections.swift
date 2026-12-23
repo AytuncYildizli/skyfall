@@ -163,26 +163,39 @@ struct BlockedAppsSection: View {
                         .accessibilityLabel("Stop blocking \(name)")
                 }
             }
-            Menu("Add App…") {
-                ForEach(running, id: \.bundleId) { app in
-                    Button(app.name) { block(app.bundleId, app.name) }
-                }
-                Divider()
-                Button("Choose from Applications…") { choose() }
-            }
-            .fixedSize()
+            AddAppMenu(chosen: apps, prompt: "Never Act In", add: block)
         } header: {
             Text("Never act in")
         } footer: {
             Footnote("Skyfall never opens these apps, clicks or types in them, whatever is chosen above. It can still read them to answer a question.")
         }
     }
+}
+
+/// Picks an app that runs, or any from the disk.
+struct AddAppMenu: View {
+    /// Not offered again, by bundle id.
+    let chosen: [String: String]
+    /// The button of the open panel.
+    let prompt: String
+    let add: (_ bundleId: String, _ name: String) -> Void
+
+    var body: some View {
+        Menu("Add App…") {
+            ForEach(running, id: \.bundleId) { app in
+                Button(app.name) { add(app.bundleId, app.name) }
+            }
+            Divider()
+            Button("Choose from Applications…") { choose() }
+        }
+        .fixedSize()
+    }
 
     private var running: [(bundleId: String, name: String)] {
         NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && $0 != .current }
             .compactMap { app in
-                guard let id = app.bundleIdentifier, apps[id] == nil, let name = app.localizedName else { return nil }
+                guard let id = app.bundleIdentifier, chosen[id] == nil, let name = app.localizedName else { return nil }
                 return (id, name)
             }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -193,11 +206,11 @@ struct BlockedAppsSection: View {
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
-        panel.prompt = "Never Act In"
+        panel.prompt = prompt
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             guard let id = Bundle(url: url)?.bundleIdentifier else { continue }
-            block(id, FileManager.default.displayName(atPath: url.path).replacing(/\.app$/, with: ""))
+            add(id, FileManager.default.displayName(atPath: url.path).replacing(/\.app$/, with: ""))
         }
     }
 }

@@ -187,6 +187,12 @@ the agent and is off until Settings › Agents allows it.
 Controls that apps do not describe to Accessibility cannot be reached this way. Settings › Agents and the menu bar menu show which
 agents are connected and whether one is using Skyfall right now.
 
+Each agent can have limits of its own in Settings › Agents: reading only, only certain
+apps, and a time when its access ends. They hold for reading as well as for steps, stay
+when the agent connects again, and only narrow the settings for all agents: being on the
+list approves nothing. They are kept by the name the agent gives itself, so an agent that
+uses another name does not have them.
+
 No tool approves anything. The person clicks Allow for each app, which holds until that
 agent disconnects (a setting can extend their own "always allowed" apps to agents), and
 confirms every risky step, even when Skyfall is set to never ask them: sending, deleting,

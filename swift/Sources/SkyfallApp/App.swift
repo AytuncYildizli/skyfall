@@ -1199,8 +1199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Listen for coding agents, or stop.
     private func applyAgentSettings() {
-        // From here on only reading is allowed: a task that runs ends.
-        if settings.agents.access == .look { (driver as? RealSession)?.stopAgentTask() }
+        (driver as? RealSession)?.stopAgentTask(unlessAllowedBy: settings.agents)
         settings.agentsModel.apply(settings.agents) { [weak self] call in
             guard let self, let real = self.driver as? RealSession else {
                 return AgentReply("Skyfall is still starting.", isError: true)

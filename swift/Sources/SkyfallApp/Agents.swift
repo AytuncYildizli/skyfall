@@ -202,6 +202,7 @@ struct AgentsSections: View {
             )
         }
         .disabled(!agents.isOn)
+        if agents.isOn { AgentLimitsSection(agents: $agents, connected: model.connected.map(\.client)) }
         Section("Connect an agent") {
             Picker("Agent", selection: $setup) {
                 ForEach(AgentSetup.allCases, id: \.self) { Text($0.title).tag($0) }
