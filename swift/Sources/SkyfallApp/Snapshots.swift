@@ -64,6 +64,28 @@ enum Snapshots {
             to: dir, name: "model-decision-pointer"
         )
 
+        // The cursor: every style over the phases of an action and at the
+        // corner of the screen, then its Settings tab.
+        try render(cursorSheet(), to: dir, name: "cursor-styles")
+        for dark in [false, true] {
+            for style in CursorStyle.allCases {
+                var look = CursorLook()
+                look.style = style
+                try renderInWindow(
+                    Form { CursorSections(look: .constant(look)) }.formStyle(.grouped),
+                    size: NSSize(width: SettingsTab.width, height: SettingsTab.cursor.height), dark: dark,
+                    to: dir, name: "settings-cursor-\(style.rawValue)-\(dark ? "dark" : "light")"
+                )
+            }
+        }
+
+        try renderInWindow(
+            Form { CursorSections(look: .constant(CursorLook(tint: .orange, size: CursorLook.sizes.upperBound))) }
+                .formStyle(.grouped),
+            size: NSSize(width: SettingsTab.width, height: SettingsTab.cursor.height), dark: true,
+            to: dir, name: "settings-cursor-large"
+        )
+
         // The question about a new app, and the same action only shown.
         var permissionSnapshot = modelSnapshot
         permissionSnapshot.apply(.confirmDetails(ConfirmationDetails(
@@ -259,6 +281,36 @@ enum Snapshots {
             barAndCard(demo).frame(width: 1440, alignment: .center),
             to: dir, name: "composite-1440"
         )
+    }
+
+    @MainActor
+    private static func cursorSheet() -> some View {
+        let click = ProposedAction(
+            kind: .click, label: "New Folder", point: .zero, p: nil, needsConfirmation: false, stage: .rule)
+        let scroll = ProposedAction(
+            kind: .scroll, point: .zero, p: nil, needsConfirmation: false, stage: .rule, direction: .down)
+        let point = ProposedAction(
+            kind: .point, label: "Share", point: .zero, p: nil, needsConfirmation: false, stage: .rule)
+        let cells: [(ProposedAction, ActionPhase, CGPoint)] = [
+            (click, .proposed, CGPoint(x: 60, y: 50)), (click, .performing, CGPoint(x: 60, y: 50)),
+            (scroll, .performing, CGPoint(x: 60, y: 50)), (point, .proposed, CGPoint(x: 60, y: 50)),
+            (click, .proposed, CGPoint(x: 290, y: 125)),
+        ]
+        return VStack(spacing: 8) {
+            ForEach(CursorStyle.allCases, id: \.self) { style in
+                HStack(spacing: 8) {
+                    ForEach(cells.indices, id: \.self) { index in
+                        PointerPreviewView(
+                            action: cells[index].0, phase: cells[index].1, look: CursorLook(style: style),
+                            canvasPoint: cells[index].2
+                        )
+                        .frame(width: 300, height: 140)
+                        .border(.separator)
+                    }
+                }
+            }
+        }
+        .padding(16)
     }
 
     /// Three deterministic beats from one request, rendered from the live

@@ -8,6 +8,10 @@
 - **Menu commands:** saying the exact name of a command in the app's menus, such as
   "export as PDF" or "actual size", chooses it without opening the menu, moving
   the pointer or asking the model. Commands that delete or send still ask first.
+- **Skyfall's cursor:** a pointer with a tag now says what Skyfall is doing, such as
+  "Clicking" or "Typing", and "Click New Folder" while it only shows or asks. It
+  follows every step of a task, not only the first. Settings › Cursor
+  has two other styles (Ring, Glow), a color, a size and whether it glides.
 
 ## 0.2.7 — 2026-12-23
 

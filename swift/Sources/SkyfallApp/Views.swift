@@ -1300,6 +1300,7 @@ final class RippleStore: ObservableObject {
 
     @Published var marks: [Mark] = []
     @Published var expanded: Set<UUID> = []
+    @Published var look = CursorLook()
 
     func addRipple(at point: CGPoint, reduceMotion: Bool = false) {
         let mark = Mark(point: point)
@@ -1334,8 +1335,8 @@ struct RippleOverlayView: View {
                 ForEach(store.marks) { mark in
                     let grew = store.expanded.contains(mark.id)
                     Circle()
-                        .strokeBorder(Color.accentColor, lineWidth: 2.5)
-                        .frame(width: 26, height: 26)
+                        .strokeBorder(store.look.tint.color, lineWidth: 2.5)
+                        .frame(width: 26 * store.look.size, height: 26 * store.look.size)
                         .scaleEffect(reduceMotion ? 1 : (grew ? 2.4 : 1))
                         .opacity(grew ? 0 : 0.9)
                         .position(mark.point)
@@ -1349,53 +1350,70 @@ struct RippleOverlayView: View {
 
 // MARK: - Pointer preview
 
-/// The click-through pointer preview: a ring at the proposed point, labelled
-/// with the element label. A preview - nothing is clicked.
+/// Where an action is: only shown, being done, or done. The cursor's words
+/// follow it, so "Clicking" never stands beside a click that waits for a yes.
+public enum ActionPhase: Equatable {
+    case proposed, performing, performed
+}
+
+/// The click-through overlay: Skyfall's cursor at the action's point, or a
+/// banner for an action without one. It only draws; it never clicks.
 public struct PointerPreviewView: View {
     public var action: ProposedAction
-    /// Snapshot mode: place the ring at this canvas point instead of the
+    public var phase: ActionPhase
+    /// Snapshot mode: place the cursor at this canvas point instead of the
     /// action's screen point (the live panel uses the screen point).
-    public var canvasPoint: CGPoint? = nil
+    public var canvasPoint: CGPoint?
+    var look: CursorLook
+    /// The cursor glides between targets of one request, not across requests.
+    var requestID: String?
 
-    public init(action: ProposedAction, canvasPoint: CGPoint? = nil) {
+    init(
+        action: ProposedAction, phase: ActionPhase = .proposed, look: CursorLook = CursorLook(),
+        requestID: String? = nil, canvasPoint: CGPoint? = nil
+    ) {
         self.action = action
+        self.phase = phase
+        self.look = look
+        self.requestID = requestID
         self.canvasPoint = canvasPoint
+    }
+
+    /// What the overlay shows for a snapshot; nil keeps it off the screen.
+    static func content(of snapshot: SessionSnapshot, now: Date = Date()) -> (action: ProposedAction, phase: ActionPhase)? {
+        guard snapshot.isActive(now: now) else { return nil }
+        if let action = snapshot.performing {
+            switch snapshot.response {
+            case nil: return (action, .performing)
+            case .completed: return (action, .performed)
+            case .cancelled, .failed: return nil
+            }
+        }
+        return snapshot.proposedAction.map { ($0, .proposed) }
     }
 
     public var body: some View {
         GeometryReader { geo in
-            let point = canvasPoint ?? action.point
-                ?? CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             ZStack(alignment: .topLeading) {
                 Color.clear
                 switch action.kind {
-                case .click where action.point != nil:
-                    clickOverlay(point: point)
-                case .type where action.point != nil:
-                    LabelChipView(text: "type \"\(action.text ?? "")\"")
-                        .offset(x: point.x + 14, y: point.y - 13)
-                case .scroll where action.point != nil:
-                    scrollOverlay(point: point)
-                case .point where action.point != nil:
-                    pointOverlay(point: point)
-                case .highlight where action.point != nil:
-                    highlightOverlay(point: point)
                 case .answer, .decline, .ask:
                     // The card carries these; the overlay stays clear.
                     EmptyView()
-                default:
-                    // No screen point (open, press, and any point-less
-                    // kind like a plain "scroll down"): present as a
-                    // Skyfall notification banner at the top of the screen
-                    // instead of an ambiguous overlay at the center, so it
-                    // is clear the preview comes from Skyfall.
-                    VStack {
-                        SkyfallNotificationBanner(action: action)
-                            .id(notificationIdentity)
-                        Spacer()
+                case .click, .type, .scroll, .point, .highlight:
+                    if let target = action.point {
+                        let point = canvasPoint ?? target
+                        if action.kind == .highlight { highlight(at: point) }
+                        AgentCursorView(
+                            look: look, point: point, canvas: geo.size,
+                            words: CursorWords(action: action, phase: phase)
+                        )
+                        .id(requestID)
+                    } else {
+                        banner
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.top, 28)
+                case .open, .openURL, .key:
+                    banner
                 }
             }
             .accessibilityElement()
@@ -1404,20 +1422,16 @@ public struct PointerPreviewView: View {
         }
     }
 
-    @ViewBuilder
-    private func clickOverlay(point: CGPoint) -> some View {
-        ZStack {
-            Circle()
-                .strokeBorder(Color.accentColor, lineWidth: 3)
-                .frame(width: 52, height: 52)
-            Circle()
-                .fill(Color.accentColor.opacity(0.85))
-                .frame(width: 6, height: 6)
+    /// No screen point: a Skyfall banner at the top of the screen instead of
+    /// an ambiguous cursor in the middle.
+    private var banner: some View {
+        VStack {
+            SkyfallNotificationBanner(action: action)
+                .id(notificationIdentity)
+            Spacer()
         }
-        .position(x: point.x, y: point.y)
-
-        LabelChipView(text: action.label ?? action.visionTarget ?? "")
-            .offset(x: point.x + 34, y: point.y - 13)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 28)
     }
 
     /// Identity for the notification banner: a new proposal re-creates the
@@ -1427,46 +1441,21 @@ public struct PointerPreviewView: View {
         "\(action.kind)|\(action.label ?? "")|\(action.text ?? "")|\(action.keys ?? "")|\(action.app ?? "")"
     }
 
-    @ViewBuilder
-    private func scrollOverlay(point: CGPoint) -> some View {
-        Image(systemName: action.direction == .up ? "arrow.up" : "arrow.down")
-            .font(.system(size: 26, weight: .semibold))
-            .foregroundStyle(Color.accentColor)
-            .position(x: point.x, y: point.y)
-
-        LabelChipView(text: "scroll \(action.direction?.rawValue ?? "")")
-            .offset(x: point.x + 22, y: point.y - 11)
-    }
-
-    @ViewBuilder
-    private func pointOverlay(point: CGPoint) -> some View {
-        Circle()
-            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [6, 4]))
-            .frame(width: 52, height: 52)
-            .position(x: point.x, y: point.y)
-
-        LabelChipView(text: action.label ?? action.visionTarget ?? "")
-            .offset(x: point.x + 34, y: point.y - 13)
-    }
-
-    @ViewBuilder
-    private func highlightOverlay(point: CGPoint) -> some View {
+    private func highlight(at point: CGPoint) -> some View {
         let width = max(action.width ?? 80, 24)
         let height = max(action.height ?? 18, 12)
-        RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .strokeBorder(Color.accentColor, lineWidth: 2)
+        return RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .strokeBorder(look.tint.color, lineWidth: 2)
             .background(
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.18))
+                    .fill(look.tint.color.opacity(0.18))
             )
             .frame(width: width, height: height)
             .position(x: point.x + width / 2, y: point.y + height / 2)
-
-        LabelChipView(text: action.label ?? action.text ?? "")
-            .offset(x: point.x, y: point.y - 22)
     }
 
     private var pointerValue: String {
+        guard phase == .proposed else { return CursorWords(action: action, phase: phase).tag }
         switch action.kind {
         case .click:
             return "Proposed click on \(action.label ?? action.visionTarget ?? "target"), nothing is clicked"

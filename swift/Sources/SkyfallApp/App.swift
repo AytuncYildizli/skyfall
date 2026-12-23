@@ -1021,6 +1021,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onPolicyChange = { [weak self] policy in
             self?.requestPolicyChange(policy)
         }
+        panels.rippleStore.look = settings.cursor
+        settings.onCursorChange = { [weak self] look in
+            guard let self else { return }
+            self.panels.rippleStore.look = look
+            self.renderPanels(snapshot: self.store.snapshot)
+        }
         settings.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
         settings.onHoldToTalkChange = { [weak self] enabled in
             (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
@@ -1341,11 +1347,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         card.typing = bar.typing
         field.showError(snapshot.statusIsError ? snapshot.statusText : nil)
-        let pointer: PointerPreviewView?
-        if snapshot.isActive(), let action = snapshot.proposedAction {
-            pointer = PointerPreviewView(action: action)
-        } else {
-            pointer = nil
+        let pointer = PointerPreviewView.content(of: snapshot).map {
+            PointerPreviewView(
+                action: $0.action, phase: $0.phase, look: settings.cursor, requestID: snapshot.request?.id
+            )
         }
         let hasPointer = pointer != nil
         panels.update(

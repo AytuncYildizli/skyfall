@@ -8,7 +8,7 @@ import SwiftUI
 
 /// The tabs of the Settings window, in toolbar order.
 enum SettingsTab: CaseIterable {
-    case general, actions, voice, models, about
+    case general, actions, cursor, voice, models, about
 
     static let width: CGFloat = 540
 
@@ -16,6 +16,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return "General"
         case .actions: return "Actions"
+        case .cursor: return "Cursor"
         case .voice: return "Voice"
         case .models: return "Models"
         case .about: return "About"
@@ -26,6 +27,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .actions: return "cursorarrow.click.2"
+        case .cursor: return "cursorarrow.rays"
         case .voice: return "mic"
         case .models: return "cpu"
         case .about: return "info.circle"
@@ -36,6 +38,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return 470
         case .actions: return 470
+        case .cursor: return 545
         case .voice: return 540
         case .models: return 470
         case .about: return 410
@@ -66,6 +69,9 @@ final class SettingsController {
     var confirmRoutineActions = UserDefaults.standard.bool(forKey: "skyfall.confirmRoutineActions") {
         didSet { UserDefaults.standard.set(confirmRoutineActions, forKey: "skyfall.confirmRoutineActions") }
     }
+    var cursor = CursorLook.load() {
+        didSet { cursor.save() }
+    }
     var policy: ActingPolicy = LiveSettings().policy
     var demoMode = false
     var holdToTalk: Bool = VoiceSettings().holdToTalk {
@@ -90,6 +96,7 @@ final class SettingsController {
     var onMicToggle: ((Bool) -> Void)?
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
     var onPolicyChange: ((ActingPolicy) -> Void)?
+    var onCursorChange: ((CursorLook) -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onHoldToTalkChange: ((Bool) -> Void)?
     var onTypeShortcutChange: ((TypeShortcut) -> Void)?
@@ -177,6 +184,11 @@ final class SettingsController {
                 self.refresh()
             }),
             policy: Binding(get: { self.policy }, set: { self.onPolicyChange?($0) }),
+            cursor: Binding(get: { self.cursor }, set: {
+                self.cursor = $0
+                self.onCursorChange?($0)
+                self.refresh()
+            }),
             allowedApps: LiveSettings().allowedApps,
             onRemoveAllowedApp: { [weak self] bundleId in
                 LiveSettings().removeAllowedApp(bundleId: bundleId)
@@ -233,6 +245,7 @@ private struct SettingsPane: View {
     @Binding var confirmAppLaunches: Bool
     @Binding var confirmRoutineActions: Bool
     @Binding var policy: ActingPolicy
+    @Binding var cursor: CursorLook
     let allowedApps: [String: String]
     let onRemoveAllowedApp: (String) -> Void
     @Binding var checksForUpdates: Bool
@@ -270,6 +283,7 @@ private struct SettingsPane: View {
             switch tab {
             case .general: general
             case .actions: actions
+            case .cursor: CursorSections(look: $cursor)
             case .voice: voice
             case .models: models
             case .about: about
