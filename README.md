@@ -459,6 +459,7 @@ run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 | `bench_compare.py` | renders `bench/results/RESULTS.md` |
 | `make_speed_chart.py` | draws `docs/images/speed-comparison.png` from the speed JSONs |
 | `make_ui_demo.sh` | draws `docs/images/ui-demo.gif`, the README animation, from the app's own views |
+| `make_social_preview.sh` | draws `docs/images/social-preview.png`, the repository's social card; uploaded by hand |
 | `make_voice_wavs.sh` | regenerates the 540 voice fixtures |
 | `memguard.sh` | runs a command under a resident-memory limit (tree-aware) |
 | `lint_names.sh` | lint committed files for names and personal paths |
