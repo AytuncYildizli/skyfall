@@ -840,7 +840,7 @@ private struct OpenAICompatEndpointSection: View {
         } header: {
             Text("Local Model / OpenAI-Compatible Endpoint")
         } footer: {
-            Text("Presets switch instantly between Spark DeepSeek, OpenAI, xAI, or a custom endpoint. API keys are stored in macOS Keychain (io.github.aytuncyildizli.skyfall.api-key), never in UserDefaults. SKYFALL_API_BASE, SKYFALL_MODEL, and SKYFALL_API_KEY env vars override these values.")
+            Text("Presets switch instantly between Spark DeepSeek, OpenAI, xAI, or a custom endpoint. API keys are stored in macOS Keychain (com.aytunc.skyfall.api-key), never in UserDefaults. SKYFALL_API_BASE, SKYFALL_MODEL, and SKYFALL_API_KEY env vars override these values.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

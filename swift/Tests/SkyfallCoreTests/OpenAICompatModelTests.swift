@@ -106,7 +106,7 @@ final class OpenAICompatModelTests: XCTestCase {
     }
 
     func testPresetsAndKeychainResolution() {
-        XCTAssertEqual(APIKeyStore.service, "io.github.aytuncyildizli.skyfall.api-key")
+        XCTAssertEqual(APIKeyStore.service, "com.aytunc.skyfall.api-key")
 
         XCTAssertEqual(
             OpenAICompatPreset.matching(apiBase: "http://127.0.0.1:8891/v1", model: ""),

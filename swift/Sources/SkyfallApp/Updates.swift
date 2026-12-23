@@ -29,7 +29,7 @@ final class UpdateModel: ObservableObject {
         case failed(String)
     }
 
-    nonisolated static let repository = (owner: "PycKamil", name: "skyfall")
+    nonisolated static let repository = (owner: "AytuncYildizli", name: "skyfall")
     static let checksKey = "skyfall.checksForUpdates"
 
     @Published private(set) var state: State = .idle

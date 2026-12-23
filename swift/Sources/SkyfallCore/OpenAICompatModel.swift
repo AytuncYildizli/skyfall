@@ -189,7 +189,7 @@ public enum OpenAICompatPreset: String, CaseIterable, Identifiable, Sendable {
 // ---------------------------------------------------------------------------
 
 public enum APIKeyStore {
-    public static let service = "io.github.aytuncyildizli.skyfall.api-key"
+    public static let service = "com.aytunc.skyfall.api-key"
     private static let account = "skyfall"
 
     public static func save(_ key: String) throws {
