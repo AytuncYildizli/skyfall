@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SkyfallCore
 @testable import SkyfallSession
@@ -91,6 +92,30 @@ import Testing
         try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .cancelled)
         try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("After a pause the plan goes on from what the user did")
+    func plansOnFromTheUsersStep() async throws {
+        let (harness, _) = try harness(payload: "Fresh milk")
+        harness.driver.clickedControlProvider = { _ in "New Note" }
+        let seen = Mutex<[String]>([])
+        harness.driver.screenFollowUpProvider = { _, history in
+            seen.withLock { $0 = history }
+            return .complete
+        }
+        harness.driver.holdForTyping(true)
+        harness.driver.submitRequest("Make me a note that says fresh milk")
+        try await harness.collector.waitUntil(timeout: 15) {
+            $0.contains { if case .livePaused(.some) = $0 { true } else { false } }
+        }
+        harness.driver.holdForTyping(false)
+        harness.tap.firePhysical(type: .leftMouseDown)
+        harness.driver.waitForUserSteps()
+        harness.session.resumeLiveRequest()
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(seen.withLock { $0 } == ["click New Note"])
         #expect(!harness.postedAnything())
     }
 

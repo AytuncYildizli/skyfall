@@ -54,10 +54,12 @@ final class SettingsController {
         didSet { UserDefaults.standard.set(threshold, forKey: "skyfall.confidenceThreshold") }
     }
     var micEnabled: Bool = true
+    var onSpeakRepliesChange: (() -> Void)?
     var speakReplies: Bool = VoiceSettings().speakReplies {
         didSet {
             var settings = VoiceSettings()
             settings.speakReplies = speakReplies
+            if speakReplies != oldValue { onSpeakRepliesChange?() }
         }
     }
     var confirmAppLaunches = UserDefaults.standard.bool(forKey: "skyfall.confirmAppLaunches") {

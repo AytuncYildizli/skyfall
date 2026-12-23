@@ -433,6 +433,31 @@ lifetime; silero's 300 ms threshold trades ~100 ms of endpoint latency against f
 utterances ("stop" is ~250 ms of speech); noisy 10 dB-SNR exact match (80 %) is the weakest number in the
 stack and the one the echo/barge-in work will stress first.
 
+## Early transcripts for planning ahead (2026-12-23, M4 Pro)
+
+Planning ahead only pays when the early text equals the final transcript. Three
+streaming models were compared with one extra Parakeet decode at the pause.
+
+| early text from | clips | equals the final transcript |
+|---|---:|---:|
+| streaming NeMo CTC, 80 ms | 540 | 6 % |
+| streaming zipformer, 20M | 540 | 8 % |
+| streaming Kroko | 540 | 11 % |
+| Parakeet at the pause | 270 (clean, pink, hum) | 89 % (92 / 82 / 92 %) |
+
+The streaming models mostly lacked the last word when the utterance closed: they
+need more audio after it than the 300 ms there are. They were given no extra
+silence, so this does not measure their accuracy as such. None was adopted.
+
+`PauseDetector` hears the pause about 100 ms after the speech, the decode takes
+50-90 ms. With partials every second, as in the app, a plan made ahead could be
+used in 14 of 16 paced clips (0 before) and 41 of 62 natural ones (0 before).
+The gain is small: rules decide most of these requests in 2 ms anyway. Two
+clips the model decided finished 69 and 177 ms sooner; the median of the rest
+did not change.
+
+    skyfall-voice-bench pause --noises pink --every 2
+
 ## Finish checklist
 
 - `swift build -c release` after touching every source file: **0 warnings**.

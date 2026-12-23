@@ -253,6 +253,13 @@ answer. The exception is an explicit "click the …" that the router declines:
 it still gets the click route's turn, and a point found on the screenshot that
 way always needs a confirmation.
 
+Before the model is asked for a point, the screenshot's text is read on the
+device (`ScreenText.swift`). When exactly one line of the front window says what
+was asked for and nothing else, that line is the target.
+
+A request is first reduced to what the speaker settled on: "open Safari, actually
+open Notes" becomes "open Notes" (`Corrections.swift`).
+
 The decide prompt addresses 51 elements. On larger screens
 `screenCandidates` ranks what it shows by label match (stems and common
 synonyms) and keeps text fields in reach; when the click route finds nothing
@@ -281,7 +288,10 @@ shows a password or permission prompt no step is performed (`SystemPrompts`).
 right before it is posted: a target that moved is followed when its match is
 unique, and the step stops when it is not. After a step the loop waits for the
 app's notifications to pause (and for a web page to load), then plans the next
-one (`NextStep.swift`). The planner splits the request into parts, settles
+one (`NextStep.swift`). A mouse click is refused while another app's window
+covers the place. The names of the controls the user clicks during a pause join
+the history of steps, so that Resume goes on from there; keys are not recorded.
+The planner splits the request into parts, settles
 by rule what the steps done already cover, and gives the model the open part
 with the same decide prompt a click uses; text is only typed if the request
 contains it, and into the field the request names (`FieldText.swift`). The

@@ -80,7 +80,8 @@ public func act(
         model: modelPath, litertLib: litertLib, dispatchDir: dispatchDir
     )
     var decisions: [Decision] = []
-    for task in tasks {
+    for spoken in tasks {
+        let task = withoutCorrectedPart(spoken)
         decisions.append(
             try cascadeRun(
                 ActArgs(
@@ -189,7 +190,7 @@ public func printDecision(_ decision: Decision) {
         value.map { String(format: "%.1f ms", $0) } ?? "—"
     }
     print(
-        "Timings: load \(opt(decision.timings.loadMs)) · ax walk \(opt(decision.timings.axWalkMs)) · rule \(opt(decision.timings.ruleMs)) · prepare \(opt(decision.timings.prepareMs)) · route \(opt(decision.timings.routeMs)) · decide \(opt(decision.timings.decideMs)) · safety \(opt(decision.timings.safetyMs)) · verify \(opt(decision.timings.verifyMs)) · capture \(opt(decision.timings.captureMs)) · ground \(opt(decision.timings.groundMs)) · answer \(opt(decision.timings.answerMs)) · total \(String(format: "%.1f", decision.timings.totalMs)) ms"
+        "Timings: load \(opt(decision.timings.loadMs)) · ax walk \(opt(decision.timings.axWalkMs)) · rule \(opt(decision.timings.ruleMs)) · prepare \(opt(decision.timings.prepareMs)) · route \(opt(decision.timings.routeMs)) · decide \(opt(decision.timings.decideMs)) · safety \(opt(decision.timings.safetyMs)) · verify \(opt(decision.timings.verifyMs)) · capture \(opt(decision.timings.captureMs)) · read text \(opt(decision.timings.readTextMs)) · ground \(opt(decision.timings.groundMs)) · answer \(opt(decision.timings.answerMs)) · total \(String(format: "%.1f", decision.timings.totalMs)) ms"
     )
     print("Preview only — no input sent.")
 }

@@ -59,6 +59,8 @@ final class ActiveRequest: @unchecked Sendable {
     /// the next step from the original request.
     var screenFollowUp = false
     var performedSummaries: [String] = []
+    /// What the user did while the plan was paused, worded like the history.
+    var userSteps: [String] = []
     var lastActionSignature: String?
     var lastAction: PlannedAction?
     /// Whether the screen reacted to the last step; nil when not checked.
@@ -403,6 +405,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Tests: fixed target chip instead of reading the frontmost app.
     public var targetOverride: TargetInfo?
     /// Tests: the request before this one, instead of the recorded decision.
+    /// Names the app that covers a point (tests).
+    public var coveringAppProvider: (@Sendable (CGPoint) -> String?)?
+    /// Names the control the user clicked (tests).
+    public var clickedControlProvider: (@Sendable (CGPoint) -> String?)?
     public var previousRequestOverride: FollowUpContext?
     /// Tests: a scripted decision for a continuation request ("add 2 and 2").
     public var followUpDecisionProvider: (@Sendable (String) async -> Decision?)?
@@ -454,6 +460,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var request: ActiveRequest?
     /// Typed while another request ran; starts as soon as that one has ended.
     private var nextRequest: String?
+    private var replyEcho = ReplyEcho()
+    /// When the voice detector last noticed someone starting to speak.
+    private var speechBeganMs: Double?
+    private let takeoverQueue = DispatchQueue(label: "skyfall.takeover")
     /// The person types over a running request: no step may post input, which
     /// would land in the text field.
     private var heldForTyping = false
@@ -711,6 +721,27 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// The voice reads `text` aloud from now on.
+    public func replyStarted(_ text: String) {
+        withLock { replyEcho.started(text, atMs: uptimeMs()) }
+    }
+
+    public func replyEnded() {
+        withLock { replyEcho.ended(atMs: uptimeMs()) }
+    }
+
+    /// "Speak replies" was switched: the microphone has to start again, with
+    /// or without taking the Mac's own sound out.
+    public func speakRepliesChanged() {
+        let old = withLock { () -> MicSource? in
+            defer { mic = nil }
+            return mic
+        }
+        guard let old else { return }
+        old.stop()
+        Task { await startMic() }
+    }
+
     public func setHoldToTalkPressed(_ pressed: Bool) {
         guard voiceSettings.holdToTalk else { return }
         let changed = withLock { () -> Bool in
@@ -932,6 +963,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return $0.executionGeneration
         }
         guard let generation = canResume else { return }
+        adoptUserSteps(active)
         send(.livePaused(nil))
         send(.state(.acting))
         send(.statusText("Resumed"))
@@ -1022,7 +1054,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.state(.micMuted))
             return
         }
-        let mic = MicSource()
+        let mic = MicSource(cancelsEcho: voiceSettings.speakReplies)
         mic.onChunk = { [weak self] samples, rms in
             self?.handleMic(samples: samples, rms: rms)
         }
@@ -1089,13 +1121,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 prefetchTree()
                 withLock {
                     lastSpeakingMs = uptimeMs()
+                    speechBeganMs = lastSpeakingMs
                     if heldFragment != nil {
                         heldFragment?.speechResumed = true
                     }
                 }
             }
-        case .partial(let text, let decodeMs, let startedAt):
-            handleDecodedPartial(text, decodeMs: decodeMs, started: startedAt)
+        case .partial(let text, let decodeMs, let startedAt, let settled):
+            handleDecodedPartial(text, decodeMs: decodeMs, started: startedAt, settled: settled)
         case .endpoint(let start, let end):
             let now = uptimeMs()
             withLock {
@@ -1138,7 +1171,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// Stability detection, the speculation gate and the early endpoint, from
     /// one decoded partial transcript (the mic cadence or the test seam).
-    func handleDecodedPartial(_ text: String, decodeMs: Double, started: Double) {
+    func handleDecodedPartial(_ text: String, decodeMs: Double, started: Double, settled: Bool = false) {
+        if heardWhileReplying(text) != .user { return }
         var stable = false
         withLock {
             if timeline == nil {
@@ -1164,7 +1198,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     timeline.speculation = "cancelled"
                 }
             }
-            stable = samePartialCount >= 2
+            stable = samePartialCount >= 2 || (settled && !normalized.isEmpty)
             if stable { timeline.noteStable(at: at) }
         }
         // A held fragment keeps showing as the live transcript until it is
@@ -1177,10 +1211,24 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // Speculate and close early only on a complete request: a stable
         // fragment ("open calculator") of a longer one must not decide, and
         // a filler-only partial never does (round 10b item 1).
-        guard isCompleteRequest(text), !RequestGate.isFiller(text) else { return }
+        guard isCompleteRequest(Self.settledRequest(text)), !SkyfallCore.endsInCorrection(text),
+            !RequestGate.isFiller(text)
+        else { return }
 
         if speculativeDecide { startSpeculativeDecision(text: text) }
         if earlyEndpoint { closeEndpointEarly() }
+    }
+
+    private func heardWhileReplying(_ text: String) -> ReplyEcho.Heard {
+        withLock { replyEcho.judge(text, speechBeganMs: speechBeganMs ?? uptimeMs()) }
+    }
+
+    /// The request in what was said: without the fillers before it and
+    /// without what the speaker took back.
+    private static func settledRequest(_ spoken: String) -> String {
+        SkyfallCore.withoutCorrectedPart(
+            RequestGate.stripPreamble(SkyfallCore.leadingCorrection(spoken) ?? spoken)
+        )
     }
 
     /// Begin one background cascade when the partial is stable. A later
@@ -1188,7 +1236,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func startSpeculativeDecision(text spoken: String) {
         // The final is submitted with its leading filler stripped; key the
         // speculation on the same text so "okay open safari" can hit.
-        let text = RequestGate.stripPreamble(spoken)
+        let text = Self.settledRequest(spoken)
         let normalized = SkyfallVoice.normalizeText(text)
         guard !normalized.isEmpty else { return }
         // Never speculate on filler-only partials (round 10b item 1).
@@ -1420,6 +1468,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return true
         }
         if collecting { return }
+        switch heardWhileReplying(trimmed) {
+        case .user: break
+        case .echo:
+            vadDebugLog("final: own reply heard, dropped")
+            withLock { sealTimelineLocked(reason: "own-reply") }
+            return
+        case .stopOverEcho:
+            processDecodedFinal("Stop.", decodeMs: decodeMs, started: started)
+            return
+        }
         vadDebugLog("segment decode \(Int(decodeMs)) ms: \(trimmed.prefix(40))")
         withLock {
             timeline?.noteFinal(
@@ -1433,6 +1491,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         let display = SkyfallCore.redactIfSecureSpeech(trimmed, spoken: true)
         send(.transcriptFinal(display))
+        // "No, click Print instead", over a question or a running plan: that
+        // one ends and the new one starts, with its own confirmation.
+        if withLock({ request != nil }), display != SkyfallCore.PASSWORD_REDACTION,
+            let rest = SkyfallCore.leadingCorrection(trimmed) {
+            let wanted = SkyfallCore.withoutCorrectedPart(rest)
+            if isCompleteRequest(wanted), !RequestGate.isStop(wanted), !RequestGate.isFragment(wanted) {
+                replaceRequest(wanted)
+                return
+            }
+        }
         let spoken = trimmed.lowercased().trimmingCharacters(in: .punctuationCharacters)
         if let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) {
             if RequestGate.isNegative(spoken) {
@@ -1530,14 +1598,18 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             return held.text + " " + text
         }
-        let stripped = RequestGate.stripPreamble(joined)
+        let stripped = Self.settledRequest(joined)
+        if stripped != joined, RequestGate.isStop(stripped) {
+            withLock { sealTimelineLocked(reason: "called-off") }
+            return
+        }
         if RequestGate.isFiller(stripped) {
             vadDebugLog("final: filler dropped (\(stripped))")
             return
         }
         // "The Owala cup" is no whole request, but it is a whole answer.
         let answers = withLock { pendingChoice != nil } && namesChoice(stripped)
-        if !answers, RequestGate.isFragment(stripped) {
+        if !answers, RequestGate.isFragment(stripped) || SkyfallCore.endsInCorrection(stripped) {
             holdFragment(stripped)
             return
         }
@@ -1654,7 +1726,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if yes, choosing {
             send(.statusText("Say the name next to the one you mean."))
         } else if yes, let label {
-            submitRequest("click \(label)")
+            submitRequest("click \(label)", asWritten: true)
         } else {
             let reply = yes
                 ? "Say the whole request again, for example \u{201C}open Safari\u{201D}."
@@ -1707,10 +1779,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// executing it or asking for confirmation (the onboarding practice
     /// request — its window is frontmost, so there is no real target app to
     /// act in, and the step promises nothing is executed).
-    public func submitRequest(_ text: String, previewOnly: Bool = false) {
-        let trimmed = SkyfallCore.CustomWords.apply(
-            text.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+    /// `asWritten`: Skyfall put the request together from a control's name, which
+    /// may contain any words; nobody corrected themselves in it.
+    public func submitRequest(_ text: String, previewOnly: Bool = false, asWritten: Bool = false) {
+        let given = SkyfallCore.CustomWords.apply(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmed = asWritten ? given : SkyfallCore.withoutCorrectedPart(given)
+        // "Open Notes, actually never mind."
+        if trimmed != given, RequestGate.isStop(trimmed) { return }
         guard !trimmed.isEmpty else { return }
         guard let (active, speculative) = withLock({ () -> (ActiveRequest, SpeculativeJob?)? in
             if request != nil { return nil }
@@ -2239,8 +2314,60 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         guard event.isPhysicalTakeoverInput else { return }
         if isRestOfConfirmingClick(event, active: active) { return }
+        // Also the click that pauses the plan is something the user did.
+        if event.type == .leftMouseDown { noteUserClick(at: event.location, active: active) }
         if event.type == .mouseMoved, !isDeliberateMovement(event) { return }
         pause(active, reason: "you took over", event: event)
+    }
+
+    /// Remember what the user clicks while they have control: the plan goes on
+    /// from there. Keys are never recorded. Off the tap's thread, which must
+    /// not wait for another app.
+    private func noteUserClick(at point: CGPoint, active: ActiveRequest) {
+        guard active.withLock({ $0.executing || $0.paused }) else { return }
+        takeoverQueue.async { [weak self] in
+            guard let self else { return }
+            let live = screenProbeOverride == nil && treeFileOverride == nil
+            guard let name = clickedControlProvider?(point)
+                ?? (live ? AXActions.clickedControl(at: point, ownPid: ownPid) : nil)
+            else { return }
+            active.withLock { $0.userSteps.append("click \(name)") }
+        }
+    }
+
+    /// Until the clicks noticed so far are looked up (tests).
+    func waitForUserSteps() { takeoverQueue.sync {} }
+
+    var isSpeculating: Bool { withLock { speculativeJob != nil } }
+
+    /// Take over what the user did during the pause. A step they did
+    /// themselves is not done again, and a plan that follows the screen looks
+    /// at it again instead of going on with steps for the old one.
+    private func adoptUserSteps(_ active: ActiveRequest) {
+        let front = liveFrontApp()
+        active.withLock {
+            var steps = $0.userSteps
+            $0.userSteps = []
+            if $0.screenFollowUp, let front, front.pid > 0, front.pid != ownPid, $0.expectedPid > 0,
+                front.pid != $0.expectedPid {
+                steps.append("open \(front.name)")
+                $0.expectedAppName = front.name
+                $0.expectedPid = front.pid
+            }
+            guard !steps.isEmpty else { return }
+            $0.performedSummaries += steps
+            if $0.screenFollowUp {
+                $0.plan = []
+                $0.planIndex = 0
+                $0.continuationText = nil
+                $0.approvedIndex = nil
+                $0.lastActionSignature = nil
+                $0.lastStepChanged = nil
+            } else if $0.planIndex < $0.plan.count, case .click(let element, _, _) = $0.plan[$0.planIndex],
+                steps.contains("click \(element.label)") {
+                $0.planIndex += 1
+            }
+        }
     }
 
     /// Pause an executing plan and release every held input.
@@ -2923,6 +3050,18 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return nil
     }
 
+    /// A real click lands on whatever is on top. Pressing through
+    /// Accessibility does not, so this is asked only before a click.
+    private func coveredRefusal(_ point: CGPoint, pid: Int32, element: Element?) -> LivePostResult? {
+        let live = screenProbeOverride == nil && pid > 0
+        guard let app = coveringAppProvider?(point)
+            ?? (live ? AXActions.appCovering(point, pid: pid_t(pid), element: element, ownPid: ownPid) : nil)
+        else { return nil }
+        return LivePostResult(
+            ok: false, message: "\(app) covers the place to click. Move its window aside, then ask again."
+        )
+    }
+
     private func performLiveAction(
         _ action: PlannedAction, active: ActiveRequest
     ) async -> LivePostResult {
@@ -2949,6 +3088,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
+            if let refusal = coveredRefusal(point, pid: pid, element: element) { return refusal }
             input.click(at: point)
             return LivePostResult(ok: true, message: "clicked")
         case .clickPoint(let x, let y, let target):
@@ -2960,6 +3100,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
+            if let refusal = coveredRefusal(point, pid: pid, element: nil) { return refusal }
             input.click(at: point)
             return LivePostResult(ok: true, message: "clicked")
         case .press(let combo):
@@ -2974,7 +3115,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             if let into {
                 let c = Self.center(into)
-                input.click(at: CGPoint(x: c.x, y: c.y))
+                let point = CGPoint(x: c.x, y: c.y)
+                if let refusal = coveredRefusal(point, pid: pid, element: into) { return refusal }
+                input.click(at: point)
             }
             input.postText(text)
             return LivePostResult(ok: true, message: "typed")
