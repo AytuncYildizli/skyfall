@@ -843,6 +843,8 @@ final class LiveHarness: @unchecked Sendable {
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .completed)
         #expect(harness.postedAnything())
+        // The history says who let it through.
+        #expect(harness.log.entries().map(\.confirmed) == [.click])
     }
 
     @Test("Nothing is clicked while macOS asks for a password or a permission")
@@ -1156,6 +1158,7 @@ final class LiveHarness: @unchecked Sendable {
         let rows = harness.log.entries()
         #expect(rows.contains { $0.request == "Search" && $0.app == "Skyfall Fixture" && $0.result == "done" })
         #expect(rows.contains { $0.target == "Search" })
+        #expect(rows.allSatisfy { $0.confirmed == nil })
     }
 
     @Test("Opening an app skips unnecessary screen verification")

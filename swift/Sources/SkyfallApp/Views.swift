@@ -1046,7 +1046,7 @@ private struct HardwareConfirmControl: NSViewRepresentable {
         view.title = title
         view.prominent = prominent
         view.setAccessibilityLabel(label)
-        view.setAccessibilityHelp("Needs a physical click")
+        view.setAccessibilityHelp("Needs a real mouse or trackpad click. With VoiceOver, move the mouse here first.")
         view.onConfirm = action
         view.needsDisplay = true
     }
@@ -1072,6 +1072,9 @@ final class HardwareConfirmNSView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        // A plain view is left out unless it says so: VoiceOver could not find
+        // the button.
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityEnabled(true)
     }

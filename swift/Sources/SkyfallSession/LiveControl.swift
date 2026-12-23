@@ -25,11 +25,20 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
     /// The input event behind a pause or stop, when one triggered it
     /// (e.g. "mouseMoved @ (812, 443) src=2"). Diagnostics only.
     public var event: String?
+    /// How the person confirmed this very step; nil when it was not asked.
+    public var confirmed: Confirmation?
+
+    public enum Confirmation: String, Codable, Sendable {
+        /// The Confirm button, by hand.
+        case click
+        /// A spoken or typed yes.
+        case yes
+    }
 
     public init(
         timestamp: Date = Date(), request: String, action: String,
         target: String? = nil, app: String? = nil, result: String,
-        event: String? = nil
+        event: String? = nil, confirmed: Confirmation? = nil
     ) {
         self.timestamp = timestamp
         self.request = request
@@ -38,6 +47,7 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
         self.app = app
         self.result = result
         self.event = event
+        self.confirmed = confirmed
     }
 }
 

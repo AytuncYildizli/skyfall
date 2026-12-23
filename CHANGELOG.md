@@ -28,6 +28,9 @@
   the menu bar menu says so too.
 - **One Skyfall at a time:** a second copy, also of another version, says that Skyfall
   is already running and quits. Two copies would both listen and click.
+- **History says what you confirmed:** a step you approved shows whether it was by click
+  or by a yes.
+- **Fix:** VoiceOver finds the Confirm and Allow buttons. They still need a real click.
 - **Fix:** "type amazon.com in the search field and press Return" typed and then
   stopped. A key asked for after another step is now pressed.
 - **Fix:** pressing Tab was shown as "T".

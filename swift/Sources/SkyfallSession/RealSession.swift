@@ -64,6 +64,7 @@ final class ActiveRequest: @unchecked Sendable {
     /// the same click separately, before or after.
     var reportedClickMs: Double?
     var approvedIndex: Int?
+    var approvedBy: ActionLogEntry.Confirmation?
     /// When a click confirmed the plan, until something else is confirmed:
     /// its release and the hand leaving the button are not a takeover.
     var confirmedByClickAtMs: Double?
@@ -1042,6 +1043,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.permissionApp = nil
             } else {
                 $0.approvedIndex = $0.planIndex
+                $0.approvedBy = byClick ? .click : .yes
             }
             $0.confirmationGeneration += 1
             if byClick {
@@ -3077,6 +3079,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             )
             let prefConfirm = flagged.needs || livePrefRequiresConfirmation(action)
             let approved = active.withLock { $0.approvedIndex == index }
+            let confirmed = approved ? active.withLock { $0.approvedBy } : nil
             if confirms(active), !approved, irreversible || prefConfirm {
                 let details = liveConfirmationDetails(action, appName: expectedName)
                 active.withLock {
@@ -3175,19 +3178,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
             }
             if afterPost.generation != generation {
-                logLiveAction(action, active: active, appName: expectedName, result: afterPost.cancelled ? "stopped" : "paused")
+                logLiveAction(action, active: active, appName: expectedName, result: afterPost.cancelled ? "stopped" : "paused", confirmed: confirmed)
                 return afterPost.cancelled ? .stopped : .superseded
             }
             if afterPost.cancelled {
-                logLiveAction(action, active: active, appName: expectedName, result: "stopped")
+                logLiveAction(action, active: active, appName: expectedName, result: "stopped", confirmed: confirmed)
                 return .stopped
             }
             if afterPost.paused {
-                logLiveAction(action, active: active, appName: expectedName, result: "paused")
+                logLiveAction(action, active: active, appName: expectedName, result: "paused", confirmed: confirmed)
                 return .paused
             }
             if !result.ok {
-                logLiveAction(action, active: active, appName: expectedName, result: "failed: \(result.message)")
+                logLiveAction(action, active: active, appName: expectedName, result: "failed: \(result.message)", confirmed: confirmed)
                 return .failed(result.message)
             }
             offerUndo(after: action, active: active, appName: expectedName)
@@ -3208,7 +3211,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
                 }
                 let result = after.cancelled ? "stopped" : (after.paused ? "paused" : "superseded")
-                logLiveAction(action, active: active, appName: expectedName, result: result)
+                logLiveAction(action, active: active, appName: expectedName, result: result, confirmed: confirmed)
                 if after.generation != generation { return .superseded }
                 if after.cancelled { return .stopped }
                 if after.paused { return .paused }
@@ -3229,7 +3232,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 active.withLock { $0.lastStepChanged = changed }
                 logLiveAction(
                     action, active: active, appName: expectedName,
-                    result: changed == false ? "done (no visible change)" : "done"
+                    result: changed == false ? "done (no visible change)" : "done", confirmed: confirmed
                 )
             }
         }
@@ -3710,7 +3713,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func logLiveAction(
-        _ action: PlannedAction, active: ActiveRequest, appName: String?, result: String
+        _ action: PlannedAction, active: ActiveRequest, appName: String?, result: String,
+        confirmed: ActionLogEntry.Confirmation?
     ) {
         let target: String?
         switch action {
@@ -3742,7 +3746,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         actionLog.record(ActionLogEntry(
             request: active.loggedText, action: loggedAction,
-            target: target, app: appName, result: result
+            target: target, app: appName, result: result, confirmed: confirmed
         ))
     }
 
