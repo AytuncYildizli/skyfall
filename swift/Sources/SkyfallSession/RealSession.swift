@@ -445,6 +445,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         get { withLock { pointingValue } }
         set { withLock { pointingValue = newValue } }
     }
+    /// After "Hey Skyfall" alone, how long the request may take to begin.
+    public var wakeWindowMs: Double = 8000
     /// Finds the control under the mouse, and says where the mouse is (tests).
     public var pointedControlProvider: (@Sendable (CGPoint) -> PointedControl?)?
     public var pointerProvider: (@Sendable () -> CGPoint?)?
@@ -502,6 +504,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Typed while another request ran; starts as soon as that one has ended.
     private var nextRequest: String?
     private var replyEcho = ReplyEcho()
+    /// Until then speech needs no wake phrase.
+    private var awakeUntilMs: Double = 0
+    private var questionAskedMs: Double = 0
     /// The coding agent whose request is running. Has a lock of its own:
     /// `send` is also called with `lock` held.
     private let agentBox = AgentBox()
@@ -768,6 +773,47 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         withLock { holdToTalkPressed = false }
         if activation == .holdToTalk {
             send(.statusText("Hold ⌥Space to talk"))
+        }
+        stayAwake(forMs: 0)
+    }
+
+    // MARK: Wake phrase
+
+    /// What of `text` is meant for Skyfall; nil for talk in the room. Without
+    /// the phrase that is a call to stop, the answer to an open question, the
+    /// rest of a sentence, and what follows shortly after the phrase.
+    private func addressed(_ text: String) -> String? {
+        guard voiceSettings.activation == .wakePhrase else { return text }
+        if let rest = afterWakePhrase(text, nameAlone: voiceSettings.wakesOnNameAlone) { return rest }
+        let now = uptimeMs()
+        let (awake, joining, active, asked, choosing) = withLock {
+            // It counts when they began: a long request may outlast the time.
+            (min(speechBeganMs ?? now, now) < awakeUntilMs, heldFragment != nil, request,
+             pendingAsk != nil && now - questionAskedMs < 30_000, pendingChoice != nil)
+        }
+        if awake || joining { return text }
+        // Also with nothing running: a reply may be read aloud.
+        if RequestGate.isStop(text) { return text }
+        let confirming = active?.withLock { $0.pendingConfirm } ?? false
+        if confirming || asked {
+            // Only a no: "no, open the window" said in the room must not
+            // start something else.
+            if RequestGate.isNegative(text) { return RequestGate.tokens(text).count <= 4 ? "No." : nil }
+            if RequestGate.isAnswer(text) || RequestGate.isGoAhead(text) { return text }
+        }
+        return asked && choosing && namesChoice(text) ? text : nil
+    }
+
+    /// Listen without the phrase for a while; 0 ends that.
+    private func stayAwake(forMs duration: Double) {
+        let until = duration > 0 ? uptimeMs() + duration : 0
+        withLock { awakeUntilMs = until }
+        send(.awaitsPhrase(voiceSettings.activation == .wakePhrase && duration <= 0))
+        guard duration > 0 else { return }
+        Task.detached { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000))
+            guard let self, withLock({ self.awakeUntilMs }) == until else { return }
+            stayAwake(forMs: 0)
         }
     }
 
@@ -1122,6 +1168,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         withLock { self.mic = mic }
         send(.state(.listening))
+        stayAwake(forMs: 0)
     }
 
     /// Load the voice session once; false when the assets are missing.
@@ -1173,7 +1220,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         switch event {
         case .activity(let speaking):
             if speaking {
-                prefetchTree()
+                // Not for every word said in the room.
+                if voiceSettings.activation != .wakePhrase || withLock({ awakeUntilMs }) > uptimeMs() { prefetchTree() }
                 withLock {
                     lastSpeakingMs = uptimeMs()
                     speechBeganMs = lastSpeakingMs
@@ -1231,6 +1279,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// one decoded partial transcript (the mic cadence or the test seam).
     func handleDecodedPartial(_ text: String, decodeMs: Double, started: Double, settled: Bool = false) {
         if heardWhileReplying(text) != .user { return }
+        guard let forUs = addressed(text) else { return }
+        // The phrase was just said: read the screen while the rest comes.
+        if forUs != text, withLock({ lastPartialText == nil }) { prefetchTree() }
+        let text = forUs.isEmpty ? text : forUs
         var stable = false
         withLock {
             if timeline == nil {
@@ -1269,7 +1321,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // Speculate and close early only on a complete request: a stable
         // fragment ("open calculator") of a longer one must not decide, and
         // a filler-only partial never does (round 10b item 1).
-        guard isCompleteRequest(Self.settledRequest(text)), !SkyfallCore.endsInCorrection(text),
+        guard !forUs.isEmpty, isCompleteRequest(Self.settledRequest(text)), !SkyfallCore.endsInCorrection(text),
             !RequestGate.isFiller(text)
         else { return }
 
@@ -1538,6 +1590,24 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             processDecodedFinal("Stop.", decodeMs: decodeMs, started: started)
             return
         }
+        guard let forUs = addressed(trimmed) else {
+            vadDebugLog("final: no wake phrase, dropped")
+            withLock {
+                sealTimelineLocked(reason: "no-wake-phrase")
+                (lastPartialText, samePartialCount, earlyEndpointTriggered) = (nil, 0, false)
+            }
+            return
+        }
+        if forUs.isEmpty {
+            send(.transcriptFinal(trimmed))
+            withLock { sealTimelineLocked(reason: "wake-phrase") }
+            stayAwake(forMs: wakeWindowMs)
+            return
+        }
+        handleFinal(forUs, decodeMs: decodeMs, started: started)
+    }
+
+    private func handleFinal(_ trimmed: String, decodeMs: Double, started: Double) {
         vadDebugLog("segment decode \(Int(decodeMs)) ms: \(trimmed.prefix(40))")
         withLock {
             timeline?.noteFinal(
@@ -1569,10 +1639,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             // Affirmative confirmations: single words from the answer set,
             // plus common multi-word phrases.
-            let affirmativePhrases: Set<String> = ["do it", "go ahead", "go for it", "sounds good", "looks good"]
             let toks = RequestGate.tokens(spoken)
             let isAffirmative = (!toks.isEmpty && toks.allSatisfy { RequestGate.answerWords.contains($0) })
-                || affirmativePhrases.contains(spoken)
+                || RequestGate.isGoAhead(spoken)
             if isAffirmative {
                 _ = confirmPendingRequestByVoice()
                 return
@@ -1810,6 +1879,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// not a new request (round 10b item 1).
     private func noteQuestion(_ question: String, label: String?, goal: String, history: [String]) {
         withLock {
+            questionAskedMs = uptimeMs()
             pendingAsk = question
             pendingAskLabel = label.flatMap { question.hasPrefix("Did you mean \($0)?") ? $0 : nil }
             pendingChoice = twinLabel(inQuestion: question).map {
@@ -2019,6 +2089,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // its Stop button after the request is over.
         let listening = withLock { micEnabled && mic != nil }
         send(.state(listening ? .listening : .micMuted))
+        // An agent's request is no conversation with the person.
+        if voiceSettings.activation == .wakePhrase {
+            stayAwake(forMs: active.agent == nil ? voiceSettings.staysAwakeSeconds * 1000 : 0)
+        }
         if let agent = active.agent {
             agentBox.clear(agent)
             agent.end(status, performed: active.withLock { $0.performedSummaries })

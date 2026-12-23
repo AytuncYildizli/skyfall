@@ -11,6 +11,8 @@ public struct SessionSnapshot: Sendable {
     public var state: SessionState = .micMuted
     /// False when the microphone is off (menu/settings toggle or permission).
     public var micEnabled: Bool = false
+    /// Speech counts only after "Hey Skyfall" now.
+    public var awaitsPhrase = false
     /// Latest `inputLevel` value.
     public var inputLevel: Double = 0
     /// Latest partial transcript (live speech).
@@ -95,6 +97,8 @@ public struct SessionSnapshot: Sendable {
             if !statusIsError {
                 statusText = nil
             }
+        case let .awaitsPhrase(awaits):
+            awaitsPhrase = awaits
         case let .inputLevel(level):
             inputLevel = level
         case let .transcriptPartial(text):

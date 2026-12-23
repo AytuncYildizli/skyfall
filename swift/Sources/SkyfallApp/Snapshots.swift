@@ -87,6 +87,21 @@ enum Snapshots {
             )
         }
 
+        for dark in [false, true] {
+            for mode in ListeningSections.modes {
+                try renderInWindow(
+                    Form {
+                        Section { Toggle("Voice input", isOn: .constant(true)) }
+                        ListeningSections(
+                            activation: .constant(mode), nameAlone: .constant(dark), staysAwakeSeconds: .constant(0)
+                        )
+                    }.formStyle(.grouped),
+                    size: NSSize(width: SettingsTab.width, height: 520), dark: dark,
+                    to: dir, name: "settings-listening-\(mode.rawValue)-\(dark ? "dark" : "light")"
+                )
+            }
+        }
+
         let agentsModel = AgentsModel()
         for dark in [false, true] {
             if dark {

@@ -245,6 +245,8 @@ public struct RequestInfo: Sendable {
 /// The session event stream.
 public enum SessionEvent: Sendable {
     case state(SessionState)
+    /// Speech counts only after "Hey Skyfall" now.
+    case awaitsPhrase(Bool)
     /// Microphone RMS level (0...1-ish).
     case inputLevel(Double)
     case transcriptPartial(String)

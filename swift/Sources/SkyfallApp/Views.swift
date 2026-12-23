@@ -227,13 +227,19 @@ public struct SkyfallBarView: View {
             if snapshot.state == .acting || snapshot.state == .stopping {
                 SpinnerView()
             }
-            Text(snapshot.statusText ?? DefaultStatus.text(for: shownState))
+            Text(statusWords)
                 .font(.callout)
                 .foregroundStyle(snapshot.statusIsError ? Color.red : .primary)
                 .lineLimit(1)
         }
         .accessibilityElement()
-        .accessibilityLabel(snapshot.statusText ?? DefaultStatus.text(for: shownState))
+        .accessibilityLabel(statusWords)
+    }
+
+    private var statusWords: String {
+        if let text = snapshot.statusText { return text }
+        return shownState == .listening && snapshot.awaitsPhrase
+            ? "Say “Hey Skyfall”" : DefaultStatus.text(for: shownState)
     }
 
     private var shownState: SessionState {

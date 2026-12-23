@@ -1,11 +1,14 @@
 import Foundation
 
 // ---------------------------------------------------------------------------
-// Voice activation: hands-free (always listening) or hold to talk
+// Voice activation: hands-free, after "Hey Skyfall", or hold to talk
 // ---------------------------------------------------------------------------
 
 public enum VoiceActivation: String, Sendable {
+    /// Everything said is a request.
     case handsFree
+    /// Only what follows "Hey Skyfall".
+    case wakePhrase
     case holdToTalk
 }
 
@@ -35,6 +38,10 @@ public struct VoiceSettings {
     public static let activationKey = "skyfall.voiceActivation"
     public static let engineKey = "skyfall.voiceEngine"
     public static let speakRepliesKey = "skyfall.speakReplies"
+    static let nameAloneKey = "skyfall.wakeNameAlone"
+    static let staysAwakeKey = "skyfall.wakeStaysAwake"
+    /// The choices for `staysAwakeSeconds`.
+    public static let staysAwakeChoices: [Double] = [0, 10, 30]
 
     private let defaults: UserDefaults
 
@@ -50,6 +57,18 @@ public struct VoiceSettings {
     }
 
     public var holdToTalk: Bool { activation == .holdToTalk }
+
+    /// "Skyfall, open Safari" wakes it too, without a "hey".
+    public var wakesOnNameAlone: Bool {
+        get { defaults.bool(forKey: Self.nameAloneKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.nameAloneKey) }
+    }
+
+    /// How long after a request another one needs no phrase.
+    public var staysAwakeSeconds: Double {
+        get { min(max(defaults.double(forKey: Self.staysAwakeKey), 0), 60) }
+        nonmutating set { defaults.set(newValue, forKey: Self.staysAwakeKey) }
+    }
 
     public var engine: VoiceEngineKind {
         get {

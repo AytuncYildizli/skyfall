@@ -44,7 +44,7 @@ enum SettingsTab: CaseIterable {
         case .actions: return 470
         case .pointing: return 500
         case .cursor: return 545
-        case .voice: return 540
+        case .voice: return 700
         case .agents: return 640
         case .models: return 470
         case .about: return 410
@@ -89,12 +89,10 @@ final class SettingsController {
     let agentsModel = AgentsModel()
     var policy: ActingPolicy = LiveSettings().policy
     var demoMode = false
-    var holdToTalk: Bool = VoiceSettings().holdToTalk {
-        didSet {
-            var settings = VoiceSettings()
-            settings.activation = holdToTalk ? .holdToTalk : .handsFree
-        }
+    var activation: VoiceActivation = VoiceSettings().activation {
+        didSet { VoiceSettings().activation = activation }
     }
+    var holdToTalk: Bool { activation == .holdToTalk }
     var typeShortcut = TypeShortcut.saved() {
         didSet { typeShortcut.save() }
     }
@@ -115,7 +113,7 @@ final class SettingsController {
     var onPointingChange: ((PointingSettings) -> Void)?
     var onAgentsChange: ((AgentSettings) -> Void)?
     var onCheckForUpdates: (() -> Void)?
-    var onHoldToTalkChange: ((Bool) -> Void)?
+    var onActivationChange: ((VoiceActivation) -> Void)?
     var onTypeShortcutChange: ((TypeShortcut) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
@@ -227,9 +225,17 @@ final class SettingsController {
                 self.refresh()
             }),
             onCheckForUpdates: { [weak self] in self?.onCheckForUpdates?() },
-            holdToTalk: Binding(get: { self.holdToTalk }, set: {
-                self.holdToTalk = $0
-                self.onHoldToTalkChange?($0)
+            activation: Binding(get: { self.activation }, set: {
+                self.activation = $0
+                self.onActivationChange?($0)
+                self.refresh()
+            }),
+            wakesOnNameAlone: Binding(get: { VoiceSettings().wakesOnNameAlone }, set: {
+                VoiceSettings().wakesOnNameAlone = $0
+                self.refresh()
+            }),
+            staysAwakeSeconds: Binding(get: { VoiceSettings().staysAwakeSeconds }, set: {
+                VoiceSettings().staysAwakeSeconds = $0
                 self.refresh()
             }),
             typeShortcut: Binding(get: { self.typeShortcut }, set: {
@@ -281,7 +287,9 @@ private struct SettingsPane: View {
     let onRemoveAllowedApp: (String) -> Void
     @Binding var checksForUpdates: Bool
     let onCheckForUpdates: () -> Void
-    @Binding var holdToTalk: Bool
+    @Binding var activation: VoiceActivation
+    @Binding var wakesOnNameAlone: Bool
+    @Binding var staysAwakeSeconds: Double
     @Binding var typeShortcut: TypeShortcut
     @Binding var voiceEngine: VoiceEngineKind
     @Binding var customWordsText: String
@@ -451,12 +459,14 @@ private struct SettingsPane: View {
 
     @ViewBuilder
     private var voice: some View {
-        Section("Listening") {
+        Section {
             Toggle("Voice input", isOn: $micEnabled)
-            Toggle(isOn: $holdToTalk) {
-                Text("Hold ⌥Space to talk")
-                Text("Hands-free listening stays on unless this is enabled. Hold Option-Space while you speak.")
-            }
+        }
+        ListeningSections(
+            activation: $activation, nameAlone: $wakesOnNameAlone, staysAwakeSeconds: $staysAwakeSeconds
+        )
+        .disabled(!micEnabled)
+        Section("Speech") {
             Picker(selection: $voiceEngine) {
                 ForEach(VoiceEngineKind.allCases, id: \.self) { kind in
                     Text(kind.displayName).tag(kind)
@@ -466,8 +476,6 @@ private struct SettingsPane: View {
                 Text(voiceEngine.detail)
             }
             .pickerStyle(.menu)
-        }
-        Section("Replies") {
             Toggle(isOn: $speakReplies) {
                 Text("Speak replies")
                 Text("Skyfall reads its answers out loud with the system voice.")

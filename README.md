@@ -137,7 +137,9 @@ apps always allowed, the voice-input toggle, a last/recent-median response
 readout, model management (download, pause, resume and remove for each model) and the fixed
 shortcut list. The Cursor tab picks how Skyfall's cursor looks (Tag, which says what
 it is doing, Ring or Glow), its color and size, and whether it glides between
-targets. A red dot on the bar means every app is allowed.
+targets. Pointing decides whether "click this" and "what does this do?" mean the
+control under the mouse. Voice picks when Skyfall listens: always, after "Hey
+Skyfall", or while ⌥Space is held. A red dot on the bar means every app is allowed.
 It also has the update check: at launch and once a day Skyfall asks GitHub for a
 newer release, and installs it only after a click on Update and Relaunch. During a request
 the card has a Stop button, and Undo when the last action can be undone.
@@ -156,6 +158,22 @@ is captured off the request path and arrives as an update. Skyfall is an
 accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,
 and becomes a regular app while the setup or Settings window is open, so focus
 can return to it from the privacy prompts and System Settings.
+
+### Coding agents
+
+Claude Code and other tools that speak the Model Context Protocol can ask Skyfall to
+read a window (`look`), do a task (`act`) or stop. This is off by default; Settings ›
+Agents turns it on, can limit it to reading, and shows the setup command. The agent
+starts `Skyfall --mcp`, which passes its calls to the running app over a private
+socket, so nothing is opened to the network. What an agent reads goes wherever that
+agent sends it, which may be a hosted model.
+
+No tool approves anything. The person clicks Allow for each app in every task (a setting
+can extend their own "always allowed" apps to agents) and confirms every risky step,
+even when Skyfall is set to never ask them. A spoken yes does not count
+for an agent's request, and terminals, System Settings and password apps are off
+limits. This is a guard against mistakes, not a sandbox: a program running as you can
+do much on a Mac without Skyfall.
 
 ## Local models
 
