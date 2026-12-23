@@ -244,6 +244,13 @@ skyfall bench tasks [--split dev|test|heldout|fresh] [--only ID] [--after-anothe
 
 ## Decision cascade
 
+<p align="center">
+  <img src="docs/images/click-cascade.png" alt="One mail window and four requests. 'Click Archive' matches a label by rule in under 1 ms. 'Pass this message on to someone' makes Gemma pick Forward from the accessibility tree in 0.29 s. 'Press the Track parcel button' is found as text on the screenshot in 0.29 s. 'Click the picture of the truck' is found by Gemma on the screenshot in 1.1 s. The last two ask before clicking. Below, three requests Skyfall was not sure about and its replies" width="900">
+</p>
+
+The window in the drawing is made up; the results are from running the requests on
+it, and `scripts/make_click_diagram.py` draws it and writes the test files.
+
 `skyfall act "<task>"` resolves one task in preview mode through an instant
 layer, a router, and the route's turn:
 
@@ -542,6 +549,7 @@ run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 | `bench_compare.py` | renders `bench/results/RESULTS.md` |
 | `make_speed_chart.py` | draws `docs/images/speed-comparison.png` from the speed JSONs |
 | `make_voice_diagram.py` | draws `docs/images/voice-pipeline.png`, the voice timeline |
+| `make_click_diagram.py` | draws `docs/images/click-cascade.png`, four requests on one window, and writes that window as test files |
 | `make_ui_demo.sh` | draws `docs/images/ui-demo.gif`, the README animation, from the app's own views |
 | `make_social_preview.sh` | draws `docs/images/social-preview.png`, the repository's social card; uploaded by hand |
 | `make_voice_wavs.sh` | regenerates the 540 voice fixtures |
