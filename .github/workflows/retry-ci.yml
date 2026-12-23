@@ -1,0 +1,38 @@
+name: Retry CI without a runner
+
+# GitHub gives up on a job that gets no hosted runner for about 15 minutes, and
+# that limit cannot be changed. Such a run failed without testing anything:
+# start it again, up to three attempts in all. A run that got a runner is left
+# alone, so a failing test stays failed.
+#
+# This runs with the workflow file from main and checks out no code, so a pull
+# request from a fork cannot make use of its permission.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run again when no job got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          started="$(gh api "$RUN/attempts/$ATTEMPT/jobs" \
+            --jq '[.jobs[] | select((.steps | length) > 0 or (.runner_name // "") != "")] | length')"
+          if [ "$started" != 0 ]; then
+            echo "A runner took the job: this is a real failure."
+            exit 0
+          fi
+          echo "No runner took the job in attempt $ATTEMPT: running it again."
+          gh api -X POST "$RUN/rerun"
