@@ -2134,6 +2134,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private struct LivePostResult {
         var ok: Bool
         var message: String
+        /// Stopped or paused before the step was done: Resume does it again.
+        var interrupted = false
+
+        static let interrupted = LivePostResult(ok: false, message: "interrupted", interrupted: true)
     }
 
     private func isConversational(_ action: PlannedAction) -> Bool {
@@ -2668,7 +2672,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let probe = liveScreen()
             let beforeCount = probe.notificationCount
             let postedAt = LiveClock.nowMs()
-            let result = await performLiveAction(action, active: active)
+            let result = await performLiveAction(action, active: active, generation: generation)
+            if result.interrupted {
+                let after = active.withLock {
+                    (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+                }
+                if after.generation != generation { return .superseded }
+                return after.cancelled ? .stopped : .paused
+            }
             active.withLock {
                 $0.planIndex = index + 1
                 $0.actionCount += 1
@@ -2924,9 +2935,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func performLiveAction(
-        _ action: PlannedAction, active: ActiveRequest
+        _ action: PlannedAction, active: ActiveRequest, generation: Int
     ) async -> LivePostResult {
         let input = liveInput()
+        // A step takes a moment, and the person may stop or take over in it.
+        let goesOn = {
+            active.withLock {
+                !$0.cancelled.isSet && !$0.paused && $0.executionGeneration == generation
+            }
+        }
         let pid = active.withLock { $0.expectedPid }
         let liveAX = screenProbeOverride == nil && pid > 0
         if let refusal = protectedInputRefusal(action, pid: pid) {
@@ -2944,23 +2961,23 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if liveAX {
                 // Glide the cursor there first so the AX press (which does
                 // not move the pointer) still shows where the click lands.
-                liveInput().easeMouseTo(point)
+                guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
                 if AXActions.press(element, pid: pid_t(pid)) {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
-            input.click(at: point)
+            guard input.click(at: point, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .clickPoint(let x, let y, let target):
             let point = CGPoint(x: x, y: y)
             clickFeedback?(point)
             if liveAX {
-                liveInput().easeMouseTo(point)
+                guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
                 if AXActions.press(at: point, pid: pid_t(pid), label: target) {
                     return LivePostResult(ok: true, message: "pressed")
                 }
             }
-            input.click(at: point)
+            guard input.click(at: point, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .press(let combo):
             input.press(combo)
@@ -2974,8 +2991,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             if let into {
                 let c = Self.center(into)
-                input.click(at: CGPoint(x: c.x, y: c.y))
+                guard input.click(at: CGPoint(x: c.x, y: c.y), while: goesOn) else { return .interrupted }
             }
+            guard goesOn() else { return .interrupted }
             input.postText(text)
             return LivePostResult(ok: true, message: "typed")
         case .scroll(let direction, let amount, let at):
@@ -3036,6 +3054,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             guard let parsed = URL(string: url) else {
                 return LivePostResult(ok: false, message: "could not open \(url)")
             }
+            // Starting the browser took its time.
+            guard goesOn() else { return .interrupted }
             let ok = liveURLOpener?(parsed) ?? NSWorkspace.shared.open(parsed)
             return LivePostResult(ok: ok, message: ok ? "opened \(url)" : "could not open \(url)")
         case .point, .highlight:

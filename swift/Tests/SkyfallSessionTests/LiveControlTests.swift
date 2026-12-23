@@ -29,7 +29,19 @@ final class RecordingPoster: InputPosting, @unchecked Sendable {
     func keyDown(_ combo: KeyCombo) { add("keyDown \(combo.keys)") }
     func keyUp(_ combo: KeyCombo) { add("keyUp \(combo.keys)") }
     func postText(_ text: String) { add("text \(text)") }
-    func mouseMove(to point: CGPoint) { add("move \(Int(point.x)),\(Int(point.y))") }
+    /// Runs once, when the pointer is on its way to a click.
+    var onMove: (@Sendable () -> Void)? {
+        get { lock.withLock { moveHook } }
+        set { lock.withLock { moveHook = newValue } }
+    }
+    private var moveHook: (@Sendable () -> Void)?
+
+    func mouseMove(to point: CGPoint) {
+        add("move \(Int(point.x)),\(Int(point.y))")
+        let hook = onMove
+        onMove = nil
+        hook?()
+    }
     func mouseDown(at point: CGPoint) { add("mouseDown \(Int(point.x)),\(Int(point.y))") }
     func mouseUp(at point: CGPoint) { add("mouseUp \(Int(point.x)),\(Int(point.y))") }
     func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
@@ -292,6 +304,37 @@ final class LiveHarness: @unchecked Sendable {
         let stats = harness.driver.pauseMetrics.stats
         #expect(stats.count == 1)
         #expect((stats.maxMs ?? 999) < 50)
+    }
+
+    private func clicks(_ harness: LiveHarness) -> Int {
+        harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count
+    }
+
+    @Test("A stop while the pointer moves to its target keeps the click from happening")
+    func stopDuringPointerMovement() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.poster.onMove = { harness.session.globalStop() }
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        #expect(clicks(harness) == 0)
+    }
+
+    @Test("Taking over while the pointer moves keeps the click for Resume")
+    func takeoverDuringPointerMovement() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.poster.onMove = { harness.tap.firePhysical(type: .leftMouseDown) }
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { self.paused($0) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(clicks(harness) == 0)
+        harness.session.resumeLiveRequest()
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(clicks(harness) == 1)
     }
 
     @Test("Trackpad drift does not pause a plan; deliberate movement does")
