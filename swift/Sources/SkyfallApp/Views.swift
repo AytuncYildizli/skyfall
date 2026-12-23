@@ -988,7 +988,8 @@ struct PermissionStripView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    Text("It still asks before sending, deleting or buying.")
+                    Text((byAgent ? "Holds until the agent disconnects. " : "")
+                        + "It still asks before sending, deleting or buying.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1007,7 +1008,8 @@ struct PermissionStripView: View {
                     .frame(width: 106, height: 24)
                 }
                 HardwareConfirmControl(
-                    title: "Allow Once", label: "Allow once in \(app.name)", action: { answer(.once) }
+                    title: byAgent ? "Allow" : "Allow Once",
+                    label: byAgent ? "Allow this agent in \(app.name)" : "Allow once in \(app.name)", action: { answer(.once) }
                 )
                 .frame(width: 94, height: 24)
             }
@@ -1368,6 +1370,26 @@ struct RippleOverlayView: View {
 
 // MARK: - Pointer preview
 
+/// Where the pointer is while Skyfall draws. Apart from the snapshot: it
+/// changes 60 times a second and only moves the cursor.
+@MainActor
+final class PointerTrack: ObservableObject {
+    @Published var point: CGPoint?
+}
+
+/// The cursor at the pen, not at the middle of the area.
+private struct DrawingCursor: View {
+    @ObservedObject var track: PointerTrack
+    var look: CursorLook
+    let start: CGPoint
+    let canvas: CGSize
+    let words: CursorWords
+
+    var body: some View {
+        AgentCursorView(look: look, point: track.point ?? start, canvas: canvas, words: words)
+    }
+}
+
 /// Where an action is: only shown, being done, or done. The cursor's words
 /// follow it, so "Clicking" never stands beside a click that waits for a yes.
 public enum ActionPhase: Equatable {
@@ -1385,11 +1407,13 @@ public struct PointerPreviewView: View {
     var look: CursorLook
     /// The cursor glides between targets of one request, not across requests.
     var requestID: String?
+    var track: PointerTrack?
 
     init(
         action: ProposedAction, phase: ActionPhase = .proposed, look: CursorLook = CursorLook(),
-        requestID: String? = nil, canvasPoint: CGPoint? = nil
+        requestID: String? = nil, canvasPoint: CGPoint? = nil, track: PointerTrack? = nil
     ) {
+        self.track = track
         self.action = action
         self.phase = phase
         self.look = look
@@ -1418,15 +1442,17 @@ public struct PointerPreviewView: View {
                 case .answer, .decline, .ask:
                     // The card carries these; the overlay stays clear.
                     EmptyView()
-                case .click, .type, .scroll, .point, .highlight:
+                case .click, .type, .scroll, .drag, .point, .highlight:
                     if let target = action.point {
                         let point = canvasPoint ?? target
                         if action.kind == .highlight { highlight(at: point) }
-                        AgentCursorView(
-                            look: look, point: point, canvas: geo.size,
-                            words: CursorWords(action: action, phase: phase)
-                        )
-                        .id(requestID)
+                        let words = CursorWords(action: action, phase: phase)
+                        if action.kind == .drag, phase != .proposed, let track {
+                            DrawingCursor(track: track, look: stuckToPen, start: point, canvas: geo.size, words: words)
+                        } else {
+                            AgentCursorView(look: look, point: point, canvas: geo.size, words: words)
+                                .id(requestID)
+                        }
                     } else {
                         banner
                     }
@@ -1438,6 +1464,13 @@ public struct PointerPreviewView: View {
             .accessibilityLabel("Pointer preview")
             .accessibilityValue(pointerValue)
         }
+    }
+
+    /// Gliding would trail behind the line.
+    private var stuckToPen: CursorLook {
+        var look = look
+        look.glides = false
+        return look
     }
 
     /// No screen point: a Skyfall banner at the top of the screen instead of
@@ -1483,6 +1516,8 @@ public struct PointerPreviewView: View {
             return "Proposed type \(action.text ?? ""), nothing is typed"
         case .scroll:
             return "Proposed scroll \(action.direction?.rawValue ?? ""), nothing scrolls"
+        case .drag:
+            return "Proposed drawing, nothing is drawn"
         case .open:
             return "Proposed open \(action.app ?? ""), nothing opens"
         case .openURL:
@@ -1558,6 +1593,7 @@ private struct SkyfallNotificationBanner: View {
         case .openURL: return "Open \(action.text ?? action.label ?? "")"
         case .key: return "Press \(action.keys ?? "")"
         case .scroll: return scrollText
+        case .drag: return "Draw"
         case .type: return "Type \(action.text ?? "")"
         default: return action.label ?? ""
         }

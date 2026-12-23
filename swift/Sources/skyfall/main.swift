@@ -88,6 +88,9 @@ struct AxDump: ParsableCommand {
     @Flag(name: .long, help: "Print what a coding agent gets for --pid.")
     var forAgent = false
 
+    @Option(name: .long, help: "With --for-agent: only the parts that say this.")
+    var find: String?
+
     @Option(name: .long, help: "Describe the control at this point of the screen, as x,y, instead.")
     var at: String?
 
@@ -97,8 +100,8 @@ struct AxDump: ParsableCommand {
             let started = Date()
             let elements = try liveTree(frontPid: pid).elements
             let walked = Date()
-            let text = windowText(pid: pid)
-            print(agentListing(app: "pid \(pid)", window: nil, elements: elements, text: text))
+            let reading = readWindow(pid: pid, elements: elements)
+            print(agentListing(app: "pid \(pid)", window: nil, reading: reading, find: find))
             FileHandle.standardError.write(Data(
                 "controls \(Int(walked.timeIntervalSince(started) * 1000)) ms, text \(Int(-walked.timeIntervalSinceNow * 1000)) ms\n".utf8
             ))

@@ -147,11 +147,21 @@ public protocol LiveScreenProbe: AnyObject, Sendable {
     var lastNotificationMs: Double? { get }
     /// True while the page on screen says it is still loading.
     var isLoading: Bool { get }
+    /// Before a step that may open another page; false when the app is no
+    /// browser whose loading shows.
+    func watchPage(pid: pid_t) -> Bool
+    /// True while the browser waits for a page, even if the old one is still
+    /// there and says it is complete.
+    func isFetchingPage(pid: pid_t) -> Bool
+    func stopWaitingForPage(pid: pid_t)
     func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element]
 }
 
 extension LiveScreenProbe {
     public var isLoading: Bool { false }
+    public func watchPage(pid: pid_t) -> Bool { false }
+    public func isFetchingPage(pid: pid_t) -> Bool { false }
+    public func stopWaitingForPage(pid: pid_t) {}
 }
 
 /// What the live loop does after a step.
@@ -166,6 +176,7 @@ public enum LiveNextStep: Sendable {
 /// The production screen probe backed by `TreeFreshness`.
 public final class TreeFreshnessProbe: LiveScreenProbe, @unchecked Sendable {
     private let freshness: TreeFreshness
+    private let page = PageLoadWatch()
 
     public init(_ freshness: TreeFreshness = TreeFreshness()) {
         self.freshness = freshness
@@ -174,6 +185,9 @@ public final class TreeFreshnessProbe: LiveScreenProbe, @unchecked Sendable {
     public var notificationCount: Int { freshness.notificationCount }
     public var lastNotificationMs: Double? { freshness.lastNotificationMs }
     public var isLoading: Bool { freshness.isLoading }
+    public func watchPage(pid: pid_t) -> Bool { page.begin(pid: pid) }
+    public func isFetchingPage(pid: pid_t) -> Bool { page.isLoading(pid: pid) }
+    public func stopWaitingForPage(pid: pid_t) { page.gaveUp(pid: pid) }
 
     public func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element] {
         try freshness.freshTree(frontPid: frontPid, excludePid: excludePid).tree.elements

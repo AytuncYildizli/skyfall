@@ -12,10 +12,23 @@
   skips the phrase for 10 or 30 seconds after a request. In loud noise it can miss
   the phrase.
 - **Coding agents (off by default):** Claude Code and other tools that speak MCP can
-  ask Skyfall to read a window or do a task. They can't approve anything: unless
-  you change it you click Allow for each app, and you always confirm risky steps.
+  read a window through Skyfall and click, type, press keys and scroll in it. They
+  can't approve anything: unless you change it you click Allow for each app, until the
+  agent disconnects, and you always confirm risky steps, including buttons like "Allow".
   Terminals, System Settings and password apps are off limits. Settings › Agents
   switches it on, limits it to reading, and has the setup command.
+  Reading gives the window from top to bottom, with each text next to its control,
+  and can search it and the menus. Each control has an id, and a click goes to that very
+  control or nowhere. Agents can also draw with the mouse inside a drawing area, and see
+  a picture of a window if you turn that on. After a click that opens a page in Safari or Chrome, the agent
+  hears back when the page is there. An agent that presses Return where that can send
+  something needs your click. While macOS asks for a password or a permission, agents
+  can do nothing. Settings › Agents
+  lists the agents that are connected now, where they work and how much they asked for;
+  the menu bar menu says so too.
+- **Fix:** "type amazon.com in the search field and press Return" typed and then
+  stopped. A key asked for after another step is now pressed.
+- **Fix:** pressing Tab was shown as "T".
 - **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
   usually ignored, because the speech engine writes "Stop." with a full stop. It
   now stops, also for "stop it", "no, stop", "hold on" and "never mind".

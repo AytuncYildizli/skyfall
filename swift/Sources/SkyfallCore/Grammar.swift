@@ -172,6 +172,17 @@ private func parseSingle(_ lowered: String, original: String) -> Command? {
 
 private let pressPrefixes = ["press ", "hit ", "push "]
 
+/// The key a part of a request asks for: "press Return", "hit the enter key".
+/// nil for "press Save", which is about a button.
+func keyRequest(_ part: String) -> KeyCombo? {
+    let said = withoutPoliteEnding(part).lowercased()
+    guard let prefix = pressPrefixes.first(where: { said.hasPrefix($0) }) else { return nil }
+    var name = said.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+    if name.hasPrefix("the ") { name = String(name.dropFirst(4)) }
+    if name.hasSuffix(" key") { name = String(name.dropLast(4)) }
+    return KeyCombo(machine: name).flatMap { $0.isPressable ? $0 : nil }
+}
+
 /// Several keys in a row: "press 7, 8, 9", "press 7 8 and 9", "press 789".
 private func parseKeyList(_ lowered: String) -> [Command]? {
     let said = withoutPoliteEnding(lowered)

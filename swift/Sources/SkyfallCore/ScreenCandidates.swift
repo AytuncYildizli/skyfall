@@ -281,6 +281,23 @@ public func relocate(_ target: Element, in elements: [Element]) -> Relocation {
     return .ambiguous
 }
 
+/// Find the very control `target` is, for a caller that chose it by its id:
+/// another one of the same name, or one that took its place, will not do.
+public func relocateExactly(_ target: Element, in elements: [Element]) -> Relocation {
+    let same = elements.filter { element in
+        guard element.role == target.role else { return false }
+        if let ref = target.ref {
+            // A field without a name is called by what is in it.
+            return element.ref?.isSame(as: ref) == true
+                && (element.label == target.label || fieldRoles.contains(element.role))
+        }
+        return element.label == target.label
+            && hypot(element.center.x - target.center.x, element.center.y - target.center.y) <= relocateTolerance
+    }
+    guard let first = same.first else { return .missing }
+    return same.count == 1 || target.ref != nil ? .found(first) : .ambiguous
+}
+
 extension Decision {
     /// Move the decision to its element's current frame.
     public mutating func follow(_ current: Element) {
@@ -298,6 +315,7 @@ extension PlannedAction {
         case .click(let element, _, _): return element
         case .type(_, let into): return into
         case .scroll(_, _, let at): return at
+        case .drag(_, let element): return element
         case .point(let element, _, _, _): return element
         default: return nil
         }
@@ -311,6 +329,7 @@ extension PlannedAction {
         case .type(let text, .some): return .type(text: text, into: element)
         case .scroll(let direction, let amount, .some):
             return .scroll(direction: direction, amount: amount, at: element)
+        case .drag(let lines, _): return .drag(lines: lines, on: element)
         case .point(.some, _, _, let target):
             return .point(element: element, x: x, y: y, target: target)
         default: return self

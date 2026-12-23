@@ -105,8 +105,12 @@ enum Snapshots {
         let agentsModel = AgentsModel()
         for dark in [false, true] {
             if dark {
+                agentsModel.connected = [
+                    ConnectedAgent(client: "Claude Code", folder: "skyfall", requests: 9, lastRequest: Date()),
+                    ConnectedAgent(client: "Claude Code", folder: "website"),
+                ]
                 agentsModel.activity = [
-                    AgentActivity(client: "Claude Code", what: "Click New Folder", state: .running),
+                    AgentActivity(client: "Claude Code", what: "Click \u{201C}New Folder\u{201D}", state: .running),
                     AgentActivity(client: "Claude Code", what: "Read Finder", state: .done),
                 ]
             }

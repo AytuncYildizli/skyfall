@@ -84,6 +84,27 @@ public enum AXActions {
         return set && landed(text, in: hit)
     }
 
+    /// True when typing goes to `field`.
+    static func isFocused(_ field: Element, pid: pid_t) -> Bool {
+        guard let ref = field.ref else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+            let focused
+        else { return false }
+        return CFEqual(focused, ref.element)
+    }
+
+    /// False when `element` is scrolled out of view, so that a click at its
+    /// place would land on something else.
+    static func isInView(_ element: Element, pid: pid_t) -> Bool {
+        let center = CGPoint(x: element.center.x, y: element.center.y)
+        if let area = element.area,
+            !CGRect(x: area.x, y: area.y, width: area.width, height: area.height).contains(center) { return false }
+        return SkyfallCore.workingWindowFrame(pid: pid)?.contains(center) ?? true
+    }
+
     /// True when the field's value contains `text`, or the value is not
     /// readable as a string (nothing to check against). Polls briefly: some
     /// apps apply the change on their next run-loop turn.
@@ -196,6 +217,16 @@ public enum AXActions {
             element = parent as! AXUIElement
         }
         return nil
+    }
+
+    /// The name of a button or another control on top of `field` at `point`:
+    /// pressing the mouse there would not reach the field.
+    static func controlOver(_ field: Element, at point: CGPoint) -> String? {
+        guard let hit = elementOnScreen(at: point), let role = string(hit, kAXRoleAttribute as String),
+            clickableRoles.contains(role), field.ref.map({ CFEqual($0.element, hit) }) != true
+        else { return nil }
+        return [kAXTitleAttribute, kAXDescriptionAttribute]
+            .compactMap { string(hit, $0 as String) }.first { !$0.isEmpty } ?? "another control"
     }
 
     private static let clickableRoles: Set<String> = [

@@ -162,15 +162,30 @@ can return to it from the privacy prompts and System Settings.
 ### Coding agents
 
 Claude Code and other tools that speak the Model Context Protocol can ask Skyfall to
-read a window (`look`), do a task (`act`) or stop. This is off by default; Settings ›
+read a window (`look`) and work in it (`click`, `type`, `press`, `scroll`,
+`drag`, `open`, `stop`). This is off by default; Settings ›
 Agents turns it on, can limit it to reading, and shows the setup command. The agent
 starts `Skyfall --mcp`, which passes its calls to the running app over a private
 socket, so nothing is opened to the network. What an agent reads goes wherever that
 agent sends it, which may be a hosted model.
 
-No tool approves anything. The person clicks Allow for each app in every task (a setting
-can extend their own "always allowed" apps to agents) and confirms every risky step,
-even when Skyfall is set to never ask them. A spoken yes does not count
+`look` returns the window from top to bottom, text and controls together; with `find`
+only the lines that say something, those around them, and matching menu commands. Each
+control has an id, such as `[e12]`, and the other tools take that id. No model is
+involved: the step is done on that very control, and if it is gone the agent is told to
+look again. A step waits for a page to load in browsers whose reload button it knows
+(Safari, Chrome), for up to 8 seconds, and says which window is in front afterwards.
+`drag` holds the mouse button and draws lines inside one control, such as the drawing
+area of a note; it never leaves that control. `screenshot` sends a picture of a window to
+the agent and is off until Settings › Agents allows it.
+Controls that apps do not describe to Accessibility cannot be reached this way. Settings › Agents and the menu bar menu show which
+agents are connected and whether one is using Skyfall right now.
+
+No tool approves anything. The person clicks Allow for each app, which holds until that
+agent disconnects (a setting can extend their own "always allowed" apps to agents), and
+confirms every risky step, even when Skyfall is set to never ask them: sending, deleting,
+buying, and buttons that give a permission, such as "Allow". While macOS itself asks for
+a password or a permission, agents can do nothing. A spoken yes does not count
 for an agent's request, and terminals, System Settings and password apps are off
 limits. This is a guard against mistakes, not a sandbox: a program running as you can
 do much on a Mac without Skyfall.

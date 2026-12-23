@@ -149,6 +149,8 @@ struct CursorWords: Equatable {
             let way = action.direction?.rawValue ?? ""
             tag = words("Scroll \(way)", "Scrolling \(way)", "Scrolled \(way)")
             symbol = action.direction == .up ? "arrow.up" : "arrow.down"
+        case .drag:
+            tag = words("Draw", "Drawing", "Drawn")
         case .point, .highlight:
             tag = name ?? "Look here"
             pointsOut = true

@@ -3,9 +3,10 @@ import Foundation
 import SkyfallCore
 
 // ---------------------------------------------------------------------------
-// AgentTask — a request made by a coding agent
+// AgentTask — one step made by a coding agent
 //
-// It runs like any other request, with stricter rules: every app needs a
+// The agent says exactly what to do, so nothing is planned here. The step runs
+// like one of a person's request, with stricter rules: every app needs a
 // click on Allow, risky steps are confirmed even when the person turned
 // confirmations off for themselves, a spoken yes does not count (the agent
 // could make the Mac say it), and some apps are off limits.
@@ -18,15 +19,20 @@ public struct AgentSettings: Equatable, Sendable {
 
     public var isOn = false
     public var access: Access = .act
-    /// Ask for each app in every task, whatever the person allowed for their
-    /// own requests.
+    /// Ask each connected agent for each app, whatever the person allowed for
+    /// their own requests.
     public var asksForEachApp = true
 
+    /// Agents may get pictures of windows, not only their text.
+    public var takesPictures = false
+
+    private static let picturesKey = "skyfall.agentPictures"
     private static let onKey = "skyfall.agents"
     private static let accessKey = "skyfall.agentAccess"
     private static let asksKey = "skyfall.agentsAskForEachApp"
 
-    public init(isOn: Bool = false, access: Access = .act, asksForEachApp: Bool = true) {
+    public init(isOn: Bool = false, access: Access = .act, asksForEachApp: Bool = true, takesPictures: Bool = false) {
+        self.takesPictures = takesPictures
         self.isOn = isOn
         self.access = access
         self.asksForEachApp = asksForEachApp
@@ -37,21 +43,29 @@ public struct AgentSettings: Equatable, Sendable {
             isOn: defaults.bool(forKey: onKey),
             // Something unknown must not come out as the wider one.
             access: defaults.string(forKey: accessKey).map { Access(rawValue: $0) ?? .look } ?? .act,
-            asksForEachApp: defaults.object(forKey: asksKey) as? Bool ?? true
+            asksForEachApp: defaults.object(forKey: asksKey) as? Bool ?? true,
+            takesPictures: defaults.bool(forKey: picturesKey)
         )
     }
 
     public func save(to defaults: UserDefaults = .standard) {
         defaults.set(isOn, forKey: Self.onKey)
         defaults.set(access.rawValue, forKey: Self.accessKey)
+        defaults.set(takesPictures, forKey: Self.picturesKey)
         defaults.set(asksForEachApp, forKey: Self.asksKey)
     }
 }
 
-/// Collects what a request leads to, for the agent that waits for it.
+/// A step for an agent, and what it leads to, for the agent that waits.
 final class AgentTask: @unchecked Sendable {
     let client: String
     let asksForEachApp: Bool
+    /// The step in words, for the person.
+    let title: String
+    let plan: [PlannedAction]
+    /// The app and window it is for.
+    let target: TargetInfo
+    let memory: AgentMemory
     private let lock = NSLock()
     private var said: String?
     private var refused = false
@@ -61,7 +75,14 @@ final class AgentTask: @unchecked Sendable {
     private var waiting: CheckedContinuation<AgentReply, Never>?
     private var early: AgentReply?
 
-    init(client: String, asksForEachApp: Bool) {
+    init(
+        client: String, asksForEachApp: Bool, title: String, plan: [PlannedAction], target: TargetInfo,
+        memory: AgentMemory
+    ) {
+        self.title = title
+        self.plan = plan
+        self.target = target
+        self.memory = memory
         self.client = client
         self.asksForEachApp = asksForEachApp
     }
@@ -86,7 +107,7 @@ final class AgentTask: @unchecked Sendable {
                 switch action.kind {
                 case .answer: said = action.text
                 case .decline: said = "Not done: \(action.text ?? "")"
-                case .ask: said = "Skyfall asks: \(action.question ?? "") Send the whole task again with the answer in it."
+                case .ask: said = "Not done: \(action.question ?? "")"
                 default: said = nil
                 }
             case .error(let message): status = message
@@ -107,9 +128,17 @@ final class AgentTask: @unchecked Sendable {
         }
     }
 
-    func end(_ response: ResponseStatus, performed: [String]) {
+    /// `changed` is false when the last step had no visible effect.
+    func end(_ response: ResponseStatus, performed: [String], changed: Bool?) {
         let result = withLock { () -> AgentReply in
             var parts = performed.isEmpty ? [] : ["Done: " + performed.joined(separator: "; ") + "."]
+            if !performed.isEmpty, changed == false { parts.append("Nothing on the screen changed.") }
+            if !performed.isEmpty, case .drag? = plan.last {
+                parts.append(
+                    "The mouse moved along the lines. Skyfall cannot tell whether the app drew them: that needs a pen "
+                        + "chosen in an open drawing toolbar. A `screenshot` shows it, if pictures are allowed."
+                )
+            }
             if let said, !said.isEmpty { parts.append(said) }
             if shownOnly { parts.append("Skyfall showed the step to the person and did not do it.") }
             if response == .failed || (response == .cancelled && said == nil) {
@@ -133,65 +162,262 @@ final class AgentTask: @unchecked Sendable {
     }
 }
 
+/// What an agent hears when its call cannot be done.
+private struct Refusal: Error {
+    var text: String
+    init(_ text: String) { self.text = text }
+}
+
+private let promptNotice = """
+    macOS is asking the person for a password or a permission. Only they can answer it: wait until they have, then \
+    try again.
+    """
+
 extension RealSession {
     /// Answer one call of a coding agent.
     public func answer(_ call: AgentCall, settings: AgentSettings) async -> AgentReply {
         guard settings.isOn else { return AgentReply("Coding agents are turned off in Skyfall.", isError: true) }
+        let memory = agentMemories.memory(of: call.session)
         switch call.tool {
+        case .connect:
+            // Open as long as the agent is there; hanging up cancels this.
+            memory.connected = true
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            agentMemories.forget(call.session, memory)
+            return AgentReply("")
         case .stop:
             return AgentReply(stopAgentTask() ? "Stopped." : "Nothing was running for a coding agent.")
         case .look:
-            return await look(at: call.app)
-        case .act:
+            return await look(at: call.app, find: call.find, memory: memory)
+        case .screenshot:
+            guard settings.takesPictures else {
+                return AgentReply(
+                    "Pictures are turned off. The person can turn them on in Skyfall, Settings \u{203A} Agents.", isError: true
+                )
+            }
+            return await picture(of: call.app)
+        case .click, .type, .press, .scroll, .drag, .open:
             guard settings.access == .act else {
                 return AgentReply(
                     "The person lets coding agents read the screen only (Skyfall, Settings \u{203A} Agents).", isError: true
                 )
             }
-            let task = (call.task ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !task.isEmpty, task.count <= 2000 else {
-                return AgentReply("Give one task of up to 2000 characters.", isError: true)
+            guard !isSystemPromptShowing() else { return AgentReply(promptNotice, isError: true) }
+            let agent: AgentTask
+            do {
+                agent = try await step(for: call, settings: settings, memory: memory)
+            } catch {
+                return AgentReply((error as? Refusal)?.text ?? "\(error)", isError: true)
             }
-            let agent = AgentTask(
-                client: AgentCall.shownName(call.client), asksForEachApp: settings.asksForEachApp
-            )
-            return await withTaskCancellationHandler {
-                if !submit(task, for: agent) {
-                    agent.end(with: AgentReply(
-                        "Skyfall is busy with another request. Try again when it has finished.", isError: true
-                    ))
-                }
-                if agent.stopped { stopAgentTask(agent) }
-                return await agent.reply()
-            } onCancel: {
-                agent.stopped = true
-                stopAgentTask(agent)
-            }
+            var reply = await run(agent)
+            reply.what = agent.title
+            return reply
         }
     }
 
-    private func look(at name: String?) async -> AgentReply {
-        let target: TargetInfo
+    private func run(_ agent: AgentTask) async -> AgentReply {
+        await withTaskCancellationHandler {
+            if !submit(agent) {
+                agent.end(with: AgentReply(
+                    "Skyfall is busy with another request. Try again when it has finished.", isError: true
+                ))
+            }
+            if agent.stopped { stopAgentTask(agent) }
+            var reply = await agent.reply()
+            // Saves the agent a look only to learn where it is.
+            let target = await agentTarget()
+            if let place = placeInFront(target) {
+                reply.text += "\n" + place
+                agent.memory.place = .init(pid: target.pid, app: target.appName)
+            }
+            return reply
+        } onCancel: {
+            agent.stopped = true
+            stopAgentTask(agent)
+        }
+    }
+
+    /// What a call asks for, as steps on controls the agent was shown.
+    private func step(for call: AgentCall, settings: AgentSettings, memory: AgentMemory) async throws -> AgentTask {
+        let front = await agentTarget()
+        func inFront(_ place: AgentMemory.Place) throws {
+            guard place.pid == front.pid else {
+                throw Refusal("\(place.app) is not in front, \(front.appName) is. Use `open` to go to \(place.app).")
+            }
+        }
+        func control() throws -> Element? {
+            guard let id = call.id?.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")), !id.isEmpty
+            else { return nil }
+            guard let control = memory.control(id) else {
+                throw Refusal("There is no control \(id.prefix(20)). Call `look` for the ids.")
+            }
+            try inFront(control.place)
+            return control.element
+        }
+        /// A key or a scroll goes to the app in front, whichever that is.
+        func inKnownApp() throws {
+            guard let place = memory.place else {
+                throw Refusal("Call `look` or `open` first, so that it is clear which app this is for.")
+            }
+            try inFront(place)
+        }
+
+        let title: String
+        let plan: [PlannedAction]
+        switch call.tool {
+        case .click:
+            guard let element = try control() else { throw Refusal("Give the `id` of a control.") }
+            guard element.enabled else {
+                throw Refusal("\u{201C}\(element.label)\u{201D} is unavailable. Look again if that may have changed.")
+            }
+            title = (element.menu == nil ? "Click" : "Choose") + " \u{201C}\(element.shownName)\u{201D}"
+            plan = [.click(element: element, x: element.center.x, y: element.center.y)]
+        case .type:
+            guard let element = try control() else { throw Refusal("Give the `id` of a field.") }
+            guard let text = call.text, !text.isEmpty, text.count <= 5000 else {
+                throw Refusal("Give a `text` of up to 5000 characters.")
+            }
+            guard let text = agentText(text) else {
+                throw Refusal("The text has control characters in it. Use `press` for keys.")
+            }
+            let submits = call.submit == true
+            let isSecret = element.role == SECURE_TEXT_ROLE
+            let shown = isSecret ? "a password" : "\u{201C}\(text.prefix(60))\(text.count > 60 ? "\u{2026}" : "")\u{201D}"
+            title = "Type \(shown) in \u{201C}\(element.label)\u{201D}" + (submits ? " and press Return" : "")
+            plan = [.type(text: text, into: element)]
+                + (submits ? [.press(KeyCombo(modifiers: [], key: "return"))] : [])
+        case .press:
+            guard let combo = call.keys.flatMap(agentKeys) else {
+                throw Refusal("Give `keys` such as \"return\", \"escape\", \"down\" or \"cmd+shift+t\".")
+            }
+            if let refusal = agentKeyRefusal(combo) { throw Refusal(refusal) }
+            try inKnownApp()
+            title = "Press \(combo.display)"
+            plan = [.press(combo)]
+        case .scroll:
+            guard let direction = call.direction.flatMap({ Direction(rawValue: $0.lowercased()) }) else {
+                throw Refusal("Give a `direction`: \"up\" or \"down\".")
+            }
+            let element = try control()
+            if element == nil { try inKnownApp() }
+            title = "Scroll \(direction.rawValue)"
+            plan = [.scroll(direction: direction, amount: min(max(call.amount ?? 1, 1), 20), at: element)]
+        case .drag:
+            guard let element = try control() else { throw Refusal("Give the `id` of a control.") }
+            guard let lines = call.lines.flatMap(agentLines) else {
+                throw Refusal("Give `lines`: up to 200 lists of points, each [x, y] with numbers from 0 to 1, 4000 points in all.")
+            }
+            title = "Draw \(lines.count) line\(lines.count == 1 ? "" : "s")"
+            plan = [.drag(lines: lines, on: element)]
+        case .open:
+            (title, plan) = try opening(call)
+        case .look, .screenshot, .stop, .connect:
+            throw Refusal("Nothing to do.")
+        }
+        return AgentTask(
+            client: AgentCall.shownName(call.client), asksForEachApp: settings.asksForEachApp, title: title, plan: plan,
+            target: front, memory: memory
+        )
+    }
+
+    private func opening(_ call: AgentCall) throws -> (String, [PlannedAction]) {
+        func given(_ text: String?) -> String? {
+            text.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        switch (given(call.app), given(call.url)) {
+        case (let name?, nil):
+            let app: AppRef
+            switch AppIndex.shared.resolve(name) {
+            case .found(let found):
+                app = found
+            case .ambiguous(let several):
+                throw Refusal("Several apps are called that: \(several.map(\.name).joined(separator: ", ")). Give the full name.")
+            case .none:
+                guard let running = Self.runningApp(named: name), let bundleId = running.bundleIdentifier else {
+                    throw Refusal("There is no app called \u{201C}\(name.prefix(60))\u{201D} on this Mac.")
+                }
+                app = AppRef(bundleId: bundleId, name: running.localizedName ?? name, url: running.bundleURL?.absoluteString)
+            }
+            return ("Open \(app.name)", [.open(app: app)])
+        case (nil, let address?):
+            guard let url = validateHTTPURL(address) else {
+                throw Refusal("Only web addresses (http and https) can be opened.")
+            }
+            return ("Open \(url)", [.openURL(url: url, browser: nil)])
+        default:
+            throw Refusal("Give either `app` or `url`.")
+        }
+    }
+
+    /// The app and window in front, as far as an agent may know them.
+    private func placeInFront(_ target: TargetInfo) -> String? {
+        let bundleId = NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
+        guard target.pid > 0, !keepsSecrets(name: target.appName, bundleId: bundleId) else { return nil }
+        return "In front now: \(target.appName)" + (target.location.map { ", window \u{201C}\($0)\u{201D}" } ?? "") + "."
+    }
+
+    /// The app to read: the one called `name`, or the one in front.
+    private func readable(_ name: String?, front: TargetInfo) throws -> TargetInfo {
+        var target = front
         if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty {
             guard let app = Self.runningApp(named: name) else {
-                return AgentReply("No app called \u{201C}\(name.prefix(60))\u{201D} is running.", isError: true)
+                throw Refusal("No app called \u{201C}\(name.prefix(60))\u{201D} is running.")
             }
             target = TargetInfo(
                 appName: app.localizedName ?? name, pid: app.processIdentifier,
                 location: TargetReader.windowTitle(pid: app.processIdentifier)
             )
-        } else {
-            target = await agentTarget()
         }
         let bundleId = NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
+        guard !SystemPrompts.owns(bundleId: bundleId, name: target.appName) else { throw Refusal(promptNotice) }
         guard !keepsSecrets(name: target.appName, bundleId: bundleId) else {
-            return AgentReply("\(target.appName) holds passwords. Skyfall does not read it for agents.", isError: true)
+            throw Refusal("\(target.appName) holds passwords. Skyfall does not read it for agents.")
         }
-        guard let screen = readScreen(target) else {
+        return target
+    }
+
+    private func picture(of name: String?) async -> AgentReply {
+        let target: TargetInfo
+        do {
+            target = try readable(name, front: await agentTarget())
+        } catch {
+            return AgentReply((error as? Refusal)?.text ?? "\(error)", isError: true)
+        }
+        guard CGPreflightScreenCaptureAccess() else {
+            return AgentReply("Skyfall has no Screen Recording permission. The person can give it in System Settings.", isError: true)
+        }
+        guard let picture = await windowPicture(pid: target.pid) else {
+            return AgentReply("\(target.appName) shows no window.", isError: true)
+        }
+        var reply = AgentReply("The front window of \(target.appName).")
+        reply.picture = picture
+        return reply
+    }
+
+    private func look(at name: String?, find: String?, memory: AgentMemory) async -> AgentReply {
+        let front = await agentTarget()
+        let target: TargetInfo
+        do {
+            target = try readable(name, front: front)
+        } catch {
+            return AgentReply((error as? Refusal)?.text ?? "\(error)", isError: true)
+        }
+        guard let screen = await readWindow(target) else {
             return AgentReply("Skyfall could not read \(target.appName).", isError: true)
         }
+        // The title of a page that arrived in the meantime.
+        let window = targetOverride == nil ? TargetReader.windowTitle(pid: target.pid) : target.location
+        let place = AgentMemory.Place(pid: target.pid, app: target.appName)
+        memory.place = place
+        memory.beginLook()
+        var notes = isSystemPromptShowing() ? [promptNotice] : []
+        if target.pid != front.pid { notes.append("Not in front: `open` \(target.appName) before you work in it.") }
+        let searches = find?.contains { !$0.isWhitespace } == true
         return AgentReply(agentListing(
-            app: target.appName, window: target.location, elements: screen.elements, text: screen.text
+            app: target.appName, window: window, reading: screen.reading, find: find, isLoading: screen.isLoading,
+            notes: notes, menuCommands: searches ? agentMenuCommands(pid: target.pid) : [],
+            frame: targetOverride == nil ? workingWindowFrame(pid: target.pid) : nil,
+            id: { memory.id(of: $0, in: place) }
         ))
     }
 

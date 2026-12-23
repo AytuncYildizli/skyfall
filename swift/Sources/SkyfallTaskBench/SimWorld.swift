@@ -318,6 +318,7 @@ final class SimWorld: LiveScreenProbe, InputPosting, @unchecked Sendable {
     func keyUp(_ combo: KeyCombo) {}
     func postText(_ text: String) { act("type \"\(text)\"") { $0.type(text) } }
     func mouseMove(to point: CGPoint) {}
+    func mouseDrag(to point: CGPoint) {}
     func mouseUp(at point: CGPoint) {}
     func mouseDown(at point: CGPoint) {
         withLock {

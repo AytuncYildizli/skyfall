@@ -43,6 +43,18 @@ final class RecordingPoster: InputPosting, @unchecked Sendable {
         hook?()
     }
     func mouseDown(at point: CGPoint) { add("mouseDown \(Int(point.x)),\(Int(point.y))") }
+    func mouseDrag(to point: CGPoint) {
+        add("drag \(Int(point.x)),\(Int(point.y))")
+        let hook = onDrag
+        onDrag = nil
+        hook?()
+    }
+    /// Runs once, in the middle of a line.
+    var onDrag: (@Sendable () -> Void)? {
+        get { lock.withLock { dragHook } }
+        set { lock.withLock { dragHook = newValue } }
+    }
+    private var dragHook: (@Sendable () -> Void)?
     func mouseUp(at point: CGPoint) { add("mouseUp \(Int(point.x)),\(Int(point.y))") }
     func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
         add("scroll \(direction.rawValue) \(amount)")
@@ -89,6 +101,22 @@ final class ScriptedLiveProbe: LiveScreenProbe, @unchecked Sendable {
         count += 1
         lastMs = LiveClock.nowMs()
         lock.unlock()
+    }
+
+    /// A browser that fetches a page for this long after the first look at it;
+    /// nil when the app is no browser.
+    var fetchMs: Double?
+    private var fetchStartedMs: Double?
+
+    func watchPage(pid: pid_t) -> Bool { fetchMs != nil }
+
+    func isFetchingPage(pid: pid_t) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let fetchMs else { return false }
+        let now = LiveClock.nowMs()
+        if fetchStartedMs == nil { fetchStartedMs = now }
+        return now - (fetchStartedMs ?? now) < fetchMs
     }
 
     func freshTree(frontPid: pid_t, excludePid: Int32?) throws -> [Element] {

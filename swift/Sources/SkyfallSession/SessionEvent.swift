@@ -50,6 +50,7 @@ public enum ActionKind: String, Sendable {
     case click
     case type
     case scroll
+    case drag
     case key
     case open
     case openURL
@@ -152,6 +153,12 @@ extension ProposedAction {
                 point: at.map { CGPoint(x: $0.center.x, y: $0.center.y) }, p: p,
                 needsConfirmation: needsConfirmation, stage: stage,
                 direction: direction, amount: amount
+            )
+        case .drag(_, let element):
+            self.init(
+                kind: .drag, label: element.label,
+                point: CGPoint(x: element.center.x, y: element.center.y), p: p,
+                needsConfirmation: needsConfirmation, stage: stage
             )
         case .open(let app):
             self.init(

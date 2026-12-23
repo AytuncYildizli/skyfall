@@ -19,9 +19,28 @@ struct AgentActivity: Identifiable, Equatable {
     var state = State.running
 }
 
+/// An agent that has Skyfall among its tools and runs now.
+struct ConnectedAgent: Identifiable, Equatable {
+    let id = UUID()
+    var client: String
+    var folder: String?
+    /// What its calls carry; nil when it sent none.
+    var session: String?
+    var since = Date()
+    var requests = 0
+    var lastRequest: Date?
+
+    var use: String {
+        guard let lastRequest else { return "Not used yet" }
+        return "\(requests) request\(requests == 1 ? "" : "s"), last at \(lastRequest.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
 @MainActor
 final class AgentsModel: ObservableObject {
-    static let kept = 5
+    static let kept = 8
+
+    @Published var connected: [ConnectedAgent] = []
 
     @Published var activity: [AgentActivity] = []
     /// The socket could not be made: agents are on and cannot connect.
@@ -29,6 +48,15 @@ final class AgentsModel: ObservableObject {
     private var server: AgentServer?
 
     var working: AgentActivity? { activity.first { $0.state == .running } }
+
+    /// Who is there, in a few words; nil when nobody is.
+    var presence: String? {
+        switch connected.count {
+        case 0: nil
+        case 1: "\(connected[0].client) is connected"
+        default: "\(connected.count) agents are connected"
+        }
+    }
 
     /// Listen, or stop listening and end what runs for an agent.
     func apply(_ settings: AgentSettings, answer: @escaping @MainActor (AgentCall) async -> AgentReply) {
@@ -46,18 +74,49 @@ final class AgentsModel: ObservableObject {
         server = failed ? nil : new
     }
 
-    private func handle(
+    /// Lists the agent until it hangs up, which ends `answer`.
+    private func stay(_ call: AgentCall, answer: @MainActor (AgentCall) async -> AgentReply) async -> AgentReply {
+        let agent = ConnectedAgent(
+            client: AgentCall.shownName(call.client), folder: call.folder.flatMap(AgentCall.shown), session: call.session
+        )
+        connected.append(agent)
+        let reply = await answer(call)
+        connected.removeAll { $0.id == agent.id }
+        return reply
+    }
+
+    func handle(
         _ call: AgentCall, answer: @MainActor (AgentCall) async -> AgentReply
     ) async -> AgentReply {
+        if call.tool == .connect { return await stay(call, answer: answer) }
+        if let session = call.session, let index = connected.firstIndex(where: { $0.session == session }) {
+            connected[index].requests += 1
+            connected[index].lastRequest = Date()
+        }
         guard call.tool != .stop else { return await answer(call) }
-        let what = call.tool == .look ? "Read \(call.app.map { String($0.prefix(40)) } ?? "the screen")" : call.task ?? ""
-        let entry = AgentActivity(client: call.client, what: what)
+        let entry = AgentActivity(client: call.client, what: Self.words(for: call))
         activity = [entry] + activity.prefix(Self.kept - 1)
         let reply = await answer(call)
         if let index = activity.firstIndex(where: { $0.id == entry.id }) {
             activity[index].state = reply.isError ? .failed : .done
+            if let what = reply.what { activity[index].what = what }
         }
         return reply
+    }
+
+    /// Until it is known what the control is called.
+    private static func words(for call: AgentCall) -> String {
+        switch call.tool {
+        case .look: "Read \(call.app.map { String($0.prefix(40)) } ?? "the screen")"
+        case .click: "Click"
+        case .type: "Type"
+        case .press: "Press a key"
+        case .scroll: "Scroll"
+        case .drag: "Draw"
+        case .screenshot: "Take a picture of \(call.app.map { String($0.prefix(40)) } ?? "the app in front")"
+        case .open: "Open \((call.app ?? call.url ?? "").prefix(60))"
+        case .stop, .connect: ""
+        }
     }
 }
 
@@ -106,10 +165,15 @@ struct AgentsSections: View {
             Toggle(isOn: $agents.isOn) {
                 SettingsRowLabel(
                     symbol: "terminal.fill", tint: .indigo, title: "Let coding agents use Skyfall",
-                    detail: "Claude Code and other tools on this Mac can ask Skyfall to read the screen or do a task."
+                    detail: "Claude Code and other tools on this Mac can read the screen and work in apps through Skyfall."
                 )
             }
             if agents.isOn { status }
+        }
+        if agents.isOn, !model.connected.isEmpty {
+            Section("Connected now") {
+                ForEach(model.connected) { ConnectedAgentRow(agent: $0) }
+            }
         }
         Section {
             HStack(spacing: 10) {
@@ -119,17 +183,21 @@ struct AgentsSections: View {
             .fixedSize(horizontal: false, vertical: true)
             if agents.access == .act {
                 Toggle(isOn: $agents.asksForEachApp) {
-                    Text("Ask for each app in every task")
+                    Text("Ask each agent for each app")
                     Text(agents.asksForEachApp
-                        ? "Also for apps you always allow for yourself."
+                        ? "Once, until the agent disconnects. Also for apps you always allow for yourself."
                         : "Apps you always allow for yourself are open to agents too.")
                 }
+            }
+            Toggle(isOn: $agents.takesPictures) {
+                Text("Let agents see pictures of windows")
+                Text("Without it they get only text. A picture goes wherever the agent runs, often to a hosted model.")
             }
         } header: {
             Text("What agents may do")
         } footer: {
             SettingsFootnote(
-                "An agent can\u{2019}t approve anything. Sending, deleting and buying wait for your click, even if Skyfall never asks you for your own requests. Terminals, System Settings and password apps are off limits.",
+                "An agent can\u{2019}t approve anything. Sending, deleting, buying and giving permissions wait for your click, even if Skyfall never asks you for your own requests. Terminals, System Settings and password apps are off limits.",
                 symbol: "lock.shield"
             )
         }
@@ -178,8 +246,10 @@ struct AgentsSections: View {
             (.red, "Agents can\u{2019}t connect. Turn this off and on again.")
         } else if let working = model.working {
             (.blue, "Working for \(working.client)")
+        } else if let presence = model.presence {
+            (.green, presence)
         } else {
-            (.green, "Ready. Agents you connect can use Skyfall while it runs.")
+            (.secondary, "Ready. No agent is connected.")
         }
         return HStack(spacing: 8) {
             Circle().fill(color).frame(width: 8, height: 8).padding(.horizontal, 9)
@@ -252,6 +322,27 @@ private struct AgentScene: View {
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
         }
         .accessibilityHidden(true)
+    }
+}
+
+private struct ConnectedAgentRow: View {
+    let agent: ConnectedAgent
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "terminal.fill").foregroundStyle(.indigo).frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(agent.client).lineLimit(1)
+                // Named as a folder: "Claude Code in skyfall" reads like a
+                // misspelled Skyfall.
+                Text((agent.folder.map { "Folder \u{201C}\($0)\u{201D} \u{00B7} " } ?? "") + agent.use)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text("since \(agent.since.formatted(date: .omitted, time: .shortened))")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

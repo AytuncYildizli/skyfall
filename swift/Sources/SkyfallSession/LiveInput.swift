@@ -41,6 +41,8 @@ public protocol InputPosting: AnyObject, Sendable {
     func postText(_ text: String)
     func mouseMove(to point: CGPoint)
     func mouseDown(at point: CGPoint)
+    /// Move with the button held.
+    func mouseDrag(to point: CGPoint)
     func mouseUp(at point: CGPoint)
     func scroll(direction: Direction, amount: Int, at point: CGPoint?)
 }
@@ -173,6 +175,22 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
             mouseEventSource: source, mouseType: .leftMouseDown,
             mouseCursorPosition: point, mouseButton: .left
         )
+        tag(event)
+        event?.post(tap: .cghidEventTap)
+    }
+
+    public func mouseDrag(to point: CGPoint) {
+        let from = lock.withLock { () -> CGPoint in
+            defer { lastMouse = point }
+            return lastMouse
+        }
+        let event = CGEvent(
+            mouseEventSource: source, mouseType: .leftMouseDragged,
+            mouseCursorPosition: point, mouseButton: .left
+        )
+        event?.setDoubleValueField(.mouseEventDeltaX, value: point.x - from.x)
+        event?.setDoubleValueField(.mouseEventDeltaY, value: point.y - from.y)
+        event?.setDoubleValueField(.mouseEventPressure, value: 1)
         tag(event)
         event?.post(tap: .cghidEventTap)
     }
@@ -580,6 +598,50 @@ public final class LiveInputController: @unchecked Sendable {
         mouseDown(at: point)
         mouseUp(at: point)
         return true
+    }
+
+    /// Draw each line with the button held. The person may stop or take over
+    /// in the middle: the button is let go then. Returns how many lines are
+    /// done. `moved` hears where the pointer is, about 60 times a second.
+    public func drag(
+        _ lines: [[CGPoint]], moved: (CGPoint) -> Void = { _ in }, while goesOn: () -> Bool = { true }
+    ) -> Int {
+        var toldAt = 0.0
+        let isReal = poster is CGEventPoster
+        for (index, line) in lines.enumerated() {
+            guard let first = line.first, var last = line.last else { continue }
+            moved(first)
+            guard easeMouseTo(first, while: goesOn) else { return index }
+            mouseDown(at: first)
+            defer { mouseUp(at: last) }
+            // Notes leaves out the start of a line that moves on at once.
+            if isReal, line.count > 1 { Thread.sleep(forTimeInterval: 0.05) }
+            var from = first
+            for point in line.dropFirst() {
+                // Apps draw what they see of the way, so it is not skipped.
+                let steps = isReal ? max(1, Int((hypot(point.x - from.x, point.y - from.y) / 6).rounded(.up))) : 1
+                for step in 1...steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    let next = CGPoint(x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t)
+                    guard goesOn() else {
+                        last = lock.withLock { lastMousePoint }
+                        return index
+                    }
+                    lock.withLock { lastMousePoint = next }
+                    poster.mouseDrag(to: next)
+                    let now = LiveClock.nowMs()
+                    if now - toldAt >= 16 {
+                        toldAt = now
+                        moved(next)
+                    }
+                    if isReal { Thread.sleep(forTimeInterval: 0.004) }
+                }
+                from = point
+            }
+            moved(last)
+            if isReal { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        return lines.count
     }
 
     public func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
