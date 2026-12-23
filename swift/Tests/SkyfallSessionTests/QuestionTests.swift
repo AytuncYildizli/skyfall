@@ -124,6 +124,42 @@ import SkyfallCore
         }
     }
 
+    /// "Did you mean …?", waiting for its answer.
+    private func askedYesOrNo() async throws -> LiveHarness {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 1, p: 0.97)
+        let tree = SkyfallCore.repoRoot().appendingPathComponent("bench/everyday/safari_tree.txt")
+        let harness = LiveHarness(tree: tree, elements: try parseTreeFile(tree), appName: "Safari", model: model)
+        harness.session.setActingPolicy(.showOnly)
+        harness.driver.submitRequest("Open the weather forecast")
+        try await done(harness, 1)
+        #expect(isYesNoQuestion(harness.collector.all.lastProposedAction()?.question ?? ""))
+        return harness
+    }
+
+    @Test("A typed yes or no answers the question", arguments: ["yes", "No"])
+    func typed(answer: String) async throws {
+        let harness = try await askedYesOrNo()
+        #expect(harness.driver.replaceRequest(answer))
+        if answer == "yes" {
+            try await harness.collector.waitUntil { _ in self.requests(harness).count == 2 }
+            #expect(requests(harness)[1].hasPrefix("click "))
+        } else {
+            try await harness.collector.waitUntil { $0.lastProposedAction()?.kind == .decline }
+            #expect(requests(harness).count == 1)
+        }
+    }
+
+    @Test("Closing the question's card drops the question")
+    func closedCard() async throws {
+        let harness = try await askedYesOrNo()
+        harness.driver.dismissQuestion()
+        #expect(!harness.driver.consumeAnswer("Yes."))
+        #expect(!harness.session.answerQuestion(yes: true))
+        #expect(requests(harness).count == 1)
+    }
+
     @Test("A request of its own is not taken for an answer")
     func newRequests() {
         for text in ["Open Safari", "scroll down", "Search for mugs", "What time is it", "Add milk to my list", "one", "the"] {

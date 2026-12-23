@@ -224,7 +224,7 @@ import Testing
     @Test func controlSpaceIsAHotKeyAndCallsBackOnlyForItself() throws {
         _ = NSApplication.shared
         var count = 0
-        let key = try #require(GlobalHotKey.controlSpace { count += 1 })
+        let key = try #require(TypeShortcut.controlSpace.hotKey { count += 1 })
         func press(_ id: EventHotKeyID) {
             var event: EventRef?
             var id = id
@@ -242,6 +242,53 @@ import Testing
         press(key.id)
         #expect(count == 1)
         press(EventHotKeyID(signature: key.id.signature, id: key.id.id + 1000))
+        #expect(count == 1)
+    }
+
+    @Test func theShortcutCanBeChangedOrTurnedOff() {
+        let suite = NSTemporaryDirectory() + "skyfall.shortcut.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(TypeShortcut.saved(in: defaults) == .controlSpace)
+        for shortcut in TypeShortcut.allCases {
+            shortcut.save(in: defaults)
+            #expect(TypeShortcut.saved(in: defaults) == shortcut)
+        }
+        #expect(TypeShortcut.off.hotKey {} == nil)
+        #expect(TypeShortcut.commandShiftSpace.hotKey {} != nil)
+    }
+
+    // MARK: What the field covers
+
+    @Test func anErrorUnderTheFieldShowsInItAndOnTheCard() {
+        let (field, _) = field()
+        field.showError("No permission")
+        #expect(field.field.placeholderAttributedString?.string == "No permission")
+        field.showError(nil)
+        #expect(field.field.placeholderAttributedString?.string == "Type a request…")
+
+        var card = SkyfallCardView(snapshot: snapshot([
+            .requestStarted(id: "1", text: "Open Mail"), .error("No permission"), .responseDone(.failed),
+        ]))
+        #expect(card.coveredStatus == nil)
+        let height = NSHostingView(rootView: card).fittingSize.height
+        card.typing = true
+        #expect(card.coveredStatus == "No permission")
+        #expect(NSHostingView(rootView: card).fittingSize.height > height)
+    }
+
+    @Test func givingTheKeyboardBackIsReportedOnce() {
+        let (field, panels) = field()
+        var count = 0
+        field.keyboardReturns = { count += 1 }
+        field.show(over: panels, unfolding: false)
+        field.hide()
+        #expect(count == 0)
+        field.show(over: panels, unfolding: false)
+        field.focus()
+        #expect(field.isKey)
+        field.hide()
+        field.hide()
         #expect(count == 1)
     }
 

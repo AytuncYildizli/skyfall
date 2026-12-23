@@ -571,6 +571,8 @@ public struct SkyfallCardView: View {
     public var undo: () -> Void = {}
     public var onStop: () -> Void = {}
     public var onClose: () -> Void = {}
+    /// The text field covers the bar's status line: the card says it instead.
+    var typing = false
 
     public init(
         snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
@@ -634,12 +636,18 @@ public struct SkyfallCardView: View {
         snapshot.response == nil ? "Stop and close" : "Close"
     }
 
+    var coveredStatus: String? {
+        // The finished steps show that a request is done.
+        typing && snapshot.statusText != "Done" ? snapshot.statusText : nil
+    }
+
     /// Changes when a part comes or goes.
     private var parts: [String] {
         [
             snapshot.partialAnswer == nil ? "" : "answer",
             snapshot.proposedAction.map { "\($0.kind)" } ?? "",
             snapshot.permission == nil ? "" : "permission",
+            coveredStatus ?? "",
             "\(snapshot.confirming) \(snapshot.shownOnly) \(snapshot.steps.isEmpty)",
         ]
     }
@@ -664,6 +672,13 @@ public struct SkyfallCardView: View {
             .cardPart(0)
 
             Group {
+                if let status = coveredStatus {
+                    ActionBodyRow(
+                        icon: snapshot.statusIsError ? "exclamationmark.triangle" : "info.circle",
+                        text: status, isError: snapshot.statusIsError
+                    )
+                }
+
                 // The proposed action's own body: the answer reply, the decline
                 // reason, the clarification question. Point-borne kinds (click,
                 // press, type, scroll, open) live on the pointer overlay.
@@ -867,15 +882,17 @@ struct ActionBodyView: View {
 private struct ActionBodyRow: View {
     var icon: String
     var text: String
+    var isError = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isError ? Color.red : .secondary)
                 .accessibilityHidden(true)
             Text(text)
                 .font(.callout)
+                .foregroundStyle(isError ? Color.red : .primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

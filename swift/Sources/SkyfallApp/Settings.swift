@@ -74,6 +74,9 @@ final class SettingsController {
             settings.activation = holdToTalk ? .holdToTalk : .handsFree
         }
     }
+    var typeShortcut = TypeShortcut.saved() {
+        didSet { typeShortcut.save() }
+    }
     var voiceEngine: VoiceEngineKind = VoiceSettings().engine {
         didSet {
             var settings = VoiceSettings()
@@ -89,6 +92,7 @@ final class SettingsController {
     var onPolicyChange: ((ActingPolicy) -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onHoldToTalkChange: ((Bool) -> Void)?
+    var onTypeShortcutChange: ((TypeShortcut) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
     /// Setup and the downloaded models (nil when the app launched without
@@ -188,6 +192,11 @@ final class SettingsController {
                 self.onHoldToTalkChange?($0)
                 self.refresh()
             }),
+            typeShortcut: Binding(get: { self.typeShortcut }, set: {
+                self.typeShortcut = $0
+                self.onTypeShortcutChange?($0)
+                self.refresh()
+            }),
             voiceEngine: Binding(get: { self.voiceEngine }, set: {
                 self.voiceEngine = $0
                 self.onVoiceEngineChange?($0)
@@ -229,6 +238,7 @@ private struct SettingsPane: View {
     @Binding var checksForUpdates: Bool
     let onCheckForUpdates: () -> Void
     @Binding var holdToTalk: Bool
+    @Binding var typeShortcut: TypeShortcut
     @Binding var voiceEngine: VoiceEngineKind
     @Binding var customWordsText: String
     let lastActionMs: Double?
@@ -302,7 +312,13 @@ private struct SettingsPane: View {
             }
         }
         Section("Shortcuts") {
-            LabeledContent("Type a request…", value: "⌃Space")
+            Picker(selection: $typeShortcut) {
+                ForEach(TypeShortcut.allCases, id: \.self) { Text($0.title).tag($0) }
+            } label: {
+                Text("Type a request…")
+                Text("Works in every app. Other apps do not get this shortcut while Skyfall runs.")
+            }
+            .pickerStyle(.menu)
             LabeledContent("Hold to talk", value: "⌥Space")
             LabeledContent("Cancel request", value: "Esc Esc (twice within 600 ms)")
             LabeledContent("Global stop", value: "⇧⌘Esc · Esc while acting")

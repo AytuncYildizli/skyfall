@@ -639,10 +639,28 @@ final class RequestFieldController: NSObject, NSTextFieldDelegate {
     var submit: ((String) -> Void)?
     /// Esc.
     var cancel: (() -> Void)?
+    /// The app in front is getting the keyboard back.
+    var keyboardReturns: (() -> Void)?
+
+    /// The field lies over the status line: an error is said in its place.
+    func showError(_ message: String?) {
+        guard message != shownError else { return }
+        shownError = message
+        field.placeholderAttributedString = NSAttributedString(
+            string: message ?? Self.placeholder,
+            attributes: [
+                .foregroundColor: message == nil ? NSColor.placeholderTextColor : .systemRed,
+                .font: NSFont.preferredFont(forTextStyle: .callout),
+            ]
+        )
+    }
+
+    private static let placeholder = "Type a request…"
+    private var shownError: String?
 
     override init() {
         field = NSTextField(string: "")
-        field.placeholderString = "Type a request…"
+        field.placeholderString = Self.placeholder
         field.font = .preferredFont(forTextStyle: .callout)
         field.isBordered = false
         field.drawsBackground = false
@@ -706,7 +724,10 @@ final class RequestFieldController: NSObject, NSTextFieldDelegate {
         let hadKeyboard = panel.isKeyWindow
         isShown = false
         panel.orderOut(nil)
-        if hadKeyboard { previousFrontmost?.activate() }
+        if hadKeyboard {
+            previousFrontmost?.activate()
+            keyboardReturns?()
+        }
         previousFrontmost = nil
     }
 
@@ -981,7 +1002,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         field.submit = { [weak self] text in self?.submitTyped(text) }
-        field.cancel = { [weak self] in self?.endTyping() }
+        field.cancel = { [weak self] in
+            (self?.driver as? RealSession)?.typingEndedByEscape()
+            self?.endTyping()
+        }
+        field.keyboardReturns = { [weak self] in (self?.driver as? RealSession)?.keyboardReturns() }
         settings.onThresholdChange = { [weak self] value in
             if let real = self?.driver as? RealSession { real.threshold = value }
         }
@@ -999,7 +1024,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
         settings.onHoldToTalkChange = { [weak self] enabled in
             (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
+            // Hands-free would hear the room while a request is typed.
+            if !enabled, self?.typing.isOn == true { self?.muteForTyping() }
         }
+        settings.onTypeShortcutChange = { [weak self] _ in self?.installTypeShortcut() }
         settings.onVoiceEngineChange = { [weak self] _ in
             guard let self, !self.demo else { return }
             self.startSession(demo: false)
@@ -1009,9 +1037,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         installGlobalMonitor()
-        if !focusTest {
-            typeHotKey = GlobalHotKey.controlSpace { [weak self] in self?.typeOverAnything() }
-        }
         // --focus-test is --demo plus assertions (the mock timeline).
         if demo && !focusTest {
             // Demo mode shows sample app icons in the settings view instead
@@ -1023,6 +1048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         installOnboarding()
         installMenuBar()
+        installTypeShortcut()
         installUpdates()
 
         // --onboarding-autopilot: walk the onboarding steps without a user
@@ -1118,7 +1144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for await event in newSession.events {
                 self?.store.snapshot.apply(event)
                 // A microphone that was still starting when typing began.
-                if case .state(.listening) = event, self?.typing.isOn == true { self?.muteForTyping() }
+                if case .state(.listening) = event, let self, self.typing.isOn, !self.settings.holdToTalk {
+                    self.muteForTyping()
+                }
                 if case .responseDone = event, let self, self.closedCard.hides(self.store.snapshot) {
                     self.store.snapshot.dismissed = true
                 }
@@ -1216,10 +1244,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func submitRequest(_ text: String) {
-        if let real = driver as? RealSession {
-            real.replaceRequest(text)
-        }
+    /// True when the text answered an open question: no request starts then.
+    private func submitRequest(_ text: String) -> Bool {
+        (driver as? RealSession)?.replaceRequest(text) ?? false
     }
 
     private func stopRequest() {
@@ -1231,6 +1258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func closeCard() {
         if store.snapshot.response != nil {
             store.snapshot.dismissed = true
+            (driver as? RealSession)?.dismissQuestion()
         } else {
             closedCard.close(store.snapshot)
             stopRequest()
@@ -1301,7 +1329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar.typing = typing.takesStatusLine(snapshot)
         bar.onType = { [weak self] in self?.beginTyping() }
         let unfolding = !panels.isBarUnfolded
-        let card = SkyfallCardView(
+        var card = SkyfallCardView(
             snapshot: snapshot,
             confirm: { [weak self] in self?.confirmAction() },
             permit: { [weak self] in self?.answerPermission($0) },
@@ -1311,6 +1339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onStop: { [weak self] in self?.stopRequest() },
             onClose: { [weak self] in self?.closeCard() }
         )
+        card.typing = bar.typing
+        field.showError(snapshot.statusIsError ? snapshot.statusText : nil)
         let pointer: PointerPreviewView?
         if snapshot.isActive(), let action = snapshot.proposedAction {
             pointer = PointerPreviewView(action: action)
@@ -1494,9 +1524,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        let typeItem = menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: " ")
-        typeItem.keyEquivalentModifierMask = .control
-        typeItem.target = self
+        // installTypeShortcut adds its shortcut.
+        menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
         menu.addItem(.separator())
         let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
@@ -1655,6 +1684,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setMicEnabled(_ enabled: Bool, focusField: Bool = true) {
         guard enabled else {
             beginTyping(focus: focusField)
+            // Asked for, so also when talking needs a key.
+            muteForTyping()
             return
         }
         typing = TypingMode()
@@ -1673,6 +1704,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The shortcut from Settings, in every app and in the menu.
+    private func installTypeShortcut() {
+        guard !focusTest else { return }
+        let shortcut = settings.typeShortcut
+        // The old one goes first, or the new one may be refused.
+        typeHotKey = nil
+        typeHotKey = shortcut.hotKey { [weak self] in self?.typeOverAnything() }
+        let item = statusItem?.menu?.items.first { $0.action == #selector(openRequestField) }
+        item?.keyEquivalent = shortcut == .off ? "" : " "
+        item?.keyEquivalentModifierMask = shortcut.menuModifiers
+    }
+
     @objc private func openRequestField() {
         typeOverAnything()
     }
@@ -1687,19 +1730,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The person goes on with the request under the field: it gets its status
     /// line, and the app the keyboard. What was typed stays in the field.
     private func backToRequest() {
+        // Now, not with the next update: no step may type before that.
+        if field.isKey { field.hide() }
         guard typing.overRequest else { return }
         typing.overRequest = false
         typing.asked = false
         renderPanels(snapshot: store.snapshot)
     }
 
-    /// Turn the microphone off and the status line into a text field.
+    /// Turn the microphone off and the status line into a text field. With
+    /// hold-to-talk nothing is heard without the key: the microphone stays on.
     private func beginTyping(focus: Bool = true) {
         // A click on the bar beside the field comes here too, again and again.
         let wasOn = typing.isOn
         typing.isOn = true
         typing.asked = typing.asked || focus
-        if !wasOn { muteForTyping() }
+        if !wasOn, !settings.holdToTalk { muteForTyping() }
         renderPanels(snapshot: store.snapshot)
         if focus { field.focus() }
     }
@@ -1719,7 +1765,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         typing.sent = true
         typing.asked = false
         typing.overRequest = false
-        submitRequest(text)
+        if submitRequest(text) {
+            typing.sent = false
+            renderPanels(snapshot: store.snapshot)
+            return
+        }
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard let self, self.typing.sent else { return }

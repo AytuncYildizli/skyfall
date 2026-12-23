@@ -464,6 +464,69 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
     }
 
+    /// A plan paused by the text field.
+    private func pausedByTyping() async throws -> LiveHarness {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.holdForTyping(true)
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { self.paused($0) }
+        return harness
+    }
+
+    @Test("Esc in the field stops nothing, whoever hears of it first; the next Esc does", arguments: [false, true])
+    func fieldEscapeThenEscape(tapFirst: Bool) async throws {
+        let harness = try await pausedByTyping()
+        if tapFirst { harness.tap.firePhysical(type: .keyDown, keyCode: 53) }
+        harness.driver.typingEndedByEscape()
+        harness.driver.holdForTyping(false)
+        if !tapFirst { harness.tap.firePhysical(type: .keyDown, keyCode: 53) }
+        #expect(harness.collector.all.lastResponse() == nil)
+        #expect(harness.session.snapshot.paused)
+        harness.tap.firePhysical(type: .keyDown, keyCode: 53)
+        try await harness.collector.waitUntil { $0.lastResponse() == .cancelled }
+    }
+
+    @Test("Resume waits until the app has the keyboard back")
+    func resumeWaitsForTheKeyboard() async throws {
+        let harness = try await pausedByTyping()
+        harness.driver.keyboardReturns(withinMs: 400)
+        let from = LiveClock.nowMs()
+        harness.driver.holdForTyping(false)
+        harness.session.resumeLiveRequest()
+        try await harness.collector.waitUntil { _ in harness.postedAnything() }
+        #expect(LiveClock.nowMs() - from >= 400)
+        try await harness.collector.waitUntil { $0.lastResponse() == .completed }
+    }
+
+    @Test("Muting for typing leaves a running request its state and status")
+    func mutingKeepsTheRequestsState() async throws {
+        let harness = try await pausedByTyping()
+        harness.driver.muteForTyping()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(harness.session.snapshot.state == .acting)
+        #expect(harness.session.snapshot.statusText == "Paused — you are typing")
+        harness.session.globalStop()
+        try await harness.collector.waitUntil { _ in harness.session.snapshot.state == .micMuted }
+    }
+
+    @Test("A typed yes does not confirm what is irreversible; a typed no cancels it")
+    func typedAnswerToAConfirmation() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        #expect(harness.driver.replaceRequest("yes"))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(harness.session.snapshot.confirming)
+        #expect(harness.driver.replaceRequest("no"))
+        try await harness.collector.waitUntil { $0.lastResponse() == .cancelled }
+        #expect(!harness.postedAnything())
+        #expect(requests(harness.collector.all).count == 1)
+    }
+
     @Test("When only showing, a typed request waits for the old one to stop", arguments: [false, true])
     func typedRequestWaitsForASlowStop(stoppedAgain: Bool) async throws {
         let model = FakeModel()

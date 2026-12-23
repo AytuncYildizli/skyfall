@@ -1,5 +1,48 @@
+import AppKit
 import Carbon.HIToolbox
-import Foundation
+
+/// The shortcut that opens the text field from any app. While it is set, no
+/// other app gets that key, so it can be changed or turned off.
+enum TypeShortcut: String, CaseIterable {
+    case controlSpace, controlShiftSpace, commandShiftSpace, off
+
+    static let defaultsKey = "skyfall.typeShortcut"
+
+    static func saved(in defaults: UserDefaults = .standard) -> TypeShortcut {
+        defaults.string(forKey: defaultsKey).flatMap(Self.init) ?? .controlSpace
+    }
+
+    func save(in defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.defaultsKey) }
+
+    var title: String {
+        switch self {
+        case .controlSpace: "⌃Space"
+        case .controlShiftSpace: "⌃⇧Space"
+        case .commandShiftSpace: "⇧⌘Space"
+        case .off: "Off"
+        }
+    }
+
+    var menuModifiers: NSEvent.ModifierFlags {
+        switch self {
+        case .controlSpace: .control
+        case .controlShiftSpace: [.control, .shift]
+        case .commandShiftSpace: [.command, .shift]
+        case .off: []
+        }
+    }
+
+    @MainActor func hotKey(_ pressed: @escaping () -> Void) -> GlobalHotKey? {
+        let modifiers: Int
+        switch self {
+        case .controlSpace: modifiers = controlKey
+        case .controlShiftSpace: modifiers = controlKey | shiftKey
+        case .commandShiftSpace: modifiers = cmdKey | shiftKey
+        case .off: return nil
+        }
+        return GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(modifiers), pressed: pressed)
+    }
+}
 
 /// A shortcut that works in every app. The system hands it over as a hot key:
 /// it needs no permission, and the app in front does not get the keystroke.
@@ -13,10 +56,6 @@ final class GlobalHotKey {
     // Written once in init and read in deinit.
     nonisolated(unsafe) private var hotKey: EventHotKeyRef?
     nonisolated(unsafe) private var handler: EventHandlerRef?
-
-    static func controlSpace(_ pressed: @escaping () -> Void) -> GlobalHotKey? {
-        GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey), pressed: pressed)
-    }
 
     /// nil when the system refuses the shortcut.
     init?(keyCode: UInt32, modifiers: UInt32, pressed: @escaping () -> Void) {

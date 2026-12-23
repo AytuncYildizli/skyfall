@@ -448,6 +448,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The person types over a running request: no step may post input, which
     /// would land in the text field.
     private var heldForTyping = false
+    /// An Esc in the text field reaches the session twice, in either order: from
+    /// the field and from the event tap. When only one has come, it is here.
+    private var fieldEscapeMs: Double?
+    private var tapEscapeMs: Double?
+    private static let escapePairMs: Double = 500
+    /// No step posts input before this: the app in front is only just getting
+    /// the keyboard back from the text field.
+    private var keyboardBackAtMs: Double = 0
     private var recentResponseTimesMs: [Double] = []
     private var policyValue: ActingPolicy
     private var liveInputStorage: LiveInputController?
@@ -731,6 +739,49 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// Esc closed the text field. The event tap reports the same key press, and
+    /// may do so only after the field is gone: that one must not stop the request.
+    public func typingEndedByEscape() {
+        let now = LiveClock.nowMs()
+        withLock {
+            let tapCameFirst = tapEscapeMs.map { now - $0 < Self.escapePairMs } ?? false
+            tapEscapeMs = nil
+            fieldEscapeMs = tapCameFirst ? nil : now
+        }
+    }
+
+    /// Whether this Esc from the tap was meant for the text field.
+    private func isFieldEscape() -> Bool {
+        let now = LiveClock.nowMs()
+        return withLock {
+            if let closed = fieldEscapeMs {
+                fieldEscapeMs = nil
+                if now - closed < Self.escapePairMs { return true }
+            }
+            if heldForTyping { tapEscapeMs = now }
+            return heldForTyping
+        }
+    }
+
+    /// The text field gave the keyboard back. The app in front has it only a
+    /// moment later, and a keystroke posted before that would be lost.
+    public func keyboardReturns(withinMs delay: Double = 150) {
+        withLock { keyboardBackAtMs = LiveClock.nowMs() + delay }
+    }
+
+    private func waitForKeyboard() async {
+        while true {
+            let left = withLock { keyboardBackAtMs } - LiveClock.nowMs()
+            guard left > 0 else { return }
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000))
+        }
+    }
+
+    /// The card with the question was closed: a later "yes" answers nothing.
+    public func dismissQuestion() {
+        withLock { clearQuestionLocked() }
+    }
+
     private func setMicEnabled(_ enabled: Bool, keepingQuestion: Bool) {
         withLock { micEnabled = enabled }
         if enabled {
@@ -757,7 +808,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 if !keepingQuestion { clearQuestionLocked() }
             }
             send(.inputLevel(0))
-            send(.state(.micMuted))
+            // A running request keeps its state, and with it the spinner, the
+            // Stop button and what the status line says. Its end reports this.
+            if withLock({ request == nil }) { send(.state(.micMuted)) }
         }
     }
 
@@ -1674,7 +1727,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// Run `text` instead of the current request: that one stops first. When
     /// Skyfall only shows, stopping takes until its decision returns.
-    public func replaceRequest(_ text: String) {
+    ///
+    /// A typed yes or no to an open question is its answer, with the rules of a
+    /// spoken one: it never confirms something irreversible. Returns true then.
+    @discardableResult
+    public func replaceRequest(_ text: String) -> Bool {
+        if consumeAnswer(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return true }
         let running = withLock { () -> ActiveRequest? in
             if request != nil { nextRequest = text }
             return request
@@ -1684,6 +1742,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } else {
             submitRequest(text)
         }
+        return false
     }
 
     private func finish(_ active: ActiveRequest, _ status: ResponseStatus) {
@@ -2126,7 +2185,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
             // Nothing acts meanwhile, and Esc closes the text field.
-            if !withLock({ heldForTyping }) { globalStop() }
+            if !isFieldEscape() { globalStop() }
             return
         }
         // The tap's copy of a click its button already reported: neither a
@@ -2447,6 +2506,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return .failed(Self.liveTapUnavailableMessage)
         }
         while true {
+            await waitForKeyboard()
             if withLock({ heldForTyping }) { pause(active, reason: "you are typing") }
             let state: (
                 paused: Bool, cancelled: Bool, generation: Int, index: Int,
