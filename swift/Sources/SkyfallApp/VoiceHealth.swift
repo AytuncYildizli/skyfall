@@ -129,13 +129,15 @@ final class VoiceHealth {
     /// "No sound from <device>": with the lid closed (no built-in display
     /// active) and a built-in default input, say so — that microphone is off.
     static func silenceMessage() -> String {
-        let device = AVCaptureDevice.default(for: .audio)
+        // Without the chosen one Skyfall listens to the system's.
+        let device = VoiceSettings().inputDevice.flatMap(AVCaptureDevice.init(uniqueID:))
+            ?? AVCaptureDevice.default(for: .audio)
         let name = device?.localizedName ?? "the microphone"
         let builtInInput = device?.transportType == Int32(bitPattern: kAudioDeviceTransportTypeBuiltIn)
         if builtInInput && !builtInDisplayActive() {
-            return "No sound: \(name) is off with the lid closed. Choose another input in Sound settings."
+            return "No sound: \(name) is off with the lid closed. Choose another one in Settings › Voice."
         }
-        return "No sound from \(name). Check the input in Sound settings."
+        return "No sound from \(name). Check it in Settings › Voice."
     }
 
     private static func builtInDisplayActive() -> Bool {

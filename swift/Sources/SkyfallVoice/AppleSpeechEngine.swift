@@ -80,7 +80,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         }
     }
 
-    private let locale = Locale(identifier: "en_US")
+    private let locale: Locale
     /// Names the user is likely to say.
     private let hints: [String]
     private let lock = NSLock()
@@ -99,7 +99,13 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
     )!
 
-    public init(hints: [String] = []) {
+    /// The languages it can listen for (BCP 47).
+    public static func supportedLanguages() async -> [String] {
+        await DictationTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
+    }
+
+    public init(language: String = "en-US", hints: [String] = []) {
+        locale = Locale(identifier: language)
         self.hints = Array(hints.prefix(Self.maxHints))
     }
 
@@ -142,10 +148,25 @@ public final class AppleSpeechEngine: @unchecked Sendable {
     /// Install speech assets if needed. Returns the time spent in seconds.
     public func prepareAssets() async throws -> TimeInterval {
         let started = Date()
+        guard await DictationTranscriber.supportedLocale(equivalentTo: locale) != nil else {
+            throw AppleSpeechEngineError.notAvailable("\(locale.identifier(.bcp47)) is not supported")
+        }
+        await makeRoomForLanguage()
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [makeTranscriber()]) {
             try await request.downloadAndInstall()
         }
         return Date().timeIntervalSince(started)
+    }
+
+    /// macOS keeps a few languages at a time for an app and refuses one more:
+    /// give back those that were chosen before.
+    private func makeRoomForLanguage() async {
+        let reserved = await AssetInventory.reservedLocales
+        let wanted = locale.identifier(.bcp47)
+        guard reserved.count >= AssetInventory.maximumReservedLocales,
+            !reserved.contains(where: { $0.identifier(.bcp47) == wanted })
+        else { return }
+        for old in reserved { await AssetInventory.release(reservedLocale: old) }
     }
 
     /// Start listening. Call `analyze(samples:)` to feed 16 kHz mono audio.

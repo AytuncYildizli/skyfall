@@ -213,6 +213,65 @@ import Testing
         }
     }
 
+    @Test("A blocked app is left alone under every policy, also when it is allowed")
+    func blockedApp() async throws {
+        for policy in [ActingPolicy.ask, .always, .neverAsk] {
+            for request in ["Search", "Click Move to Trash"] {
+                let harness = try makeHarness()
+                harness.driver.liveSettings.blockApp(bundleId: "Test.Fixture", name: "Skyfall Fixture")
+                harness.driver.liveSettings.allowApp(bundleId: "test.fixture", name: "Skyfall Fixture")
+                harness.driver.setActingPolicy(policy)
+                harness.driver.submitRequest(request)
+                try await harness.collector.waitUntil { $0.lastResponse() != nil }
+                #expect(harness.collector.all.lastResponse() == .cancelled)
+                #expect(!harness.postedAnything())
+                #expect(questions(harness).isEmpty)
+                #expect(confirmations(harness) == 0)
+                #expect(harness.collector.all.lastProposedAction()?.kind == .decline)
+            }
+        }
+    }
+
+    @Test("An app blocked while its question waits stays untouched after a yes")
+    func blockedMeanwhile() async throws {
+        let harness = try makeHarness()
+        try await ask(harness, "Search")
+        harness.driver.liveSettings.blockApp(bundleId: "test.fixture", name: "Skyfall Fixture")
+        #expect(click(harness, .once))
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("A blocked app is not opened either")
+    func blockedOpen() async throws {
+        let harness = try makeHarness()
+        let opened = FrontAppBox(pid: 0, name: "")
+        harness.driver.liveAppOpener = { app in
+            opened.set(pid: 7, name: app.name)
+            return LiveOpenedApp(ok: true, pid: 7, message: "opened")
+        }
+        harness.driver.liveSettings.blockApp(bundleId: "com.apple.Safari", name: "Safari")
+        harness.driver.setActingPolicy(.neverAsk)
+        harness.driver.submitRequest("open Safari and type hello")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(opened.current.pid != 7)
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("Blocking takes an app off the allowed list, and it asks again once unblocked")
+    func blockAndUnblock() throws {
+        let settings = try makeHarness().driver.liveSettings
+        settings.allowApp(bundleId: "test.bank", name: "Bank")
+        settings.blockApp(bundleId: "test.bank", name: "Bank")
+        #expect(settings.allowedApps.isEmpty)
+        #expect(settings.isBlocked(bundleId: "TEST.bank", name: "Other"))
+        #expect(settings.isBlocked(bundleId: nil, name: "bank"))
+        #expect(!settings.isBlocked(bundleId: "test.other", name: "Bank"))
+        settings.unblockApp(bundleId: "test.bank")
+        #expect(!settings.isBlocked(bundleId: "test.bank", name: "Bank"))
+        #expect(settings.allowedApps.isEmpty)
+    }
+
     @Test("The screen is checked again after the answer")
     func targetGone() async throws {
         let harness = try makeHarness()

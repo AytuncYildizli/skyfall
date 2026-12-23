@@ -615,6 +615,7 @@ public final class LiveInputController: @unchecked Sendable {
 public struct LiveSettings {
     public static let policyKey = "skyfall.actingPolicy"
     public static let allowedAppsKey = "skyfall.allowedApps"
+    public static let blockedAppsKey = "skyfall.blockedApps"
     /// Up to 0.2.3: the on/off switch the policy replaced.
     public static let liveModeKey = "skyfall.liveMode"
     public static let explanationSeenKey = "skyfall.liveExplanationSeen"
@@ -656,6 +657,35 @@ public struct LiveSettings {
         var apps = allowedApps
         apps[bundleId] = nil
         defaults.set(apps, forKey: Self.allowedAppsKey)
+    }
+
+    /// The apps Skyfall never acts in, whatever the policy: bundle identifier
+    /// to name.
+    public var blockedApps: [String: String] {
+        defaults.dictionary(forKey: Self.blockedAppsKey) as? [String: String] ?? [:]
+    }
+
+    public func blockApp(bundleId: String, name: String) {
+        var apps = blockedApps
+        apps[bundleId] = name
+        defaults.set(apps, forKey: Self.blockedAppsKey)
+        // Unblocked later, it asks again.
+        removeAllowedApp(bundleId: bundleId)
+    }
+
+    public func unblockApp(bundleId: String) {
+        var apps = blockedApps
+        apps[bundleId] = nil
+        defaults.set(apps, forKey: Self.blockedAppsKey)
+    }
+
+    /// An app whose identifier cannot be read is recognized by its name.
+    public func isBlocked(bundleId: String?, name: String) -> Bool {
+        let apps = blockedApps
+        guard let bundleId else {
+            return apps.values.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        return apps.keys.contains { $0.caseInsensitiveCompare(bundleId) == .orderedSame }
     }
 
     /// Settings that only ever show, kept apart from the user's own

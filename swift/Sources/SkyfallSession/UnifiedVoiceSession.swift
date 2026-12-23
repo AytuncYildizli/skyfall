@@ -213,7 +213,7 @@ public final class UnifiedVoiceSession {
             parakeetEngine = loaded
 
         case .appleSpeechAnalyzer:
-            let engine = AppleSpeechEngine(hints: AppIndex.shared.spokenNames(limit: AppleSpeechEngine.maxHints))
+            let engine = Self.makeAppleEngine()
             appleEngine = engine
             do {
                 try await engine.start()
@@ -224,6 +224,13 @@ public final class UnifiedVoiceSession {
             startAppleConsumers(engine: engine)
         }
         started = true
+    }
+
+    private static func makeAppleEngine() -> AppleSpeechEngine {
+        AppleSpeechEngine(
+            language: VoiceSettings().speechLanguage,
+            hints: AppIndex.shared.spokenNames(limit: AppleSpeechEngine.maxHints)
+        )
     }
 
     /// Flush buffered audio and emit any remaining utterance.
@@ -267,7 +274,7 @@ public final class UnifiedVoiceSession {
             consumersTask?.cancel()
             consumersTask = nil
             appleEngine?.stop()
-            let engine = AppleSpeechEngine(hints: AppIndex.shared.spokenNames(limit: AppleSpeechEngine.maxHints))
+            let engine = Self.makeAppleEngine()
             appleEngine = engine
             do {
                 try await engine.start()

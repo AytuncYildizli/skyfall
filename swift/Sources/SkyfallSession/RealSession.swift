@@ -828,15 +828,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// "Speak replies" was switched: the microphone has to start again, with
     /// or without taking the Mac's own sound out.
-    public func speakRepliesChanged() {
-        let old = withLock { () -> MicSource? in
-            defer { mic = nil }
-            return mic
-        }
-        guard let old else { return }
-        old.stop()
-        Task { await startMic() }
-    }
+    public func speakRepliesChanged() { inputDeviceChanged() }
 
     public func setHoldToTalkPressed(_ pressed: Bool) {
         guard voiceSettings.holdToTalk else { return }
@@ -948,6 +940,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // Stop button and what the status line says. Its end reports this.
             if withLock({ request == nil }) { send(.state(.micMuted)) }
         }
+    }
+
+    /// Another microphone was chosen in Settings: listen to that one. With the
+    /// microphone off there is nothing to do; turning it on reads the choice.
+    public func inputDeviceChanged() {
+        let old = withLock { () -> MicSource? in
+            let mic = self.mic
+            self.mic = nil
+            return mic
+        }
+        guard let old else { return }
+        old.stop()
+        Task { await startMic() }
     }
 
     @discardableResult
@@ -1089,6 +1094,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 return false
             }
         }
+        // It may have been blocked since.
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontId = bundleIdentifier(pid: front?.processIdentifier ?? 0)
+        let frontName = state.appName ?? front?.localizedName ?? "this app"
+        if liveSettings.isBlocked(bundleId: frontId, name: frontName) {
+            send(.statusText(Self.blockedMessage(frontName)))
+            return false
+        }
         let combo: KeyCombo
         let label: String
         switch state.offer.kind {
@@ -1155,7 +1168,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.state(.micMuted))
             return
         }
-        let mic = MicSource(cancelsEcho: voiceSettings.speakReplies)
+        let mic = MicSource(deviceUID: voiceSettings.inputDevice, cancelsEcho: voiceSettings.speakReplies)
         mic.onChunk = { [weak self] samples, rms in
             self?.handleMic(samples: samples, rms: rms)
         }
@@ -2357,6 +2370,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
         if canAct, !active.previewOnly,
            let first = decision.actions.first, !isConversational(first) {
+            // No question about an app that is off limits anyway.
+            if let reason = blockedReason(first, expectedName: target.appName, expectedPid: target.pid) {
+                await handleLiveOutcome(.blocked(reason), active: active)
+                return
+            }
             // Before any question: the tap is what proves the answer.
             guard configureLiveTap() else {
                 fail(active, Self.liveTapUnavailableMessage)
@@ -2819,18 +2837,28 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 name: handler?.deletingPathExtension().lastPathComponent ?? "the browser", opens: true
             )
         case .click, .clickPoint, .press, .type, .scroll:
-            let bundleId: String?
-            if let provider = appIdentifierProvider {
-                bundleId = provider(expectedPid)
-            } else if let override = frontAppOverride {
-                bundleId = override.bundleId
-            } else {
-                bundleId = NSRunningApplication(processIdentifier: pid_t(expectedPid))?.bundleIdentifier
-            }
             return AppPermissionRequest(
-                bundleId: bundleId, name: expectedName.isEmpty ? "the front app" : expectedName
+                bundleId: bundleIdentifier(pid: expectedPid), name: expectedName.isEmpty ? "the front app" : expectedName
             )
         }
+    }
+
+    private func bundleIdentifier(pid: Int32) -> String? {
+        if let provider = appIdentifierProvider { return provider(pid) }
+        if let override = frontAppOverride { return override.bundleId }
+        return NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier
+    }
+
+    /// Why this step must not run: its app is one Skyfall never acts in.
+    private func blockedReason(_ action: PlannedAction, expectedName: String, expectedPid: Int32) -> String? {
+        guard let app = permissionApp(for: action, expectedName: expectedName, expectedPid: expectedPid),
+            liveSettings.isBlocked(bundleId: app.bundleId, name: app.name)
+        else { return nil }
+        return Self.blockedMessage(app.name)
+    }
+
+    static func blockedMessage(_ name: String) -> String {
+        "Skyfall is set to never act in \(name). You can change that in Settings › Actions."
     }
 
     private func isAllowed(_ app: AppPermissionRequest, active: ActiveRequest) -> Bool {
@@ -2960,6 +2988,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 continue
             }
 
+            // First of all, and on every pass: no yes and no policy stands
+            // above it, and the app may be blocked while a question waits.
+            if let reason = blockedReason(action, expectedName: expectedName, expectedPid: expectedPid) {
+                return .blocked(reason)
+            }
             if let refusal = agentRefusal(action, active: active, appName: expectedName, pid: expectedPid) {
                 return .blocked(refusal)
             }
