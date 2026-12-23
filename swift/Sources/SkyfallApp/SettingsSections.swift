@@ -498,3 +498,57 @@ struct HistorySections: View {
             Text("History")
         } footer: {
             Footnote("History stays on this Mac. What you say into a password field is never saved.")
+        }
+        Section {
+            LabeledContent(count == 1 ? "1 entry" : "\(count) entries") {
+                Button("Open History…", action: openHistory)
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log.logURL]) }
+                    .disabled(!FileManager.default.fileExists(atPath: log.logURL.path))
+                Button("Clear…") { asked = .clear }.disabled(count == 0)
+            }
+        }
+        .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in reload() }
+        .alert(title, isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }), presenting: asked) {
+            question in
+            Button("Delete", role: .destructive) {
+                switch question {
+                case .clear: log.clear()
+                case .keep(let days, _): apply(days)
+                }
+                reload()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("You can't undo this.")
+        }
+    }
+
+    private var title: String {
+        switch asked {
+        case .keep(let days, let deletes):
+            "Delete \(deletes == 1 ? "1 entry" : "\(deletes) entries") older than \(days == 1 ? "1 day" : "\(days) days")?"
+        default: "Delete all history?"
+        }
+    }
+
+    private func reload() {
+        count = log.entries().count
+    }
+
+    private func keep(_ new: Int?) {
+        let deletes = new.map { log.countOlder(thanDays: $0) } ?? 0
+        if let new, deletes > 0 {
+            asked = .keep(days: new, deletes: deletes)
+        } else {
+            apply(new)
+        }
+    }
+
+    private func apply(_ new: Int?) {
+        days = new
+        settings.days = new
+        log.expire()
+        reload()
+    }
+}
