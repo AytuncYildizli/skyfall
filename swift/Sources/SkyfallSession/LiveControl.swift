@@ -387,6 +387,8 @@ public struct ConfirmationDetails: Sendable, Equatable, Codable {
     public var target: String
     /// The app the action lands in.
     public var app: String
+    /// Why this is asked, when no rule did but the second opinion.
+    public var doubt: String?
     /// One-line rendering of all three, for accessibility and tests.
     public var summary: String
 

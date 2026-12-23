@@ -2141,6 +2141,32 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return agent.limits.permits(bundleId: app.bundleId) ? nil : agent.limits.appRefusal
     }
 
+    /// Why the person should be asked about a step the rules let through; nil
+    /// when the model sees nothing in it. It can only add a question. Without
+    /// an answer from it the person is asked too: a check that is switched on
+    /// must not be left out without a word.
+    private func doubt(about action: PlannedAction, agent: AgentTask, appName: String, pid: Int32) async -> String? {
+        // What is not asked about needs no look at the window.
+        guard agentStepContext(action, app: appName) != nil else { return nil }
+        var target = TargetInfo(appName: appName, pid: pid)
+        var items: [WindowItem] = []
+        var app = appName
+        if case .openURL = action {
+            app = permissionApp(for: action, expectedName: appName, expectedPid: pid)?.name ?? appName
+        } else {
+            target.location = targetOverride == nil ? TargetReader.windowTitle(pid: pid) : targetOverride?.location
+            items = await readWindow(target)?.reading.items ?? []
+        }
+        guard let context = agentStepContext(
+            action, app: app, window: target.location, items: items, earlier: agent.memory.earlier
+        ) else { return nil }
+        guard let model = await readyModel(),
+            let score = try? modelWork.withLock({ try secondOpinion(context, model: model) })
+        else { return "Skyfall\u{2019}s second opinion on this step is not available, so it asks you." }
+        return score >= SECOND_OPINION_THRESHOLD
+            ? "Skyfall is not sure this step is harmless. It may spend, send, delete or change something." : nil
+    }
+
     func agentTarget() async -> TargetInfo {
         if let targetOverride { return targetOverride }
         return await TargetReader.read(excludePid: ownPid)
@@ -3127,11 +3153,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let prefConfirm = flagged.needs || livePrefRequiresConfirmation(action)
             let approved = active.withLock { $0.approvedIndex == index }
             let confirmed = approved ? active.withLock { $0.approvedBy } : nil
-            if confirms(active), !approved, irreversible || prefConfirm {
-                let details = liveConfirmationDetails(action, appName: expectedName)
+            var doubt: String?
+            if !approved, !irreversible, !prefConfirm, let agent = active.agent, agent.asksSecondOpinion {
+                doubt = await self.doubt(about: action, agent: agent, appName: expectedName, pid: expectedPid)
+                // Loading the model can take a while.
+                let after = active.withLock {
+                    (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
+                }
+                if after.generation != generation { return .superseded }
+                if after.cancelled { return .stopped }
+                if after.paused { return .paused }
+                if let refusal = agentRefusal(action, active: active, appName: expectedName, pid: expectedPid) {
+                    return .blocked(refusal)
+                }
+            }
+            if confirms(active), !approved, irreversible || prefConfirm || doubt != nil {
+                var details = liveConfirmationDetails(action, appName: expectedName)
+                details.doubt = doubt
                 active.withLock {
                     $0.pendingConfirm = true
-                    $0.confirmationIrreversible = irreversible
+                    $0.confirmationIrreversible = irreversible || doubt != nil
                     $0.hardwareProof = nil
                     $0.confirmationGeneration += 1
                     $0.executing = false

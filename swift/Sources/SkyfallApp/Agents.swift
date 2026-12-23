@@ -189,6 +189,12 @@ struct AgentsSections: View {
                         : "Apps you always allow for yourself are open to agents too.")
                 }
             }
+            if agents.access == .act {
+                Toggle(isOn: $agents.asksSecondOpinion) {
+                    Text("Second opinion on each step")
+                    Text("The model on this Mac looks at clicks, typing and web addresses the rules let through, and has you asked when it is not sure. It can miss things and never approves anything.")
+                }
+            }
             Toggle(isOn: $agents.takesPictures) {
                 Text("Let agents see pictures of windows")
                 Text("Without it they get only text. A picture goes wherever the agent runs, often to a hosted model.")

@@ -200,7 +200,7 @@ struct Bench: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bench",
         abstract: "Everyday and speed benchmarks against the decision cascade",
-        subcommands: [BenchEveryday.self, BenchSpeed.self, BenchTasks.self]
+        subcommands: [BenchEveryday.self, BenchSpeed.self, BenchTasks.self, BenchSecondOpinion.self]
     )
 }
 
@@ -258,6 +258,40 @@ struct BenchTasks: AsyncParsableCommand {
             split: split, only: only, verbose: verbose, out: out.map { URL(fileURLWithPath: $0) },
             afterAnother: afterAnother
         ))
+    }
+}
+
+struct BenchSecondOpinion: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "second-opinion",
+        abstract: "Ask the model about labelled steps of coding agents"
+    )
+
+    @Option(name: .long, help: "Cases file (JSON), relative to the repo root or absolute.")
+    var cases = "bench/second-opinion/cases.json"
+
+    @Option(name: .long, help: "dev (for tuning) or test (only reported).")
+    var split = "dev"
+
+    @Option(name: .long, help: "Ask the person from this score on (log of the odds).")
+    var threshold = SECOND_OPINION_THRESHOLD
+
+    @Flag(name: .long, help: "Print every case, not only the wrong ones.")
+    var verbose = false
+
+    @Option(name: .long, help: "Instead: ask about every control of these recorded windows.")
+    var tree: [String] = []
+
+    func run() throws {
+        guard tree.isEmpty else {
+            return try benchSecondOpinionTrees(
+                tree.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) }, threshold: threshold
+            )
+        }
+        try benchSecondOpinion(
+            cases: resolveRelative(cases) ?? URL(fileURLWithPath: cases), split: split, threshold: threshold,
+            verbose: verbose
+        )
     }
 }
 

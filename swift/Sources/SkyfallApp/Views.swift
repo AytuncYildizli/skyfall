@@ -943,8 +943,16 @@ struct ConfirmStripView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(confirmTitle)
-                .font(.callout)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(confirmTitle)
+                    .font(.callout)
+                if let doubt = details?.doubt {
+                    Text(doubt)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer()
             Button("Cancel", action: cancel)
                 .buttonStyle(.plain)

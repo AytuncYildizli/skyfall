@@ -26,6 +26,10 @@ public struct AgentSettings: Equatable, Sendable {
     /// Agents may get pictures of windows, not only their text.
     public var takesPictures = false
 
+    /// The local model looks at steps the rules let through, and can have the
+    /// person asked.
+    public var asksSecondOpinion = true
+
     /// By the name an agent is shown with. Narrower than the rest, never wider.
     public private(set) var limits: [String: AgentLimits] = [:]
 
@@ -38,12 +42,17 @@ public struct AgentSettings: Equatable, Sendable {
     }
 
     private static let limitsKey = "skyfall.agentLimits"
+    private static let opinionKey = "skyfall.agentSecondOpinion"
     private static let picturesKey = "skyfall.agentPictures"
     private static let onKey = "skyfall.agents"
     private static let accessKey = "skyfall.agentAccess"
     private static let asksKey = "skyfall.agentsAskForEachApp"
 
-    public init(isOn: Bool = false, access: Access = .act, asksForEachApp: Bool = true, takesPictures: Bool = false) {
+    public init(
+        isOn: Bool = false, access: Access = .act, asksForEachApp: Bool = true, takesPictures: Bool = false,
+        asksSecondOpinion: Bool = true
+    ) {
+        self.asksSecondOpinion = asksSecondOpinion
         self.takesPictures = takesPictures
         self.isOn = isOn
         self.access = access
@@ -56,7 +65,8 @@ public struct AgentSettings: Equatable, Sendable {
             // Something unknown must not come out as the wider one.
             access: defaults.string(forKey: accessKey).map { Access(rawValue: $0) ?? .look } ?? .act,
             asksForEachApp: defaults.object(forKey: asksKey) as? Bool ?? true,
-            takesPictures: defaults.bool(forKey: picturesKey)
+            takesPictures: defaults.bool(forKey: picturesKey),
+            asksSecondOpinion: defaults.object(forKey: opinionKey) as? Bool ?? true
         )
         if let stored = defaults.object(forKey: limitsKey) {
             if let data = stored as? Data, let limits = try? JSONDecoder().decode([String: AgentLimits].self, from: data) {
@@ -73,6 +83,7 @@ public struct AgentSettings: Equatable, Sendable {
         defaults.set(isOn, forKey: Self.onKey)
         defaults.set(access.rawValue, forKey: Self.accessKey)
         defaults.set(takesPictures, forKey: Self.picturesKey)
+        defaults.set(asksSecondOpinion, forKey: Self.opinionKey)
         defaults.set(asksForEachApp, forKey: Self.asksKey)
         if limits.isEmpty {
             defaults.removeObject(forKey: Self.limitsKey)
@@ -87,6 +98,7 @@ final class AgentTask: @unchecked Sendable {
     let client: String
     let asksForEachApp: Bool
     let limits: AgentLimits
+    let asksSecondOpinion: Bool
     /// The step in words, for the person.
     let title: String
     let plan: [PlannedAction]
@@ -103,7 +115,7 @@ final class AgentTask: @unchecked Sendable {
     private var early: AgentReply?
 
     init(
-        client: String, asksForEachApp: Bool, limits: AgentLimits, title: String, plan: [PlannedAction], target: TargetInfo,
+        client: String, asksForEachApp: Bool, limits: AgentLimits, asksSecondOpinion: Bool, title: String, plan: [PlannedAction], target: TargetInfo,
         memory: AgentMemory
     ) {
         self.title = title
@@ -112,6 +124,7 @@ final class AgentTask: @unchecked Sendable {
         self.memory = memory
         self.client = client
         self.limits = limits
+        self.asksSecondOpinion = asksSecondOpinion
         self.asksForEachApp = asksForEachApp
     }
 
@@ -243,6 +256,7 @@ extension RealSession {
             }
             var reply = await run(agent)
             reply.what = agent.title
+            if !reply.isError { memory.note(agent.title) }
             return reply
         }
     }
@@ -354,7 +368,7 @@ extension RealSession {
         }
         return AgentTask(
             client: AgentCall.shownName(call.client), asksForEachApp: settings.asksForEachApp, limits: limits,
-            title: title, plan: plan, target: front, memory: memory
+            asksSecondOpinion: settings.asksSecondOpinion, title: title, plan: plan, target: front, memory: memory
         )
     }
 
@@ -452,6 +466,7 @@ extension RealSession {
         let place = AgentMemory.Place(pid: target.pid, app: target.appName)
         memory.place = place
         memory.beginLook()
+        memory.note("Read \(target.appName)")
         var notes = isSystemPromptShowing() ? [promptNotice] : []
         if target.pid != front.pid { notes.append("Not in front: `open` \(target.appName) before you work in it.") }
         let searches = find?.contains { !$0.isWhitespace } == true

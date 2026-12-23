@@ -29,6 +29,7 @@ final class AgentMemory: @unchecked Sendable {
     private var look = 0
     private var allowed: Set<String> = []
     private var isConnected = false
+    private var steps: [String] = []
     private var currentPlace: Place?
     private let limit: Int
 
@@ -50,6 +51,13 @@ final class AgentMemory: @unchecked Sendable {
     var connected: Bool {
         get { withLock { isConnected } }
         set { withLock { isConnected = newValue } }
+    }
+
+    /// The last things the agent did, oldest first.
+    var earlier: [String] { withLock { steps } }
+
+    func note(_ step: String) {
+        withLock { if steps.last != step { steps = (steps + [step]).suffix(4) } }
     }
 
     func allows(_ app: String) -> Bool { withLock { allowed.contains(app) } }

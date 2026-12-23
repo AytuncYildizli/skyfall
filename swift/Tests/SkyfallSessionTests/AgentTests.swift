@@ -169,10 +169,11 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         let relay: AgentRelay
         let lines: Lines
         let socket: URL
+        let model = FakeModel()
 
         init(_ settings: AgentSettings = AgentSettings(isOn: true), policy: ActingPolicy = .always) throws {
             let url = SkyfallCore.repoRoot().appendingPathComponent("tests/fixtures/skyfall_fixture_tree.txt")
-            let harness = LiveHarness(tree: url, elements: try parseTreeFile(url), appName: "Skyfall Fixture")
+            let harness = LiveHarness(tree: url, elements: try parseTreeFile(url), appName: "Skyfall Fixture", model: model)
             harness.session.setActingPolicy(policy)
             self.harness = harness
             socket = socketURL()
@@ -381,6 +382,59 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         try await setup.wait(for: Self.isConfirm)
         setup.harness.driver.globalStop()
         #expect(try await setup.lines.answer(3).isError)
+    }
+
+    @Test("A doubt of the model asks the person, who can only answer with a click", arguments: [0.9, nil])
+    func doubt(p: Double?) async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        setup.model.doubt = p
+        try await setup.click(1, "Search")
+        try await setup.wait(for: Self.isConfirm)
+        #expect(setup.harness.session.snapshot.confirmDetails?.doubt != nil)
+        setup.harness.driver.processDecodedFinal("Yes.", decodeMs: 0, started: 0)
+        #expect(!setup.harness.driver.confirmPendingRequest())
+        #expect(!setup.harness.postedAnything())
+        setup.click()
+        #expect(setup.harness.driver.confirmPendingRequest())
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(setup.harness.postedAnything())
+        // The yes is for this step; it is not asked about again.
+        #expect(setup.model.judged.count == 1)
+    }
+
+    @Test("Without a doubt, or with the second opinion off, nobody is asked", arguments: [true, false])
+    func noDoubt(isOn: Bool) async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false, asksSecondOpinion: isOn))
+        setup.harness.enableLive()
+        setup.model.doubt = isOn ? 0 : 1
+        try await setup.click(1, "Search")
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(setup.model.judged.count == (isOn ? 1 : 0))
+        #expect(!setup.harness.collector.all.contains(where: Self.isConfirm))
+    }
+
+    @Test("The model cannot talk away what the rules ask, and is not asked then")
+    func rulesStand() async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        setup.model.doubt = 0
+        try await setup.click(1, "Move to Trash")
+        try await setup.wait(for: Self.isConfirm)
+        #expect(setup.model.judged.isEmpty)
+        #expect(setup.harness.session.snapshot.confirmDetails?.doubt == nil)
+        setup.harness.driver.globalStop()
+        #expect(try await setup.lines.answer(1).isError)
+    }
+
+    @Test("The person's own request gets no second opinion")
+    func ownRequestIsNotJudged() async throws {
+        let setup = try Setup()
+        setup.harness.enableLive()
+        setup.model.doubt = 1
+        setup.harness.driver.submitRequest("press Return")
+        try await setup.harness.collector.waitUntil { $0.lastResponse() == .completed }
+        #expect(setup.model.judged.isEmpty)
     }
 
     @Test("New limits end the step that waits, other changes do not")
@@ -734,5 +788,8 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         #expect(AgentSettings.load(from: defaults) == AgentSettings(isOn: true, access: .look, asksForEachApp: false))
         defaults.set("everything", forKey: "skyfall.agentAccess")
         #expect(AgentSettings.load(from: defaults).access == .look)
+        #expect(AgentSettings.load(from: defaults).asksSecondOpinion)
+        AgentSettings(asksSecondOpinion: false).save(to: defaults)
+        #expect(!AgentSettings.load(from: defaults).asksSecondOpinion)
     }
 }

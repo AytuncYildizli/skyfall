@@ -132,7 +132,7 @@ enum Snapshots {
                         executable: "/Applications/Skyfall.app/Contents/MacOS/Skyfall"
                     )
                 }.formStyle(.grouped),
-                size: NSSize(width: SettingsTab.width, height: dark ? 1000 : SettingsTab.agents.height), dark: dark,
+                size: NSSize(width: SettingsTab.width, height: dark ? 1080 : SettingsTab.agents.height), dark: dark,
                 to: dir, name: "settings-agents-\(dark ? "dark" : "light")"
             )
         }
@@ -175,6 +175,16 @@ enum Snapshots {
         try renderInWindow(
             barAndCard(agentSnapshot), size: NSSize(width: 860, height: 400), dark: true, to: dir,
             name: "permission-agent"
+        )
+        var doubtSnapshot = modelSnapshot
+        doubtSnapshot.apply(.requestedBy("Claude Code"))
+        var doubtful = ConfirmationDetails(action: "Click", target: "\u{201C}Proceed\u{201D}", app: "Safari")
+        doubtful.doubt = "Skyfall is not sure this step is harmless. It may spend, send, delete or change something."
+        doubtSnapshot.apply(.confirmDetails(doubtful))
+        doubtSnapshot.apply(.confirmRequest)
+        try renderInWindow(
+            barAndCard(doubtSnapshot), size: NSSize(width: 860, height: 400), dark: true, to: dir,
+            name: "confirm-doubt"
         )
         var shownSnapshot = modelSnapshot
         shownSnapshot.apply(.shownOnly)

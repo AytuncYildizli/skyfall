@@ -29,6 +29,9 @@
 - **Limits for each agent:** Settings › Agents can hold one agent to reading, to certain
   apps, or to a time after which it can do nothing. Limits only narrow what all agents
   may do, and go by the name the agent gives itself.
+- **Second opinion on agents' steps:** the model on this Mac looks at clicks, typing and
+  web addresses that the rules let through, and has you asked when it is not sure. It
+  never approves anything. Settings › Agents turns it off.
 - **One Skyfall at a time:** a second copy, also of another version, says that Skyfall
   is already running and quits. Two copies would both listen and click.
 - **History says what you confirmed:** a step you approved shows whether it was by click

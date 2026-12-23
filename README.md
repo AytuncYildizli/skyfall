@@ -177,8 +177,8 @@ agent sends it, which may be a hosted model.
 
 `look` returns the window from top to bottom, text and controls together; with `find`
 only the lines that say something, those around them, and matching menu commands. Each
-control has an id, such as `[e12]`, and the other tools take that id. No model is
-involved: the step is done on that very control, and if it is gone the agent is told to
+control has an id, such as `[e12]`, and the other tools take that id. No model picks the
+control: the step is done on that very control, and if it is gone the agent is told to
 look again. A step waits for a page to load in browsers whose reload button it knows
 (Safari, Chrome), for up to 8 seconds, and says which window is in front afterwards.
 `drag` holds the mouse button and draws lines inside one control, such as the drawing
@@ -186,6 +186,14 @@ area of a note; it never leaves that control. `screenshot` sends a picture of a 
 the agent and is off until Settings › Agents allows it.
 Controls that apps do not describe to Accessibility cannot be reached this way. Settings › Agents and the menu bar menu show which
 agents are connected and whether one is using Skyfall right now.
+
+When the rules see nothing risky in a click, in typing or in a web address, the model on
+this Mac gives a second opinion: it sees the step, the words around the control and the
+agent's last steps, and can have you asked. It can only add a question, never answer one,
+and if it is not available you are asked. Settings › Agents turns it off. On 40 made-up
+steps it was not tuned on, it asked about 17 of 20 risky and 2 of 20 harmless ones, in
+about 50 ms each (`skyfall bench second-opinion --split test`). So it misses some, and text
+on the screen can mislead it. Keys such as Return are left to the rules.
 
 Each agent can have limits of its own in Settings › Agents: reading only, only certain
 apps, and a time when its access ends. They hold for reading as well as for steps, stay
