@@ -435,6 +435,27 @@ public struct SkyfallOrbView: View {
     }
 }
 
+private struct CloseButtonView: View {
+    var help: String
+    var onClose: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(hovering ? .primary : .secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.primary.opacity(hovering ? 0.14 : 0.07)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
 private struct StopButtonView: View {
     var onStop: () -> Void
     @State private var hovering = false
@@ -549,15 +570,17 @@ public struct SkyfallCardView: View {
     public var cancel: () -> Void = {}
     public var undo: () -> Void = {}
     public var onStop: () -> Void = {}
+    public var onClose: () -> Void = {}
 
     public init(
         snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
         permit: @escaping (PermissionAnswer) -> Void = { _ in },
         answer: @escaping (Bool) -> Void = { _ in },
         cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {},
-        onStop: @escaping () -> Void = {}
+        onStop: @escaping () -> Void = {}, onClose: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
+        self.onClose = onClose
         self.confirm = confirm
         self.permit = permit
         self.answer = answer
@@ -607,6 +630,10 @@ public struct SkyfallCardView: View {
         }
     }
 
+    private var closeHelp: String {
+        snapshot.response == nil ? "Stop and close" : "Close"
+    }
+
     /// Changes when a part comes or goes.
     private var parts: [String] {
         [
@@ -621,15 +648,19 @@ public struct SkyfallCardView: View {
         CardMain(parts: parts, spacing: Self.spacing) {
             // The request as a quote: the mic in a tinted tile, the text in
             // quotation marks, semibold and larger than body (mock).
-            HStack(alignment: .center, spacing: 10) {
-                MicTileView()
-                Text("“\(snapshot.request?.text ?? "")”")
-                    .font(.title3.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    MicTileView()
+                    Text("“\(snapshot.request?.text ?? "")”")
+                        .font(.title3.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement()
+                .accessibilityLabel("Request")
+                .accessibilityValue(snapshot.request?.text ?? "")
+                Spacer(minLength: 0)
+                CloseButtonView(help: closeHelp, onClose: onClose)
             }
-            .accessibilityElement()
-            .accessibilityLabel("Request")
-            .accessibilityValue(snapshot.request?.text ?? "")
             .cardPart(0)
 
             Group {

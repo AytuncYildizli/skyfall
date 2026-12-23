@@ -157,7 +157,8 @@ import Testing
             )),
             .responseDone(.completed),
         ])
-        let card = SkyfallCardView(snapshot: asked, answer: { given.insert($0) })
+        var closed = 0
+        let card = SkyfallCardView(snapshot: asked, answer: { given.insert($0) }, onClose: { closed += 1 })
         let size = NSHostingView(rootView: card).fittingSize
         let stage = CardStage(open: true, cardSize: size, barHeight: 56)
         let view = EventForwardingHostingView(rootView: LiveCardView(card: card, stage: stage))
@@ -182,6 +183,30 @@ import Testing
             }
         }
         #expect(given == [true, false])
+        #expect(closed > 0)
+    }
+
+    // MARK: Closing
+
+    @Test func aClosedResultDoesNotLinger() {
+        var done = snapshot([.responseDone(.completed)])
+        #expect(done.isActive())
+        done.dismissed = true
+        #expect(!done.isActive())
+        done.apply(.requestStarted(id: "2", text: "Next"))
+        #expect(done.isActive())
+    }
+
+    @Test func aCardClosedWhileRunningStaysClosedUntilTheNextRequest() {
+        let running = snapshot()
+        var closed = ClosedCard()
+        #expect(!closed.hides(running))
+        #expect(!closed.hides(SessionSnapshot()))
+        closed.close(running)
+        #expect(closed.hides(running))
+        #expect(closed.hides(snapshot([.state(.stopping)])))
+        #expect(closed.hides(snapshot([.responseDone(.cancelled)])))
+        #expect(!closed.hides(snapshot([.requestStarted(id: "2", text: "Next")])))
     }
 
     /// It is an AppKit view inside the card, and only a real click on it counts.

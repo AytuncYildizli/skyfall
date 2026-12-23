@@ -581,6 +581,18 @@ final class PanelController {
 
 // MARK: - Request field
 
+/// A card the person closed before its request was over: that stops the
+/// request, and neither the card nor its result shows again.
+struct ClosedCard {
+    private var requestId: String?
+
+    mutating func close(_ snapshot: SessionSnapshot) { requestId = snapshot.request?.id }
+
+    func hides(_ snapshot: SessionSnapshot) -> Bool {
+        requestId != nil && requestId == snapshot.request?.id
+    }
+}
+
 /// Typing instead of speaking: the microphone is off and the bar offers a text
 /// field where its status line was. It stays that way until Esc folds the bar
 /// or the microphone goes on.
@@ -898,16 +910,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (debug-only; the gate ran in main.swift).
     private let autopilot: Bool
 
-    private var store = SnapshotStore()
-    private var panels: PanelController
-    private var field = RequestFieldController()
-    private var typing = TypingMode() {
+    let store = SnapshotStore()
+    let panels: PanelController
+    let field = RequestFieldController()
+    var typing = TypingMode() {
         didSet {
             guard typing.overRequest != oldValue.overRequest else { return }
             (driver as? RealSession)?.holdForTyping(typing.overRequest)
         }
     }
     private var typeHotKey: GlobalHotKey?
+    private var closedCard = ClosedCard()
     private var settings = SettingsController()
     private var history = HistoryController()
     private var liveSettings = LiveSettings()
@@ -1106,6 +1119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.store.snapshot.apply(event)
                 // A microphone that was still starting when typing began.
                 if case .state(.listening) = event, self?.typing.isOn == true { self?.muteForTyping() }
+                if case .responseDone = event, let self, self.closedCard.hides(self.store.snapshot) {
+                    self.store.snapshot.dismissed = true
+                }
                 if case .requestStarted = event {
                     self?.typing.sent = false
                     self?.typing.asked = false
@@ -1210,6 +1226,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session?.globalStop()
     }
 
+    /// The card's close button. A finished request is put away, any other is
+    /// stopped. Whoever types their requests can go on with the next one.
+    func closeCard() {
+        if store.snapshot.response != nil {
+            store.snapshot.dismissed = true
+        } else {
+            closedCard.close(store.snapshot)
+            stopRequest()
+        }
+        if typing.isOn {
+            typeOverAnything()
+        } else {
+            renderPanels(snapshot: store.snapshot)
+        }
+    }
+
     private func confirmAction() {
         backToRequest()
         _ = session?.confirmPendingRequest()
@@ -1276,7 +1308,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             answer: { [weak self] in self?.answerQuestion(yes: $0) },
             cancel: { [weak self] in self?.session?.cancelCurrentRequest() },
             undo: { [weak self] in self?.undoAction() },
-            onStop: { [weak self] in self?.stopRequest() }
+            onStop: { [weak self] in self?.stopRequest() },
+            onClose: { [weak self] in self?.closeCard() }
         )
         let pointer: PointerPreviewView?
         if snapshot.isActive(), let action = snapshot.proposedAction {
@@ -1298,7 +1331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             field.hide()
         }
         if snapshot.isActive() {
-            panels.showCard()
+            if closedCard.hides(snapshot) { panels.hideCard() } else { panels.showCard() }
             if hasPointer {
                 panels.showPointer()
                 // The proposal is on screen: the session records the preview

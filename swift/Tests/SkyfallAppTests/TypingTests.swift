@@ -186,6 +186,24 @@ import Testing
         #expect(typing.takesStatusLine(old))
     }
 
+    // MARK: Closing the card
+
+    @Test(arguments: [false, true], [false, true])
+    func closingTheCardWhileTypingPutsTheCaretInTheField(typing: Bool, done: Bool) {
+        _ = NSApplication.shared
+        let app = AppDelegate(demo: true, focusTest: false)
+        app.typing = TypingMode(isOn: typing)
+        app.store.snapshot = snapshot(
+            [.requestStarted(id: "1", text: "Open Mail")] + (done ? [.responseDone(.completed)] : [])
+        )
+        defer { app.field.hide(); app.panels.hideCard(); app.panels.hideBar() }
+        #expect(!app.field.isShown)
+        app.closeCard()
+        #expect(app.field.isShown == typing)
+        #expect((app.field.field.currentEditor() != nil) == typing)
+        #expect(!app.panels.cardShown)
+    }
+
     // MARK: ⌃Space
 
     @Test func theShortcutOpensTheFieldOverAnything() {
