@@ -495,7 +495,11 @@ public struct SpeedRun {
     public var stage: String
     public var ruleMs: Double?
     public var prepareMs: Double?
+    public var routeMs: Double?
     public var decideMs: Double?
+    public var safetyMs: Double?
+    public var captureMs: Double?
+    public var readTextMs: Double?
     public var groundMs: Double?
     public var loadMs: Double?
     public var totalMs: Double
@@ -521,7 +525,11 @@ public struct SpeedRun {
             ("stage", .string(stage)),
             ("rule_ms", opt(ruleMs)),
             ("prepare_ms", opt(prepareMs)),
+            ("route_ms", opt(routeMs)),
             ("decide_ms", opt(decideMs)),
+            ("safety_ms", opt(safetyMs)),
+            ("capture_ms", opt(captureMs)),
+            ("read_text_ms", opt(readTextMs)),
             ("ground_ms", opt(groundMs)),
             ("load_ms", opt(loadMs)),
             ("total_ms", .number(totalMs)),
@@ -539,19 +547,21 @@ struct ScenarioContext {
 
 func runScenario(
     model: inout (any Model)?, task: String, tree: URL, image: URL, context: ScenarioContext
-) throws -> Decision {
-    try cascadeRun(
-        ActArgs(
-            task: task, treeFile: tree, image: image, threshold: context.threshold,
-            noVision: false, shortlist: nil,
-            model: context.model, litertLib: nil, dispatchDir: nil,
-            visionCache: context.visionCache
-        ),
-        model: &model
+) throws -> (decision: Decision, calls: UInt32) {
+    model?.resetRecordedCallCount()
+    var actArgs = ActArgs(
+        task: task, treeFile: tree, image: image, threshold: context.threshold,
+        noVision: false, shortlist: nil,
+        model: context.model, litertLib: nil, dispatchDir: nil,
+        visionCache: context.visionCache
     )
+    actArgs.answerProgress = { _ in }
+    let decision = try cascadeRun(actArgs, model: &model)
+    let calls = UInt32(max(0, model?.recordedCallCount ?? 0))
+    return (decision, calls)
 }
 
-func speedRun(_ run: Int, _ decision: Decision, ok: Bool, pointer: Bool) -> SpeedRun {
+func speedRun(_ run: Int, _ decision: Decision, calls: UInt32, ok: Bool, pointer: Bool) -> SpeedRun {
     let total = decision.timings.totalMs
     let picked: String
     if let element = decision.element {
@@ -570,22 +580,12 @@ func speedRun(_ run: Int, _ decision: Decision, ok: Bool, pointer: Bool) -> Spee
         pointerMs: pointer ? total : nil, answerMs: decision.timings.answerMs,
         firstTextMs: decision.timings.firstTextMs, doneMs: nil,
         acted: false,
-        modelFrames: decision.stage == .vision ? 1 : 0,
-        modelCalls: {
-            switch decision.stage {
-            case .rule: return 0
-            case .model:
-                switch decision.route {
-                case "click": return 2 + (decision.timings.safetyMs != nil ? 1 : 0)
-                case "answer": return 2
-                case nil: return 1
-                default: return 2
-                }
-            case .vision, .none: return 2
-            }
-        }(),
+        modelFrames: (decision.stage == .vision && decision.timings.groundMs != nil) ? 1 : 0,
+        modelCalls: calls,
         stage: decision.stage.rawValue, ruleMs: decision.timings.ruleMs,
-        prepareMs: decision.timings.prepareMs, decideMs: decision.timings.decideMs,
+        prepareMs: decision.timings.prepareMs, routeMs: decision.timings.routeMs,
+        decideMs: decision.timings.decideMs, safetyMs: decision.timings.safetyMs,
+        captureMs: decision.timings.captureMs, readTextMs: decision.timings.readTextMs,
         groundMs: decision.timings.groundMs, loadMs: decision.timings.loadMs,
         totalMs: total, picked: picked
     )
@@ -616,13 +616,13 @@ public func benchSpeed(_ args: SpeedArgs) throws {
 
     var search: [SpeedRun] = []
     for run in 1...args.runs {
-        let decision = try runScenario(model: &model, task: SEARCH_TASK, tree: tree, image: args.image, context: context)
+        let (decision, calls) = try runScenario(model: &model, task: SEARCH_TASK, tree: tree, image: args.image, context: context)
         let ok = (decision.stage == .rule || decision.stage == .model) && searchFieldHit(decision)
-        search.append(speedRun(run, decision, ok: ok, pointer: false))
+        search.append(speedRun(run, decision, calls: calls, ok: ok, pointer: false))
     }
     var click: [SpeedRun] = []
     for run in 1...args.runs {
-        let decision = try runScenario(model: &model, task: CLICK_TASK, tree: treeNoSearch, image: args.image, context: context)
+        let (decision, calls) = try runScenario(model: &model, task: CLICK_TASK, tree: treeNoSearch, image: args.image, context: context)
         // The Search button is not in the tree, so only vision grounding can
         // hit; the point must land inside the button's pixel box.
         let ok: Bool
@@ -632,31 +632,31 @@ public func benchSpeed(_ args: SpeedArgs) throws {
         } else {
             ok = false
         }
-        click.append(speedRun(run, decision, ok: ok, pointer: true))
+        click.append(speedRun(run, decision, calls: calls, ok: ok, pointer: true))
     }
     // scroll: the instant layer answers before any model call.
     var scroll: [SpeedRun] = []
     for run in 1...args.runs {
-        let decision = try runScenario(model: &model, task: SCROLL_TASK, tree: tree, image: args.image, context: context)
+        let (decision, calls) = try runScenario(model: &model, task: SCROLL_TASK, tree: tree, image: args.image, context: context)
         var ok = false
         if case .scroll(.down, _, _)? = decision.actions.first { ok = true }
-        scroll.append(speedRun(run, decision, ok: ok, pointer: false))
+        scroll.append(speedRun(run, decision, calls: calls, ok: ok, pointer: false))
     }
     // find: the keymap turns it into the frontmost app's find shortcut.
     var find: [SpeedRun] = []
     for run in 1...args.runs {
-        let decision = try runScenario(model: &model, task: FIND_TASK, tree: tree, image: args.image, context: context)
+        let (decision, calls) = try runScenario(model: &model, task: FIND_TASK, tree: tree, image: args.image, context: context)
         var ok = false
         if case .press(let combo)? = decision.actions.first, combo.keys == "cmd+f" { ok = true }
-        find.append(speedRun(run, decision, ok: ok, pointer: false))
+        find.append(speedRun(run, decision, calls: calls, ok: ok, pointer: false))
     }
     // answer: the router's answer route reads the screen.
     var answer: [SpeedRun] = []
     for run in 1...args.runs {
-        let decision = try runScenario(model: &model, task: ANSWER_TASK, tree: tree, image: args.image, context: context)
+        let (decision, calls) = try runScenario(model: &model, task: ANSWER_TASK, tree: tree, image: args.image, context: context)
         var ok = false
         if case .answer(let text)? = decision.actions.first, !text.isEmpty { ok = true }
-        answer.append(speedRun(run, decision, ok: ok, pointer: false))
+        answer.append(speedRun(run, decision, calls: calls, ok: ok, pointer: false))
     }
 
     let firstRequest = try firstRequests(tree: tree, image: args.image, threshold: args.threshold)

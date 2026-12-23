@@ -947,7 +947,7 @@ func keymapFallback(
     let candidates = shortcutCandidates(keymap: table, frontApp: frontApp)
     guard !candidates.isEmpty else { return nil }
     let shortcutElements = candidates.map { ModelElement(role: "Shortcut", label: $0.description) }
-    let decision = try model.decide(shortcutElements, task: args.task, shortlist: nil)
+    let decision = try model.decideShortcuts(shortcutElements, task: args.task, shortlist: nil)
     timings.decideMs = decision.decideMs
     guard let index = decision.index, index < candidates.count,
           decision.p >= args.threshold
@@ -978,6 +978,7 @@ func elementFallback(
     _ model: any Model, args: ActArgs, elements: [Element], modelElements: [ModelElement],
     note: inout String?, timings: inout Timings
 ) throws -> Decision? {
+    prepareModel(model: model, elements: modelElements, timings: &timings)
     let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
     timings.decideMs = decision.decideMs
     guard let index = decision.index, index < elements.count else {
@@ -1571,7 +1572,8 @@ private func decideStages(
     }
     let activeModel = model!
     timings.loadMs = try activeModel.ensureReady()
-    prepareModel(model: activeModel, elements: modelElements, timings: &timings)
+    // Base tree prefill is deferred until `.click` or `elementFallback` so
+    // non-click routes never pay a wasted prefill.
 
     // Stage 2: the router - one short call, then the route's turn.
     let summary = routerSummary(elements)
@@ -1666,6 +1668,7 @@ func routeTurn(
 
     switch route {
     case .click:
+        prepareModel(model: model, elements: modelElements, timings: &timings)
         let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
         timings.decideMs = decision.decideMs
         if decision.index == nil || decision.p < args.threshold,
@@ -1774,7 +1777,7 @@ func routeTurn(
         let candidates = shortcutCandidates(keymap: keymap, frontApp: frontApp)
         if !candidates.isEmpty {
             let shortcutElements = candidates.map { ModelElement(role: "Shortcut", label: $0.description) }
-            let shortcutDecision = try model.decide(shortcutElements, task: args.task, shortlist: nil)
+            let shortcutDecision = try model.decideShortcuts(shortcutElements, task: args.task, shortlist: nil)
             timings.decideMs = shortcutDecision.decideMs
             if let index = shortcutDecision.index, index < candidates.count,
                shortcutDecision.p >= args.threshold
