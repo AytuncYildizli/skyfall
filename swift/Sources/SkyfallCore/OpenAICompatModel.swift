@@ -9,7 +9,6 @@ public struct OpenAICompatConfig: Sendable, Equatable {
 
     public static let apiBaseKey = "skyfall.apiBase"
     public static let apiModelKey = "skyfall.apiModel"
-    public static let apiKeyKey = "skyfall.apiKey"
     public static let allowRemoteKey = "skyfall.allowRemote"
     public static let disableThinkingKey = "skyfall.disableThinking"
 
@@ -70,14 +69,16 @@ public struct OpenAICompatConfig: Sendable, Equatable {
         return UserDefaults.standard.bool(forKey: allowRemoteKey)
     }
 
-    /// Resolve configuration from explicit arguments > environment > UserDefaults > defaults.
+    /// Resolve configuration from explicit arguments > environment > UserDefaults / Keychain > defaults.
+    /// API keys are never read from plain-text UserDefaults; they come from explicit > SKYFALL_API_KEY > Keychain.
     public static func resolved(
         apiBase: String? = nil,
         model: String? = nil,
         apiKey: String? = nil,
-        allowRemote: Bool? = nil
+        allowRemote: Bool? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        keychainReader: () -> String? = APIKeyStore.read
     ) -> OpenAICompatConfig {
-        let env = ProcessInfo.processInfo.environment
         let defaults = UserDefaults.standard
 
         func pick(_ explicit: String?, _ envKey: String, _ defaultsKey: String, fallback: String) -> String {
@@ -85,7 +86,7 @@ public struct OpenAICompatConfig: Sendable, Equatable {
                 let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { return trimmed }
             }
-            if let fromEnv = env[envKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !fromEnv.isEmpty {
+            if let fromEnv = environment[envKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !fromEnv.isEmpty {
                 return fromEnv
             }
             if let fromDefaults = defaults.string(forKey: defaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -96,13 +97,155 @@ public struct OpenAICompatConfig: Sendable, Equatable {
             return fallback
         }
 
+        let resolvedKey: String = {
+            if let explicit = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            if let fromEnv = environment["SKYFALL_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !fromEnv.isEmpty
+            {
+                return fromEnv
+            }
+            if let fromKeychain = keychainReader()?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !fromKeychain.isEmpty
+            {
+                return fromKeychain
+            }
+            return ""
+        }()
+
         return OpenAICompatConfig(
             apiBase: pick(apiBase, "SKYFALL_API_BASE", apiBaseKey, fallback: defaultAPIBase),
             model: pick(model, "SKYFALL_MODEL", apiModelKey, fallback: ""),
-            apiKey: pick(apiKey, "SKYFALL_API_KEY", apiKeyKey, fallback: ""),
+            apiKey: resolvedKey,
             allowRemote: allowRemote ?? defaultAllowRemote,
             disableThinking: defaultDisableThinking
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAICompatPreset — 1-click endpoint presets for Settings -> Models
+// ---------------------------------------------------------------------------
+
+public enum OpenAICompatPreset: String, CaseIterable, Identifiable, Sendable {
+    case sparkDeepSeek
+    case openAINano
+    case xAIGrokFast
+    case custom
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .sparkDeepSeek: return "Spark DeepSeek (Lokal)"
+        case .openAINano: return "OpenAI (gpt-4.1-nano)"
+        case .xAIGrokFast: return "xAI (grok-4-fast)"
+        case .custom: return "Custom OpenAI-compatible"
+        }
+    }
+
+    public var apiBase: String {
+        switch self {
+        case .sparkDeepSeek: return OpenAICompatConfig.defaultAPIBase
+        case .openAINano: return "https://api.openai.com/v1"
+        case .xAIGrokFast: return "https://api.x.ai/v1"
+        case .custom: return ""
+        }
+    }
+
+    public var model: String {
+        switch self {
+        case .sparkDeepSeek: return ""
+        case .openAINano: return "gpt-4.1-nano"
+        case .xAIGrokFast: return "grok-4-fast"
+        case .custom: return ""
+        }
+    }
+
+    public var allowRemote: Bool {
+        switch self {
+        case .sparkDeepSeek: return false
+        case .openAINano, .xAIGrokFast, .custom: return true
+        }
+    }
+
+    public static func matching(apiBase: String, model: String) -> OpenAICompatPreset {
+        let base = apiBase.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let mod = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        for preset in [OpenAICompatPreset.sparkDeepSeek, .openAINano, .xAIGrokFast] {
+            let pBase = preset.apiBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if base == pBase && (preset.model.isEmpty ? mod.isEmpty : mod == preset.model) {
+                return preset
+            }
+        }
+        return .custom
+    }
+}
+
+// ---------------------------------------------------------------------------
+// APIKeyStore — macOS Keychain storage for OpenAI-compatible API keys
+// Uses /usr/bin/security so the app needs no keychain entitlement.
+// ---------------------------------------------------------------------------
+
+public enum APIKeyStore {
+    public static let service = "io.github.aytuncyildizli.skyfall.api-key"
+    private static let account = "skyfall"
+
+    public static func save(_ key: String) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            delete()
+            return
+        }
+        try run(["add-generic-password", "-a", account, "-s", service, "-w", trimmed, "-U"])
+    }
+
+    public static func read() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-a", account, "-s", service, "-w"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        guard (try? process.run()) != nil else { return nil }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (key?.isEmpty == false) ? key : nil
+    }
+
+    public static func delete() {
+        _ = try? run(["delete-generic-password", "-a", account, "-s", service])
+    }
+
+    private static func run(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(
+                domain: "APIKeyStore", code: Int(process.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: "security exited \(process.terminationStatus)"]
+            )
+        }
+    }
+}
+
+/// Combined output of a single-call route + click decision.
+public struct RouteAndDecideResult {
+    public var route: RouteDecision
+    /// Populated when `route.route == .click` so `routeTurn` can skip a second model call.
+    public var decision: ModelDecision?
+
+    public init(route: RouteDecision, decision: ModelDecision? = nil) {
+        self.route = route
+        self.decision = decision
     }
 }
 
@@ -265,6 +408,63 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         let (raw, ms) = try chat(system: system, user: user, maxTokens: 64)
         let parsed = OpenAICompatParser.parseRoute(raw: raw)
         return RouteDecision(route: parsed.route, p: parsed.confidence, prefillMs: 0.0, routeMs: ms)
+    }
+
+    /// Single-call fast path: classify the route and, when the route is `click`,
+    /// pick the target element ID in the same HTTP completion.
+    public func routeAndDecide(
+        _ elements: [ModelElement],
+        task: String,
+        shortlist: Int?,
+        appName: String?,
+        summary: String
+    ) throws -> RouteAndDecideResult {
+        lock.lock()
+        routerAppName = appName
+        routerSummary = summary
+        lock.unlock()
+
+        let prepared = preparedSelection(elements, task: task, shortlist: shortlist)
+        let validIDs = prepared.candidates.map { $0.id }
+
+        let system = """
+            You are Skyfall, a macOS action router and accessibility UI selector.
+            Classify the user request into one route: click, press, type, scroll, open, answer, decline, or ask.
+            - click: click a visible UI element on screen (also pick its single element ID from Elements, or "none" if no element matches)
+            - press: press a keyboard shortcut or key
+            - type: type text into a field
+            - scroll: scroll up or down
+            - open: open or switch to an application
+            - answer: answer a question about the screen without clicking
+            - decline: nothing on screen can fulfil the request or it is impossible
+            - ask: ambiguous request, need clarification from user
+            Reply ONLY with compact JSON: {"route":"click","confidence":0.95,"id":"<id or none>","element_confidence":0.95}
+            For non-click routes omit "id". No markdown, no explanation.
+            """
+        var user = ""
+        if let appName, !appName.isEmpty { user += "Frontmost app: \(appName)\n" }
+        if !prepared.lines.isEmpty {
+            user += "Elements:\n\(prepared.lines)\n\n"
+        } else if !summary.isEmpty {
+            user += "Screen: \(summary)\n\n"
+        }
+        user += "Request: \(task)"
+
+        let (raw, ms) = try chat(system: system, user: user, maxTokens: 72)
+        let parsed = OpenAICompatParser.parseRouteAndDecide(raw: raw, validIDs: validIDs)
+        let routeDecision = RouteDecision(route: parsed.route, p: parsed.routeConfidence, prefillMs: 0.0, routeMs: ms)
+
+        var clickDecision: ModelDecision? = nil
+        if parsed.route == .click {
+            let mappedIndex = parsed.candidatePosition.map { prepared.indices[$0] }
+            clickDecision = ModelDecision(
+                index: mappedIndex,
+                p: parsed.elementConfidence,
+                prefillMs: 0.0,
+                decideMs: 0.0
+            )
+        }
+        return RouteAndDecideResult(route: routeDecision, decision: clickDecision)
     }
 
     // MARK: Verify & Judge
@@ -628,6 +828,35 @@ public enum OpenAICompatParser {
             }
         }
         return (nil, 0.0)
+    }
+
+    public static func parseRouteAndDecide(
+        raw: String,
+        validIDs: [String]
+    ) -> (route: Route?, routeConfidence: Double, candidatePosition: Int?, elementConfidence: Double) {
+        let cleaned = stripThinking(raw)
+        if let obj = parseJSONObject(cleaned) {
+            let routeToken = obj.get("route")?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let route = routeToken.flatMap(Route.init(rawValue:))
+            let routeConf = route != nil ? clampConfidence(obj.get("confidence")?.doubleValue, default: 0.95) : 0.0
+            let elemConfRaw = obj.get("element_confidence")?.doubleValue ?? obj.get("confidence")?.doubleValue
+            if route == .click {
+                if let idToken = obj.get("id")?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !idToken.isEmpty
+                {
+                    if idToken.lowercased() == "none" {
+                        return (route, routeConf, nil, clampConfidence(elemConfRaw, default: 0.95))
+                    }
+                    if let pos = validIDs.firstIndex(of: idToken) {
+                        return (route, routeConf, pos, clampConfidence(elemConfRaw, default: 0.95))
+                    }
+                }
+                return (route, routeConf, nil, 0.0)
+            }
+            return (route, routeConf, nil, 0.0)
+        }
+        let fallbackRoute = parseRoute(raw: cleaned)
+        return (fallbackRoute.route, fallbackRoute.confidence, nil, 0.0)
     }
 
     public static func parseVerify(raw: String) -> (isYes: Bool, pYes: Double) {

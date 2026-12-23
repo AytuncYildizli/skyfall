@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "skyfall",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS(.v26)],
     products: [
         .executable(name: "skyfall", targets: ["skyfall"]),
         .library(name: "SkyfallVoice", targets: ["SkyfallVoice"]),

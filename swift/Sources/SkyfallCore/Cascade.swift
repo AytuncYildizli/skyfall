@@ -1579,8 +1579,22 @@ private func decideStages(
     let summary = routerSummary(elements)
     let routerStarted = DispatchTime.now()
     do {
-        _ = try activeModel.prepareRouter(appName: frontApp?.name, summary: summary)
-        let routeDecision = try activeModel.route(args.task)
+        let routeDecision: RouteDecision
+        var precomputedClickDecision: ModelDecision? = nil
+        if let compat = activeModel as? OpenAICompatModel {
+            let combined = try compat.routeAndDecide(
+                modelElements,
+                task: args.task,
+                shortlist: args.shortlist,
+                appName: frontApp?.name,
+                summary: summary
+            )
+            routeDecision = combined.route
+            precomputedClickDecision = combined.decision
+        } else {
+            _ = try activeModel.prepareRouter(appName: frontApp?.name, summary: summary)
+            routeDecision = try activeModel.route(args.task)
+        }
         timings.routeMs = elapsedMsPublic(routerStarted)
         let route = routeDecision.route
         note = note.map {
@@ -1631,7 +1645,8 @@ private func decideStages(
         return try routeTurn(
             route, activeModel, args: args, elements: elements,
             modelElements: modelElements, phrase: phrase, summary: summary,
-            note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted
+            note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted,
+            precomputedClickDecision: precomputedClickDecision
         )
     } catch {
         // A failed route falls back to the ask step, not a harness failure.
@@ -1653,7 +1668,8 @@ private func decideStages(
 func routeTurn(
     _ route: Route, _ model: any Model, args: ActArgs, elements: [Element],
     modelElements: [ModelElement], phrase: String, summary: String, note: String?,
-    timings: inout Timings, frontApp: FrontAppInfo?, totalStarted: DispatchTime
+    timings: inout Timings, frontApp: FrontAppInfo?, totalStarted: DispatchTime,
+    precomputedClickDecision: ModelDecision? = nil
 ) throws -> Decision {
     var note = note
     func ask(_ question: String) -> Decision {
@@ -1668,8 +1684,13 @@ func routeTurn(
 
     switch route {
     case .click:
-        prepareModel(model: model, elements: modelElements, timings: &timings)
-        let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
+        let decision: ModelDecision
+        if let precomputed = precomputedClickDecision {
+            decision = precomputed
+        } else {
+            prepareModel(model: model, elements: modelElements, timings: &timings)
+            decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
+        }
         timings.decideMs = decision.decideMs
         if decision.index == nil || decision.p < args.threshold,
             let found = try overflowPick(model, args: args, note: &note, timings: &timings) {

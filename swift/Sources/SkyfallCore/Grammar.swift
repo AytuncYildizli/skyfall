@@ -217,7 +217,54 @@ private let quitFrontPhrases = phrases(
     ["quit ", "exit ", "close "].flatMap { verb in thisOne.map { verb + $0 } }, ["app", "application"]
 ).union(["quit", "exit"])
 
+/// Fold Turkish diacritics and combining dot-above (from lowercased 'İ')
+/// so both Turkish and ASCII spellings match 0ms instant commands.
+private func foldTurkish(_ text: String) -> String {
+    text
+        .replacingOccurrences(of: "\u{0307}", with: "")
+        .replacingOccurrences(of: "ı", with: "i")
+        .replacingOccurrences(of: "ğ", with: "g")
+        .replacingOccurrences(of: "ş", with: "s")
+        .replacingOccurrences(of: "ç", with: "c")
+        .replacingOccurrences(of: "ö", with: "o")
+        .replacingOccurrences(of: "ü", with: "u")
+}
+
+private func parseTurkishCommand(_ lowered: String) -> Command? {
+    let folded = foldTurkish(lowered)
+    switch folded {
+    case "asagi kaydir": return .scroll(.down, amount: 1)
+    case "yukari kaydir": return .scroll(.up, amount: 1)
+    case "sekmeyi kapat": return .closeTab
+    case "yeni sekme", "yeni sekme ac": return .newTab
+    case "geri git": return .back
+    case "ileri git": return .forward
+    case "yenile", "sayfayi yenile": return .reload
+    default: break
+    }
+    // "<app> aç" / "<app> ac" -> .open(names:), resolved against the installed
+    // app index by instantPlan so non-app phrases fall through to the model.
+    for suffix in [" aç", " ac"] {
+        if lowered.hasSuffix(suffix) {
+            let rest = String(lowered.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            let foldedRest = foldTurkish(rest)
+            guard !rest.isEmpty,
+                  foldedRest != "sekme",
+                  foldedRest != "yeni sekme",
+                  foldedRest != "pencere",
+                  foldedRest != "yeni pencere"
+            else { break }
+            let names = openNameTokens(rest)
+            if !names.isEmpty { return .open(names: names) }
+            break
+        }
+    }
+    return nil
+}
+
 private func parseCommand(_ lowered: String, original: String) -> Command? {
+    if let turkish = parseTurkishCommand(lowered) { return turkish }
+
     // Session control.
     switch lowered {
     case "stop", "stop it", "stop that", "cancel", "cancel that", "cancel it",

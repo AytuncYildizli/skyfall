@@ -76,4 +76,95 @@ final class OpenAICompatModelTests: XCTestCase {
     func testThinkingIsDisabledByDefault() {
         XCTAssertTrue(OpenAICompatConfig().disableThinking)
     }
+
+    func testParseRouteAndDecideSingleCall() {
+        let ids = ["a", "b", "c"]
+        let clickHit = OpenAICompatParser.parseRouteAndDecide(
+            raw: "<think>pick address bar</think>\n```json\n{\"route\":\"click\",\"confidence\":0.96,\"id\":\"b\",\"element_confidence\":0.94}\n```",
+            validIDs: ids
+        )
+        XCTAssertEqual(clickHit.route, .click)
+        XCTAssertEqual(clickHit.routeConfidence, 0.96, accuracy: 0.001)
+        XCTAssertEqual(clickHit.candidatePosition, 1)
+        XCTAssertEqual(clickHit.elementConfidence, 0.94, accuracy: 0.001)
+
+        let clickNone = OpenAICompatParser.parseRouteAndDecide(
+            raw: "{\"route\":\"click\",\"confidence\":0.91,\"id\":\"none\"}",
+            validIDs: ids
+        )
+        XCTAssertEqual(clickNone.route, .click)
+        XCTAssertNil(clickNone.candidatePosition)
+        XCTAssertEqual(clickNone.elementConfidence, 0.91, accuracy: 0.001)
+
+        let nonClick = OpenAICompatParser.parseRouteAndDecide(
+            raw: "{\"route\":\"scroll\",\"confidence\":0.98}",
+            validIDs: ids
+        )
+        XCTAssertEqual(nonClick.route, .scroll)
+        XCTAssertEqual(nonClick.routeConfidence, 0.98, accuracy: 0.001)
+        XCTAssertNil(nonClick.candidatePosition)
+    }
+
+    func testPresetsAndKeychainResolution() {
+        XCTAssertEqual(APIKeyStore.service, "io.github.aytuncyildizli.skyfall.api-key")
+
+        XCTAssertEqual(
+            OpenAICompatPreset.matching(apiBase: "http://127.0.0.1:8891/v1", model: ""),
+            .sparkDeepSeek
+        )
+        XCTAssertEqual(
+            OpenAICompatPreset.matching(apiBase: "https://api.openai.com/v1/", model: "gpt-4.1-nano"),
+            .openAINano
+        )
+        XCTAssertEqual(
+            OpenAICompatPreset.matching(apiBase: "https://api.x.ai/v1", model: "grok-4-fast"),
+            .xAIGrokFast
+        )
+        XCTAssertEqual(
+            OpenAICompatPreset.matching(apiBase: "https://example.invalid/v1", model: "custom-1"),
+            .custom
+        )
+        XCTAssertFalse(OpenAICompatPreset.sparkDeepSeek.allowRemote)
+        XCTAssertTrue(OpenAICompatPreset.openAINano.allowRemote)
+        XCTAssertTrue(OpenAICompatPreset.xAIGrokFast.allowRemote)
+
+        // Keychain fallback when env and explicit arg are absent.
+        let fromKeychain = OpenAICompatConfig.resolved(
+            environment: [:],
+            keychainReader: { "sk-from-keychain" }
+        )
+        XCTAssertEqual(fromKeychain.apiKey, "sk-from-keychain")
+
+        // SKYFALL_API_KEY env overrides Keychain.
+        let fromEnv = OpenAICompatConfig.resolved(
+            environment: ["SKYFALL_API_KEY": "sk-from-env"],
+            keychainReader: { "sk-from-keychain" }
+        )
+        XCTAssertEqual(fromEnv.apiKey, "sk-from-env")
+
+        // Explicit argument overrides both.
+        let fromExplicit = OpenAICompatConfig.resolved(
+            apiKey: "sk-explicit",
+            environment: ["SKYFALL_API_KEY": "sk-from-env"],
+            keychainReader: { "sk-from-keychain" }
+        )
+        XCTAssertEqual(fromExplicit.apiKey, "sk-explicit")
+    }
+
+    func testTurkishInstantCommands() {
+        XCTAssertEqual(parseRequest("aşağı kaydır"), .single(.scroll(.down, amount: 1)))
+        XCTAssertEqual(parseRequest("asagi kaydir"), .single(.scroll(.down, amount: 1)))
+        XCTAssertEqual(parseRequest("AŞAĞI KAYDIR"), .single(.scroll(.down, amount: 1)))
+        XCTAssertEqual(parseRequest("yukarı kaydır"), .single(.scroll(.up, amount: 1)))
+        XCTAssertEqual(parseRequest("yukari kaydir"), .single(.scroll(.up, amount: 1)))
+        XCTAssertEqual(parseRequest("sekmeyi kapat"), .single(.closeTab))
+        XCTAssertEqual(parseRequest("yeni sekme"), .single(.newTab))
+        XCTAssertEqual(parseRequest("yeni sekme aç"), .single(.newTab))
+        XCTAssertEqual(parseRequest("geri git"), .single(.back))
+        XCTAssertEqual(parseRequest("ileri git"), .single(.forward))
+        XCTAssertEqual(parseRequest("İleri git"), .single(.forward))
+        XCTAssertEqual(parseRequest("yenile"), .single(.reload))
+        XCTAssertEqual(parseRequest("Safari aç"), .openList(names: ["safari"]))
+        XCTAssertEqual(parseRequest("calculator ac"), .openList(names: ["calculator"]))
+    }
 }
