@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/ui-demo.gif" alt="Skyfall reading a request, finding the files, and asking before creating the Finance folder" width="900">
+  <img src="docs/images/ui-demo.gif" alt="A request typed into the Skyfall bar; a card opens above it, shows each step, and asks before creating the Finance folder" width="900">
 </p>
 
 <p align="center">
@@ -458,6 +458,8 @@ run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 | `eval_cascade.sh` | the 17-task evaluation, one warm batch |
 | `bench_compare.py` | renders `bench/results/RESULTS.md` |
 | `make_speed_chart.py` | draws `docs/images/speed-comparison.png` from the speed JSONs |
+| `make_ui_demo.sh` | draws `docs/images/ui-demo.gif`, the README animation, from the app's own views |
+| `make_social_preview.sh` | draws `docs/images/social-preview.png`, the repository's social card; uploaded by hand |
 | `make_voice_wavs.sh` | regenerates the 540 voice fixtures |
 | `memguard.sh` | runs a command under a resident-memory limit (tree-aware) |
 | `lint_names.sh` | lint committed files for names and personal paths |
