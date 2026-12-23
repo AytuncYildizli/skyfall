@@ -566,8 +566,59 @@ public struct SkyfallCardView: View {
         self.onStop = onStop
     }
 
+    public static let width: CGFloat = 600
+    private static let spacing: CGFloat = 13
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            main
+            footer
+        }
+        .modifier(CardPadding())
+        .panelSurface(cornerRadius: CardShape.cornerRadius)
+        .overlay(alignment: .bottom) {
+            // The arrow pointing down at the bar.
+            CardArrow()
+                .offset(y: 5.5)
+        }
+    }
+
+    /// The live card at `height`, on its way to its own: the footer stays at
+    /// the bottom, and what does not fit yet comes out from behind it.
+    func content(height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            main
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+                .clipped()
+            footer
+        }
+        .modifier(CardPadding())
+        .frame(height: max(0, height))
+    }
+
+    private struct CardPadding: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+                .frame(width: SkyfallCardView.width)
+        }
+    }
+
+    /// Changes when a part comes or goes.
+    private var parts: [String] {
+        [
+            snapshot.partialAnswer == nil ? "" : "answer",
+            snapshot.proposedAction.map { "\($0.kind)" } ?? "",
+            snapshot.permission == nil ? "" : "permission",
+            "\(snapshot.confirming) \(snapshot.shownOnly) \(snapshot.steps.isEmpty)",
+        ]
+    }
+
+    private var main: some View {
+        CardMain(parts: parts, spacing: Self.spacing) {
             // The request as a quote: the mic in a tinted tile, the text in
             // quotation marks, semibold and larger than body (mock).
             HStack(alignment: .center, spacing: 10) {
@@ -579,34 +630,45 @@ public struct SkyfallCardView: View {
             .accessibilityElement()
             .accessibilityLabel("Request")
             .accessibilityValue(snapshot.request?.text ?? "")
+            .cardPart(0)
 
-            // The proposed action's own body: the answer reply, the decline
-            // reason, the clarification question. Point-borne kinds (click,
-            // press, type, scroll, open) live on the pointer overlay.
-            if let partial = snapshot.partialAnswer {
-                ActionBodyRow(icon: "text.bubble", text: partial)
-            } else {
-                ActionBodyView(action: snapshot.proposedAction, answer: answer)
-            }
+            Group {
+                // The proposed action's own body: the answer reply, the decline
+                // reason, the clarification question. Point-borne kinds (click,
+                // press, type, scroll, open) live on the pointer overlay.
+                if let partial = snapshot.partialAnswer {
+                    ActionBodyRow(icon: "text.bubble", text: partial)
+                } else {
+                    ActionBodyView(action: snapshot.proposedAction, answer: answer)
+                }
 
-            if let app = snapshot.permission {
-                PermissionStripView(app: app, details: snapshot.confirmDetails, answer: permit)
-            } else if snapshot.confirming {
-                ConfirmStripView(
-                    action: snapshot.proposedAction, details: snapshot.confirmDetails,
-                    confirm: confirm, cancel: cancel
-                )
-            } else if snapshot.shownOnly {
-                ActionBodyRow(
-                    icon: "eye",
-                    text: snapshot.policy == .showOnly
-                        ? "Shown only. To let Skyfall do it for you, change \u{201C}When Skyfall finds an action\u{201D} in Settings."
-                        : "Shown only. Skyfall did not do this step."
-                )
+                if let app = snapshot.permission {
+                    PermissionStripView(app: app, details: snapshot.confirmDetails, answer: permit)
+                } else if snapshot.confirming {
+                    ConfirmStripView(
+                        action: snapshot.proposedAction, details: snapshot.confirmDetails,
+                        confirm: confirm, cancel: cancel
+                    )
+                } else if snapshot.shownOnly {
+                    ActionBodyRow(
+                        icon: "eye",
+                        text: snapshot.policy == .showOnly
+                            ? "Shown only. To let Skyfall do it for you, change \u{201C}When Skyfall finds an action\u{201D} in Settings."
+                            : "Shown only. Skyfall did not do this step."
+                    )
+                }
             }
+            .cardPart(1)
+            .transition(.opacity)
 
             StepTrackerView(steps: snapshot.steps)
+                .cardPart(2)
+                .transition(.opacity)
+        }
+    }
 
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: Self.spacing) {
             Divider()
 
             // Footer: undo (live actions where the platform allows it) +
@@ -657,16 +719,22 @@ public struct SkyfallCardView: View {
                 LocalModelBadgeView()
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-        .frame(width: 600)
-        .panelSurface(cornerRadius: 20)
-        .overlay(alignment: .bottom) {
-            // The arrow pointing down at the bar.
-            CardArrow()
-                .offset(y: 5.5)
-        }
+        .cardPart(3)
+    }
+}
+
+/// The parts of the card above its footer; one that comes or goes fades.
+private struct CardMain<Content: View>: View {
+    var parts: [String]
+    var spacing: CGFloat
+    @ViewBuilder var content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) { content }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: parts)
+            // The card's own movement does not count as a change in here.
+            .geometryGroup()
     }
 }
 

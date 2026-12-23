@@ -139,7 +139,7 @@ final class PanelController {
     let barPanel: OverlayPanel
     let cardPanel: OverlayPanel
     let barShadow: ShadowPanel<FoldingBarShadow>
-    let cardShadow: ShadowPanel<PanelShadowBackdrop>
+    let cardShadow: ShadowPanel<LiveCardShadow>
     let pointerPanel: OverlayPanel
     let ripplePanel: OverlayPanel
     let fieldPanel: RequestFieldPanel
@@ -153,7 +153,20 @@ final class PanelController {
     /// Folding: the panel keeps the bar's size until the orb is all that is left.
     private var foldTask: Task<Void, Never>?
     static let foldTime: Duration = .milliseconds(600)
-    private let cardHost: EventForwardingHostingView<SkyfallCardView>
+    private let cardHost: EventForwardingHostingView<LiveCardView>
+    /// Never shown: measures the card as it will be.
+    private let cardSizer: NSHostingView<SkyfallCardView>
+    /// The newest card, and the one on screen: that keeps its content while it closes.
+    private var newestCard: SkyfallCardView
+    private var card: SkyfallCardView
+    private(set) var cardShown = false
+    private var cardCloseTask: Task<Void, Never>?
+    /// The highest card since the panel last fitted: one that shrinks still
+    /// needs its old room for a moment.
+    private var cardRoom: CGFloat = 0
+    private var cardFitTask: Task<Void, Never>?
+    /// Where the card rests. Its panel is larger.
+    private(set) var cardFrame = NSRect.zero
     private let pointerHost: EventForwardingHostingView<PointerPreviewView>
     private let rippleHost: EventForwardingHostingView<RippleOverlayView>
     let rippleStore = RippleStore()
@@ -204,7 +217,12 @@ final class PanelController {
         // `relayout` sizes the panel; the view's own limits would hold it at the
         // unfolded size.
         barHost.sizingOptions = []
-        cardHost = EventForwardingHostingView(rootView: cardView)
+        card = cardView
+        newestCard = cardView
+        cardSizer = NSHostingView(rootView: cardView)
+        let stage = CardStage(open: false, cardSize: CGSize(width: SkyfallCardView.width, height: 100), barHeight: 56)
+        cardHost = EventForwardingHostingView(rootView: LiveCardView(card: cardView, stage: stage))
+        cardHost.sizingOptions = []
         pointerHost = EventForwardingHostingView(rootView: PointerPreviewView(
             action: ProposedAction(kind: .click, label: nil, point: .zero, p: nil, needsConfirmation: false, stage: .rule)
         ))
@@ -215,7 +233,7 @@ final class PanelController {
             expanded: false, barSize: barHost.rootView.barSize, orbCenter: barHost.rootView.orbCenter
         ))
         cardShadow = ShadowPanel(
-            behind: cardPanel, allowCapture: allowCapture, content: PanelShadowBackdrop(cornerRadius: 20)
+            behind: cardPanel, allowCapture: allowCapture, content: LiveCardShadow(stage: stage)
         )
         pointerPanel = OverlayPanel(content: pointerHost, allowCapture: allowCapture)
         pointerPanel.ignoresMouseEvents = true
@@ -272,7 +290,9 @@ final class PanelController {
             self.bar = bar
         }
         barExpanded = bar.isExpanded
-        cardHost.rootView = card
+        newestCard = card
+        // A request that is over leaves its card as it was, to close.
+        if cardShown, card.snapshot.isActive() { self.card = card }
         if let pointer { pointerHost.rootView = pointer }
         self.targetPid = targetPid
         relayout(hasPointer: hasPointer)
@@ -292,7 +312,8 @@ final class PanelController {
 
         let orbSize = NSSize(width: BarMorph.orbSide, height: BarMorph.orbSide)
         let barSize = barExpanded || foldTask != nil ? barSizer.fittingSize : orbSize
-        let cardSize = cardHost.fittingSize
+        cardSizer.rootView = card
+        let cardSize = cardSizer.fittingSize
         func place(_ size: NSSize, cardVisible: Bool) -> NSRect {
             let origin = NSPoint(
                 x: frame.midX - size.width / 2 + (hudOffset?.x ?? 0),
@@ -303,7 +324,7 @@ final class PanelController {
                 proposedBarOrigin: origin, visible: visible
             ), size: size)
         }
-        let barFrame = place(barSize, cardVisible: cardPanel.isVisible)
+        let barFrame = place(barSize, cardVisible: cardShown)
         // Near a screen edge the orb does not rest in the middle of the bar.
         let orbFrame = place(orbSize, cardVisible: false)
         let radius = BarMorph.orbSide / 2
@@ -321,9 +342,11 @@ final class PanelController {
         barShadow.surround(barFrame)
 
         // Card: centred above the bar (the arrow points down at it).
-        let cardX = barPanel.frame.midX - cardSize.width / 2
-        let cardY = barPanel.frame.maxY + 16
-        cardPanel.setFrame(NSRect(x: cardX, y: cardY, width: cardSize.width, height: cardSize.height), display: true)
+        placeCard(cardSize)
+        let stage = CardStage(open: cardShown, cardSize: cardSize, barHeight: barFrame.height)
+        cardHost.rootView = LiveCardView(card: card, stage: stage)
+        cardShadow.host.rootView = LiveCardShadow(stage: stage)
+        cardPanel.setFrame(cardPanelFrame, display: true)
         cardShadow.surround(cardPanel.frame)
 
         // Pointer preview: the whole target screen, click-through.
@@ -333,6 +356,32 @@ final class PanelController {
         // Ripples share the pointer preview's screen and coordinate space.
         ripplePanel.setFrame(frame, display: true)
         onLayout?()
+    }
+
+    private func placeCard(_ size: NSSize) {
+        cardFrame = NSRect(
+            x: barPanel.frame.midX - size.width / 2, y: barPanel.frame.maxY + CardShape.gap,
+            width: size.width, height: size.height
+        )
+        cardRoom = max(cardRoom, size.height)
+        cardFitTask?.cancel()
+        cardFitTask = nil
+        guard cardRoom > size.height else { return }
+        cardFitTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self else { return }
+            self.cardRoom = 0
+            self.relayout()
+        }
+    }
+
+    /// Around the card, and down behind the bar, where it comes from.
+    private var cardPanelFrame: NSRect {
+        NSRect(
+            x: cardFrame.minX - CardShape.slack, y: barPanel.frame.minY,
+            width: cardFrame.width + CardShape.slack * 2,
+            height: cardFrame.minY - barPanel.frame.minY + cardRoom + CardShape.slack
+        )
     }
 
     /// Drop a click ripple at `point` (the pointer preview's coordinate
@@ -361,14 +410,14 @@ final class PanelController {
             y: barPanel.frame.origin.y + delta.height
         )
         let origin = Self.clampedBarOrigin(
-            barSize: barPanel.frame.size, cardSize: cardPanel.frame.size,
-            cardVisible: cardPanel.isVisible, proposedBarOrigin: proposed, visible: visible
+            barSize: barPanel.frame.size, cardSize: cardFrame.size,
+            cardVisible: cardShown, proposedBarOrigin: proposed, visible: visible
         )
         barPanel.setFrameOrigin(origin)
-        cardPanel.setFrameOrigin(NSPoint(
-            x: barPanel.frame.midX - cardPanel.frame.width / 2,
-            y: barPanel.frame.maxY + 16
-        ))
+        cardFrame.origin = NSPoint(
+            x: barPanel.frame.midX - cardFrame.width / 2, y: barPanel.frame.maxY + CardShape.gap
+        )
+        cardPanel.setFrameOrigin(cardPanelFrame.origin)
         let barSize = barPanel.frame.size
         let defaultOrigin = NSPoint(
             x: targetScreen.frame.midX - barSize.width / 2,
@@ -469,11 +518,39 @@ final class PanelController {
 
     func showBar() { barPanel.orderFrontRegardless() }
     func hideBar() { barPanel.orderOut(nil) }
+
+    /// The card comes out of the bar.
     func showCard() {
-        cardPanel.orderFrontRegardless()
+        guard !cardShown else { return }
+        cardCloseTask?.cancel()
+        cardCloseTask = nil
+        card = newestCard
+        if !cardPanel.isVisible {
+            // Laid out closed first, or there is nothing to animate from.
+            cardRoom = 0
+            relayout()
+            cardPanel.orderFrontRegardless()
+            // It comes from behind the bar.
+            if barPanel.isVisible { barPanel.orderFrontRegardless() }
+            cardHost.layoutSubtreeIfNeeded()
+            cardShadow.host.layoutSubtreeIfNeeded()
+        }
+        cardShown = true
         relayout()
     }
-    func hideCard() { cardPanel.orderOut(nil) }
+
+    /// And goes back into it.
+    func hideCard() {
+        guard cardShown else { return }
+        cardShown = false
+        relayout()
+        cardCloseTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(CardShape.closeTime + 0.1))
+            guard !Task.isCancelled, let self else { return }
+            self.cardCloseTask = nil
+            self.cardPanel.orderOut(nil)
+        }
+    }
     func showPointer() { pointerPanel.orderFrontRegardless() }
     func hidePointer() { pointerPanel.orderOut(nil) }
 
@@ -1246,7 +1323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if allowCapture, !captureFrameLogged, snapshot.isActive(), !snapshot.steps.isEmpty {
             captureFrameLogged = true
             FileHandle.standardError.write(
-                Data("[capture] bar=\(panels.barPanel.frame) card=\(panels.cardPanel.frame)\n".utf8)
+                Data("[capture] bar=\(panels.barPanel.frame) card=\(panels.cardFrame)\n".utf8)
             )
         }
     }
@@ -1293,7 +1370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func panelGeometry() -> (screen: NSScreen, bar: CGRect, card: CGRect, barVisible: Bool, cardVisible: Bool) {
         (
-            panels.targetScreen, panels.barPanel.frame, panels.cardPanel.frame,
+            panels.targetScreen, panels.barPanel.frame, panels.cardFrame,
             panels.barPanel.isVisible, panels.cardPanel.isVisible
         )
     }
