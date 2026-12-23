@@ -443,6 +443,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var micEnabled: Bool
     private var micStarting = false
     private var request: ActiveRequest?
+    /// Typed while another request ran; starts as soon as that one has ended.
+    private var nextRequest: String?
+    /// The person types over a running request: no step may post input, which
+    /// would land in the text field.
+    private var heldForTyping = false
     private var recentResponseTimesMs: [Double] = []
     private var policyValue: ActingPolicy
     private var liveInputStorage: LiveInputController?
@@ -592,14 +597,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     public func cancelCurrentRequest() {
-        guard let active = withLock({ request }) else { return }
-        if canAct {
-            globalStop()
-            return
+        let running = withLock { () -> ActiveRequest? in
+            nextRequest = nil
+            return request
         }
-        vadDebugLog("cancel: \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
-        active.cancelled.set()
-        send(.state(.stopping))
+        if let running { stop(running) }
     }
 
     public func setActingPolicy(_ policy: ActingPolicy) {
@@ -652,12 +654,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Global stop: cancels any in-flight request (including during model
     /// inference), releases held inputs, and ends the plan at once.
     public func globalStop() {
-        if !canAct {
-            cancelCurrentRequest()
+        cancelCurrentRequest()
+        // Also with no request: nothing stays held down.
+        if canAct { _ = withLock { liveInputStorage?.releaseAllHeld() } }
+    }
+
+    private func stop(_ active: ActiveRequest) {
+        guard canAct else {
+            vadDebugLog("cancel: \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
+            active.cancelled.set()
+            send(.state(.stopping))
             return
         }
         let released = withLock { liveInputStorage?.releaseAllHeld() }?.count ?? 0
-        guard let active = withLock({ request }) else { return }
         active.withLock {
             $0.cancelled.set()
             $0.executionGeneration += 1
@@ -709,6 +718,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// typed text may be its answer.
     public func muteForTyping() {
         setMicEnabled(false, keepingQuestion: true)
+    }
+
+    /// While the person types over a running request its steps wait: the text
+    /// field has the keyboard. A plan that was about to act pauses, and goes
+    /// on with Resume.
+    public func holdForTyping(_ held: Bool) {
+        // Before looking at the plan: one that starts now sees it instead.
+        withLock { heldForTyping = held }
+        if held, let active = withLock({ request }) {
+            pause(active, reason: "you are typing")
+        }
     }
 
     private func setMicEnabled(_ enabled: Bool, keepingQuestion: Bool) {
@@ -1652,11 +1672,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// Run `text` instead of the current request: that one stops first. When
+    /// Skyfall only shows, stopping takes until its decision returns.
+    public func replaceRequest(_ text: String) {
+        let running = withLock { () -> ActiveRequest? in
+            if request != nil { nextRequest = text }
+            return request
+        }
+        if let running {
+            stop(running)
+        } else {
+            submitRequest(text)
+        }
+    }
+
     private func finish(_ active: ActiveRequest, _ status: ResponseStatus) {
-        let shouldFinish = withLock { () -> Bool in
-            guard request?.info.id == active.info.id else { return false }
+        let (shouldFinish, next) = withLock { () -> (Bool, String?) in
+            guard request?.info.id == active.info.id else { return (false, nil) }
             request = nil
-            return true
+            defer { nextRequest = nil }
+            return (true, nextRequest)
         }
         active.withLock {
             $0.pendingConfirm = false
@@ -1672,6 +1707,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // its Stop button after the request is over.
         let listening = withLock { micEnabled && mic != nil }
         send(.state(listening ? .listening : .micMuted))
+        if let next { submitRequest(next) }
     }
 
     private func fail(_ active: ActiveRequest, _ message: String) {
@@ -2089,7 +2125,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let active = withLock({ request }) else { return }
         trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
-            globalStop()
+            // Nothing acts meanwhile, and Esc closes the text field.
+            if !withLock({ heldForTyping }) { globalStop() }
             return
         }
         // The tap's copy of a click its button already reported: neither a
@@ -2119,26 +2156,33 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard event.isPhysicalTakeoverInput else { return }
         if isRestOfConfirmingClick(event, active: active) { return }
         if event.type == .mouseMoved, !isDeliberateMovement(event) { return }
-        let shouldPause = active.withLock { $0.executing && !$0.paused && !$0.cancelled.isSet }
-        guard shouldPause else { return }
-        withLock { takeoverAnchor = event.location }
-        active.withLock {
+        pause(active, reason: "you took over", event: event)
+    }
+
+    /// Pause an executing plan and release every held input.
+    private func pause(_ active: ActiveRequest, reason: String, event: TapEvent? = nil) {
+        let startedMs = LiveClock.nowMs()
+        let didPause = active.withLock {
+            guard $0.executing, !$0.paused, !$0.cancelled.isSet else { return false }
             $0.paused = true
             $0.executing = false
             $0.executionGeneration += 1
+            return true
         }
+        guard didPause else { return }
+        if let event { withLock { takeoverAnchor = event.location } }
         let released = liveInput().releaseAllHeld()
-        let latency = max(0, LiveClock.nowMs() - event.timestampMs)
-        pauseMetrics.record(latency)
+        let latency = max(0, LiveClock.nowMs() - (event?.timestampMs ?? startedMs))
+        if event != nil { pauseMetrics.record(latency) }
         send(.livePaused(LivePauseInfo(
-            reason: "you took over", releasedInputs: released.count, latencyMs: latency
+            reason: reason, releasedInputs: released.count, latencyMs: latency
         )))
-        send(.statusText("Paused — you took over"))
+        send(.statusText("Paused — \(reason)"))
         actionLog.record(ActionLogEntry(
             request: active.info.text, action: "Pause", target: nil,
             app: active.withLock { $0.expectedAppName },
             result: "paused (released \(released.count) held input\(released.count == 1 ? "" : "s"))",
-            event: Self.describe(event)
+            event: event.map(Self.describe)
         ))
     }
 
@@ -2403,6 +2447,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return .failed(Self.liveTapUnavailableMessage)
         }
         while true {
+            if withLock({ heldForTyping }) { pause(active, reason: "you are typing") }
             let state: (
                 paused: Bool, cancelled: Bool, generation: Int, index: Int,
                 planCount: Int, continuation: String?, count: Int, followUp: Bool

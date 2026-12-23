@@ -114,6 +114,8 @@ final class RequestFieldPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         hidesOnDeactivate = false
+        // Also while one of Skyfall's alerts is open.
+        worksWhenModal = true
         contentView = content
     }
 
@@ -509,6 +511,9 @@ struct TypingMode {
     var isOn = false
     /// The person asked for the field while the last result was still showing.
     var asked = false
+    /// The person asked for the field whatever else goes on: it also takes the
+    /// place of a running request's status, and that request waits.
+    var overRequest = false
     /// Handed over; the session has not reported the request yet.
     var sent = false
 
@@ -524,7 +529,7 @@ struct TypingMode {
     /// typed text may be the answer.
     func takesStatusLine(_ snapshot: SessionSnapshot) -> Bool {
         guard isOn else { return false }
-        guard snapshot.isActive() else { return true }
+        guard !overRequest, snapshot.isActive() else { return true }
         return snapshot.response != nil && (asked || snapshot.proposedAction?.kind == .ask)
     }
 }
@@ -819,7 +824,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store = SnapshotStore()
     private var panels: PanelController
     private var field = RequestFieldController()
-    private var typing = TypingMode()
+    private var typing = TypingMode() {
+        didSet {
+            guard typing.overRequest != oldValue.overRequest else { return }
+            (driver as? RealSession)?.holdForTyping(typing.overRequest)
+        }
+    }
+    private var typeHotKey: GlobalHotKey?
     private var settings = SettingsController()
     private var history = HistoryController()
     private var liveSettings = LiveSettings()
@@ -908,6 +919,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         installGlobalMonitor()
+        if !focusTest {
+            typeHotKey = GlobalHotKey.controlSpace { [weak self] in self?.typeOverAnything() }
+        }
         // --focus-test is --demo plus assertions (the mock timeline).
         if demo && !focusTest {
             // Demo mode shows sample app icons in the settings view instead
@@ -1015,7 +1029,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.store.snapshot.apply(event)
                 // A microphone that was still starting when typing began.
                 if case .state(.listening) = event, self?.typing.isOn == true { self?.muteForTyping() }
-                if case .requestStarted = event { self?.typing.sent = false }
+                if case .requestStarted = event {
+                    self?.typing.sent = false
+                    self?.typing.asked = false
+                }
                 // The session may refuse "all apps" and go back to asking.
                 if case .actingPolicy(let policy) = event, let self, !demo {
                     self.settings.policy = policy
@@ -1108,7 +1125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func submitRequest(_ text: String) {
         if let real = driver as? RealSession {
-            real.submitRequest(text)
+            real.replaceRequest(text)
         }
     }
 
@@ -1117,24 +1134,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func confirmAction() {
+        backToRequest()
         _ = session?.confirmPendingRequest()
     }
 
     private func answerPermission(_ answer: PermissionAnswer) {
+        backToRequest()
         _ = session?.answerPermission(answer)
         settings.refresh()
     }
 
     private func answerQuestion(yes: Bool) {
+        backToRequest()
         session?.answerQuestion(yes: yes)
     }
 
     private func resumeAction() {
+        backToRequest()
         session?.resumeLiveRequest()
     }
 
     private func undoAction() {
-        _ = session?.undoLastAction()
+        guard field.isKey else {
+            _ = session?.undoLastAction()
+            return
+        }
+        // The undo shortcut is for the app: give it the keyboard first.
+        field.hide()
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self else { return }
+            _ = self.session?.undoLastAction()
+            self.renderPanels(snapshot: self.store.snapshot)
+        }
     }
 
     private func revealTarget() {
@@ -1352,7 +1384,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
+        let typeItem = menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: " ")
+        typeItem.keyEquivalentModifierMask = .control
+        typeItem.target = self
         menu.addItem(.separator())
         let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
@@ -1530,7 +1564,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openRequestField() {
+        typeOverAnything()
+    }
+
+    /// ⌃Space and the menu: type now, whatever Skyfall is doing.
+    private func typeOverAnything() {
+        typing.overRequest = true
+        typing.sent = false
         beginTyping()
+    }
+
+    /// The person goes on with the request under the field: it gets its status
+    /// line, and the app the keyboard. What was typed stays in the field.
+    private func backToRequest() {
+        guard typing.overRequest else { return }
+        typing.overRequest = false
+        typing.asked = false
+        renderPanels(snapshot: store.snapshot)
     }
 
     /// Turn the microphone off and the status line into a text field.
@@ -1558,6 +1608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func submitTyped(_ text: String) {
         typing.sent = true
         typing.asked = false
+        typing.overRequest = false
         submitRequest(text)
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))

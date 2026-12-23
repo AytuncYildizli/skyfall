@@ -684,7 +684,7 @@ public struct OnboardingRootView: View {
                 "Skyfall lives in the menu bar."
             )
             VStack(alignment: .leading, spacing: 16) {
-                infoRow("sparkles", "Ask for something", "Click the sparkle in the menu bar and choose “Type a request…”, or un-mute the microphone and speak.")
+                infoRow("sparkles", "Ask for something", "Press ⌃Space and type, or un-mute the microphone and speak.")
                 infoRow("cursorarrow.click", "You decide where it acts", "The first time it wants to click or type in an app, Skyfall asks. Allow it once, always, or have it just show you. Sending, deleting and buying always ask.")
                 infoRow("escape", "Cancel a request", "Press Esc twice, quickly.")
             }

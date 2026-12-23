@@ -302,7 +302,7 @@ private struct SettingsPane: View {
             }
         }
         Section("Shortcuts") {
-            LabeledContent("Type a request…", value: "Menu: Type a request…")
+            LabeledContent("Type a request…", value: "⌃Space")
             LabeledContent("Hold to talk", value: "⌥Space")
             LabeledContent("Cancel request", value: "Esc Esc (twice within 600 ms)")
             LabeledContent("Global stop", value: "⇧⌘Esc · Esc while acting")

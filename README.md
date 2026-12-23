@@ -145,7 +145,10 @@ the user's frontmost app frontmost, and Skyfall never appears in its own screen
 captures. Muting the microphone, clicking the folded orb or "Type a request…"
 turns the bar's status line into a text field, which becomes key only while the
 user is typing; Esc folds the bar, and turning the microphone on goes back to
-listening. The
+listening. ⌃Space opens the field from any app and at any time: over a running
+request, which waits until the field closes or is replaced by what is typed. (On
+Macs where ⌃Space switches the input source, change that shortcut in System
+Settings → Keyboard.) The
 target chip names the frontmost app and window with the request; its thumbnail
 is captured off the request path and arrives as an update. Skyfall is an
 accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,

@@ -406,6 +406,91 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.driver.liveInputController().heldInputs.isEmpty)
     }
 
+    // MARK: Typing over a request
+
+    private func paused(_ events: [SessionEvent]) -> Bool {
+        events.contains { if case .livePaused(.some) = $0 { true } else { false } }
+    }
+
+    private func requests(_ events: [SessionEvent]) -> [String] {
+        events.compactMap { if case let .requestStarted(_, text) = $0 { text } else { nil } }
+    }
+
+    @Test("A plan does not start while the person types, and runs after Resume")
+    func typingHoldsAPlanThatWasAboutToStart() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.holdForTyping(true)
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { self.paused($0) }
+        #expect(!harness.postedAnything())
+        // Esc closes the text field; it does not stop the request.
+        harness.tap.firePhysical(type: .keyDown, keyCode: 53)
+        #expect(harness.collector.all.lastResponse() == nil)
+        harness.driver.holdForTyping(false)
+        harness.session.resumeLiveRequest()
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.postedAnything())
+    }
+
+    @Test("Typing pauses a plan that is acting")
+    func typingPausesAnActingPlan() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.autoAck = false
+        harness.driver.settleTimeoutMs = 1_500
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { _ in
+            harness.poster.events.contains { $0.hasPrefix("mouseDown") }
+        }
+        harness.driver.holdForTyping(true)
+        try await harness.collector.waitUntil { self.paused($0) }
+        #expect(harness.session.snapshot.paused)
+        #expect(harness.driver.liveInputController().heldInputs.isEmpty)
+    }
+
+    @Test("A typed request replaces the one that waits for a confirmation")
+    func typedRequestReplacesAConfirmation() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.submitRequest("Click Move to Trash")
+        try await harness.collector.waitUntil {
+            $0.contains { if case .confirmRequest = $0 { true } else { false } }
+        }
+        harness.driver.replaceRequest("Search")
+        try await harness.collector.waitUntil { $0.lastResponse() == .completed }
+        #expect(requests(harness.collector.all) == ["Click Move to Trash", "Search"])
+        #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
+    }
+
+    @Test("When only showing, a typed request waits for the old one to stop", arguments: [false, true])
+    func typedRequestWaitsForASlowStop(stoppedAgain: Bool) async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 0, p: 0.97)
+        let gate = DispatchSemaphore(value: 0)
+        model.gate = gate
+        let (url, elements) = try safariTree()
+        let harness = LiveHarness(tree: url, elements: elements, appName: "Safari", model: model)
+        harness.session.setActingPolicy(.showOnly)
+        harness.driver.submitRequest("Open the weather forecast")
+        try await harness.collector.waitUntil(timeout: 15) { events in
+            events.allSteps().contains { steps in
+                steps.contains { $0.status == .current && $0.detail == "model" }
+            }
+        }
+        harness.driver.replaceRequest("scroll down")
+        #expect(requests(harness.collector.all).count == 1)
+        // Stop means the typed request too.
+        if stoppedAgain { harness.session.globalStop() }
+        for _ in 0..<8 { gate.signal() }
+        try await harness.collector.waitUntil(timeout: 15) {
+            $0.lastResponse() == (stoppedAgain ? .cancelled : .completed)
+        }
+        #expect(requests(harness.collector.all).count == (stoppedAgain ? 1 : 2))
+    }
+
     // MARK: Confirmations
 
     @Test("A synthetic click, AXPress-style confirm, CLI and non-HID events cannot confirm")

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SkyfallCore
 import SkyfallSession
 import SwiftUI
@@ -183,5 +184,50 @@ import Testing
         typing.requestDidNotStart()
         #expect(!typing.sent)
         #expect(typing.takesStatusLine(old))
+    }
+
+    // MARK: ⌃Space
+
+    @Test func theShortcutOpensTheFieldOverAnything() {
+        let typing = TypingMode(isOn: true, asked: true, overRequest: true)
+        let started: [SessionEvent] = [.requestStarted(id: "1", text: "Open Mail")]
+        let situations: [[SessionEvent]] = [
+            [], [.state(.micMuted)], [.state(.listening)],
+            started, started + [.state(.acting)], started + [.state(.stopping)],
+            started + [.confirmRequest],
+            started + [.livePaused(LivePauseInfo(reason: "you took over", releasedInputs: 0, latencyMs: 0))],
+            started + [.responseDone(.completed)], started + [.error("No")],
+        ]
+        for events in situations {
+            #expect(typing.takesStatusLine(snapshot(events)), "\(events)")
+        }
+    }
+
+    @Test func controlSpaceIsAHotKeyAndCallsBackOnlyForItself() throws {
+        _ = NSApplication.shared
+        var count = 0
+        let key = try #require(GlobalHotKey.controlSpace { count += 1 })
+        func press(_ id: EventHotKeyID) {
+            var event: EventRef?
+            var id = id
+            CreateEvent(
+                nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0,
+                EventAttributes(kEventAttributeNone), &event
+            )
+            SetEventParameter(
+                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                MemoryLayout<EventHotKeyID>.size, &id
+            )
+            SendEventToEventTarget(event, GetApplicationEventTarget())
+            ReleaseEvent(event)
+        }
+        press(key.id)
+        #expect(count == 1)
+        press(EventHotKeyID(signature: key.id.signature, id: key.id.id + 1000))
+        #expect(count == 1)
+    }
+
+    @Test func theFieldTakesKeysWhileAnAlertIsOpen() {
+        #expect(field().0.panel.worksWhenModal)
     }
 }
