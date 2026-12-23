@@ -17,6 +17,7 @@ struct SkyfallVoiceBench: AsyncParsableCommand {
             E2E.self,
             Filler.self,
             TreeWalk.self,
+            Pause.self, Wake.self,
         ]
     )
 }

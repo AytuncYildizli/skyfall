@@ -28,6 +28,8 @@ public struct Timings: Sendable {
     public var decideMs: Double?
     public var captureMs: Double?
     public var groundMs: Double?
+    /// Reading the text on the screenshot, before the model is asked.
+    public var readTextMs: Double?
     /// The router call (prepare + route score).
     public var routeMs: Double?
     /// The consistency-check decide against the shuffled tree.
@@ -54,6 +56,7 @@ public struct Timings: Sendable {
             ("decide_ms", opt(decideMs)),
             ("capture_ms", opt(captureMs)),
             ("ground_ms", opt(groundMs)),
+            ("read_text_ms", opt(readTextMs)),
             ("route_ms", opt(routeMs)),
             ("safety_ms", opt(safetyMs)),
             ("verify_ms", opt(verifyMs)),
@@ -119,6 +122,8 @@ public struct Decision: Sendable {
     public var visionSkipped: Bool = false
     /// Decided for the first part of "do this and then do that" only.
     public var isFirstPart: Bool = false
+    /// About the control under the mouse: there is nothing left to look for.
+    public var isPointed: Bool = false
 
     public init(
         task: String = "", stage: Stage = .rule, element: Element? = nil,
@@ -740,6 +745,28 @@ func visionSource(args: ActArgs, timings: inout Timings) throws -> VisionSource 
     return VisionSource(
         path: path, display: try displayPoints(screen),
         origin: (screen.x, screen.y), captureDir: dir
+    )
+}
+
+/// The target's place when its name is written on the screen, on the model's
+/// 0-1000 grid. Only the front window counts: the same word may be in others.
+func writtenTarget(_ phrase: String, source: VisionSource, timings: inout Timings) -> GroundPoint? {
+    let started = DispatchTime.now()
+    defer { timings.readTextMs = elapsedMsPublic(started) }
+    var area: CGRect?
+    if source.captureDir != nil {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            let window = frontWindowFrame(pid: pid)
+        else { return nil }
+        area = CGRect(
+            x: (window.minX - source.origin.0) / source.display.0, y: (window.minY - source.origin.1) / source.display.1,
+            width: window.width / source.display.0, height: window.height / source.display.1
+        )
+    }
+    guard let line = lineSaying(phrase, in: readScreenText(source.path), area: area) else { return nil }
+    return GroundPoint(
+        y: Int64((line.frame.midY * 1000).rounded()), x: Int64((line.frame.midX * 1000).rounded()),
+        raw: "text: \(line.text)"
     )
 }
 
@@ -1689,6 +1716,9 @@ func routeTurn(
             if let cached = args.visionCache?.ground(groundKey) {
                 // The screen region is unchanged: reuse the grounding.
                 point = cached
+            } else if let written = writtenTarget(phrase, source: source, timings: &timings) {
+                point = written
+                args.visionCache?.storeGround(groundKey, point)
             } else {
                 let groundStarted = DispatchTime.now()
                 do {

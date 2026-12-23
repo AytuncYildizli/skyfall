@@ -137,10 +137,12 @@ apps always allowed, the voice-input toggle, a last/recent-median response
 readout, model management (download, pause, resume and remove for each model) and the fixed
 shortcut list. The Cursor tab picks how Skyfall's cursor looks (Tag, which says what
 it is doing, Ring or Glow), its color and size, and whether it glides between
-targets. A red dot on the bar means every app is allowed.
+targets. Pointing decides whether "click this" and "what does this do?" mean the
+control under the mouse. A red dot on the bar means every app is allowed.
 General also has start at login and the state of the three permissions. Actions has
 a list of apps Skyfall never opens, clicks or types in, whatever the policy; it can
-still read them. Voice picks the microphone (with its level), the language for Apple
+still read them. Voice picks when Skyfall listens (always, after "Hey Skyfall", or
+while ⌥Space is held), the microphone (with its level), the language for Apple
 SpeechAnalyzer, and the voice and speed of spoken replies. Privacy turns the action
 history off, limits how long it is kept, and clears it.
 It also has the update check: at launch and once a day Skyfall asks GitHub for a
@@ -161,6 +163,22 @@ is captured off the request path and arrives as an update. Skyfall is an
 accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,
 and becomes a regular app while the setup or Settings window is open, so focus
 can return to it from the privacy prompts and System Settings.
+
+### Coding agents
+
+Claude Code and other tools that speak the Model Context Protocol can ask Skyfall to
+read a window (`look`), do a task (`act`) or stop. This is off by default; Settings ›
+Agents turns it on, can limit it to reading, and shows the setup command. The agent
+starts `Skyfall --mcp`, which passes its calls to the running app over a private
+socket, so nothing is opened to the network. What an agent reads goes wherever that
+agent sends it, which may be a hosted model.
+
+No tool approves anything. The person clicks Allow for each app in every task (a setting
+can extend their own "always allowed" apps to agents) and confirms every risky step,
+even when Skyfall is set to never ask them. A spoken yes does not count
+for an agent's request, and terminals, System Settings and password apps are off
+limits. This is a guard against mistakes, not a sandbox: a program running as you can
+do much on a Mac without Skyfall.
 
 ## Local models
 
@@ -260,6 +278,13 @@ answer. The exception is an explicit "click the …" that the router declines:
 it still gets the click route's turn, and a point found on the screenshot that
 way always needs a confirmation.
 
+Before the model is asked for a point, the screenshot's text is read on the
+device (`ScreenText.swift`). When exactly one line of the front window says what
+was asked for and nothing else, that line is the target.
+
+A request is first reduced to what the speaker settled on: "open Safari, actually
+open Notes" becomes "open Notes" (`Corrections.swift`).
+
 The decide prompt addresses 51 elements. On larger screens
 `screenCandidates` ranks what it shows by label match (stems and common
 synonyms) and keeps text fields in reach; when the click route finds nothing
@@ -288,7 +313,10 @@ shows a password or permission prompt no step is performed (`SystemPrompts`).
 right before it is posted: a target that moved is followed when its match is
 unique, and the step stops when it is not. After a step the loop waits for the
 app's notifications to pause (and for a web page to load), then plans the next
-one (`NextStep.swift`). The planner splits the request into parts, settles
+one (`NextStep.swift`). A mouse click is refused while another app's window
+covers the place. The names of the controls the user clicks during a pause join
+the history of steps, so that Resume goes on from there; keys are not recorded.
+The planner splits the request into parts, settles
 by rule what the steps done already cover, and gives the model the open part
 with the same decide prompt a click uses; text is only typed if the request
 contains it, and into the field the request names (`FieldText.swift`). The

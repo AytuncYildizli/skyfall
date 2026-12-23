@@ -149,6 +149,12 @@ enum RequestGate {
         return !toks.isEmpty && toks.allSatisfy { answerWords.contains($0) }
     }
 
+    /// A yes of more than one word.
+    static func isGoAhead(_ text: String) -> Bool {
+        ["do it", "go ahead", "go for it", "sounds good", "looks good"]
+            .contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters))
+    }
+
     private static let negativeWords: Set<String> = ["no", "nope", "nah", "cancel", "dont"]
     /// Tokens of "don't", "do not", "never mind" and "not now".
     private static let negativePairs = [["don", "t"], ["do", "not"], ["never", "mind"], ["not", "now"]]

@@ -147,6 +147,71 @@ public enum AXActions {
         return hit
     }
 
+    /// The app whose window lies over `point` when the click is meant for
+    /// `pid` (or for `element`, which can belong to a helper of that app); nil
+    /// when nothing is in the way. The window list alone would report overlays
+    /// that let clicks through, so both it and Accessibility must agree.
+    static func appCovering(_ point: CGPoint, pid: pid_t, element: Element? = nil, ownPid: pid_t) -> String? {
+        var allowed: Set<pid_t> = [pid, ownPid]
+        var elementPid: pid_t = 0
+        if let ref = element?.ref, AXUIElementGetPid(ref.element, &elementPid) == .success { allowed.insert(elementPid) }
+        let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+        ) as? [[String: Any]] ?? []
+        let top = windows.first { window in
+            // Above these are the Dock, the menu bar and menus.
+            guard let layer = window[kCGWindowLayer as String] as? Int, (0..<20).contains(layer),
+                window[kCGWindowOwnerPID as String] as? pid_t != ownPid,
+                window[kCGWindowAlpha as String] as? Double ?? 1 > 0,
+                let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+            else { return false }
+            return frame.contains(point)
+        }
+        guard let top, let owner = top[kCGWindowOwnerPID as String] as? pid_t, !allowed.contains(owner),
+            let hit = elementOnScreen(at: point)
+        else { return nil }
+        var hitPid: pid_t = 0
+        guard AXUIElementGetPid(hit, &hitPid) == .success, !allowed.contains(hitPid) else { return nil }
+        return top[kCGWindowOwnerName as String] as? String ?? "Another app"
+    }
+
+    /// The name of the control the user clicked at `point`; nil for text
+    /// fields, plain areas and Skyfall's own windows.
+    static func clickedControl(at point: CGPoint, ownPid: pid_t) -> String? {
+        guard AXIsProcessTrusted(), var element = elementOnScreen(at: point) else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid != ownPid else { return nil }
+        for _ in 0..<3 {
+            AXUIElementSetMessagingTimeout(element, messagingTimeout)
+            if let role = string(element, kAXRoleAttribute as String), clickableRoles.contains(role),
+                let label = [kAXTitleAttribute, kAXDescriptionAttribute]
+                    .compactMap({ string(element, $0 as String) }).first(where: { !$0.isEmpty }) {
+                return String(label.prefix(labelMaxChars))
+            }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
+                let parent, CFGetTypeID(parent) == AXUIElementGetTypeID()
+            else { return nil }
+            element = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    private static let clickableRoles: Set<String> = [
+        "AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+        "AXDisclosureTriangle", "AXCell", "AXRow", "AXTab",
+    ]
+
+    private static func elementOnScreen(at point: CGPoint) -> AXUIElement? {
+        let everything = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(everything, messagingTimeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(everything, Float(point.x), Float(point.y), &hit) == .success
+        else { return nil }
+        return hit
+    }
+
     private static func string(_ element: AXUIElement, _ attribute: String) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,

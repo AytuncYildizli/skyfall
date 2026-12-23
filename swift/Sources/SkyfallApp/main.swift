@@ -8,6 +8,7 @@ import SkyfallSession
 // SkyfallApp — the agent app (mock: GUI.png)
 //
 //   SkyfallApp                 live (RealSession)
+//   SkyfallApp --mcp           relay between a coding agent (stdio) and the app
 //   SkyfallApp --demo          scripted timeline (DemoSession)
 //   SkyfallApp --snapshots     render bench/gui/*.png and exit
 //   SkyfallApp --readme-frames render the README demo's mock PNG frames
@@ -23,6 +24,10 @@ import SkyfallSession
 // ---------------------------------------------------------------------------
 
 let arguments = Array(CommandLine.arguments.dropFirst())
+
+// Started by a coding agent: pass its calls on to the running app. No window,
+// no Dock icon, and nothing but the protocol on stdout.
+if arguments.first == "--mcp" { AgentRelay.run() }
 
 var demoMode = false
 var focusTest = false

@@ -22,7 +22,7 @@ public struct LiveTree {
 }
 
 /// One raw element as read from the AX API, before filtering.
-private struct RawElement {
+struct RawElement {
     var role: String
     var subrole: String?
     var label: String
@@ -141,7 +141,7 @@ private func firstLabel(_ attrs: [String: CFTypeRef], _ attributes: [String]) ->
 
 /// Read one element's attributes; nil when it has no role, no label, or no
 /// frame (matching `ax::read_element`).
-private func readElement(_ element: AXUIElement) -> RawElement? {
+func readElement(_ element: AXUIElement) -> RawElement? {
     let attrs = axCopyAttributes(element, walkAttributes)
     guard let role = cfToString(attrs["AXRole"]) else { return nil }
     let subrole = cfToString(attrs["AXSubrole"])
@@ -238,7 +238,7 @@ private func scrollArea(_ element: AXUIElement) -> ScrollArea? {
 /// the static texts inside do, and those are not actionable by themselves:
 /// without this a standard list has no clickable rows. The first two texts
 /// name the row; the few reads allowed keep a long list inside the budget.
-private func rowElement(_ row: AXUIElement) -> RawElement? {
+func rowElement(_ row: AXUIElement) -> RawElement? {
     let frame = axCopyAttributes(row, ["AXPosition", "AXSize"])
     guard let position = axPoint(frame["AXPosition"]), let size = axSize(frame["AXSize"]),
         size.0 > 0, size.1 > 0
@@ -293,7 +293,7 @@ private let nonActionableRoles: Set<String> = [
 private let pressableCheckRoles: Set<String> = ["AXStaticText", "AXImage", "AXGroup"]
 
 /// True when the element lists AXPress among its actions.
-private func supportsPress(_ element: AXUIElement) -> Bool {
+func supportsPress(_ element: AXUIElement) -> Bool {
     var names: CFArray?
     guard AXUIElementCopyActionNames(element, &names) == .success,
         let actions = names as? [String]

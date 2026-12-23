@@ -23,7 +23,8 @@ public enum VoicePipelineEvent: Sendable {
     /// VAD entered or left speech.
     case activity(speaking: Bool)
     /// A live partial transcript.
-    case partial(text: String, decodeMs: Double, startedAt: Double)
+    /// `settled`: made after the speaker fell silent, so nothing is missing.
+    case partial(text: String, decodeMs: Double, startedAt: Double, settled: Bool = false)
     /// A speech segment closed. Timeline endpoints key off this.
     case endpoint(startSample: Int, endSample: Int)
     /// A completed utterance transcript.
@@ -141,6 +142,9 @@ public final class UnifiedVoiceSession {
     private var partialDecoding = false
     private var audioSamplesProcessed = 0
     private var speaking = false
+    private var pauseDetector = PauseDetector()
+    /// The speaker paused, and what they said until then is not decoded yet.
+    private var pauseToDecode = false
 
     // Apple state (SpeechAnalyzer)
     private var appleEngine: AppleSpeechEngine?
@@ -252,6 +256,8 @@ public final class UnifiedVoiceSession {
         speechBuffered = false
         audioSamplesProcessed = 0
         speaking = false
+        pauseDetector = PauseDetector()
+        pauseToDecode = false
         appleSpeaking = false
         appleSpeechStart = 0
         lastApplePartial = ""
@@ -314,6 +320,7 @@ public final class UnifiedVoiceSession {
         guard let engine = parakeetEngine else { return }
         let now = uptimeMs()
         let segments = engine.segmenter.accept(samples)
+        let paused = pauseDetector.accept(samples)
         audioSamplesProcessed += samples.count
 
         if !segments.isEmpty {
@@ -324,6 +331,8 @@ public final class UnifiedVoiceSession {
             speechBuffered = false
             setSpeaking(false)
             pendingSpeech.removeAll()
+            pauseDetector.sentenceEnded()
+            pauseToDecode = false
         } else {
             pendingSpeech.append(contentsOf: samples)
             let nowSpeaking = engine.segmenter.isSpeaking
@@ -331,28 +340,33 @@ public final class UnifiedVoiceSession {
             if nowSpeaking {
                 speechBuffered = true
                 lastSpeakingMs = now
+                if paused { pauseToDecode = true }
             }
             let inWindow = nowSpeaking
                 || now - lastSpeakingMs < silenceMs + partialIntervalMs
             if !inWindow, !speechBuffered, pendingSpeech.count > 16000 {
                 pendingSpeech.removeFirst(pendingSpeech.count - 16000)
             }
-            if inWindow, now - lastPartialMs > partialIntervalMs,
+            // At a pause the text is most likely complete: decode it now
+            // instead of at the next turn of the clock.
+            if inWindow, pauseToDecode || now - lastPartialMs > partialIntervalMs,
                pendingSpeech.count > 8000, !partialDecoding
             {
+                let settled = pauseToDecode
+                pauseToDecode = false
                 lastPartialMs = now
                 partialGeneration += 1
                 let generation = partialGeneration
                 let snapshot = pendingSpeech
                 partialDecoding = true
                 Task { [weak self] in
-                    await self?.decodeParakeetPartial(snapshot, generation: generation)
+                    await self?.decodeParakeetPartial(snapshot, generation: generation, settled: settled)
                 }
             }
         }
     }
 
-    private func decodeParakeetPartial(_ samples: [Float], generation: Int) async {
+    private func decodeParakeetPartial(_ samples: [Float], generation: Int, settled: Bool) async {
         defer { partialDecoding = false }
         guard generation == partialGeneration, let engine = parakeetEngine else { return }
         let started = uptimeMs()
@@ -367,7 +381,7 @@ public final class UnifiedVoiceSession {
         guard generation == partialGeneration else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        emit(.partial(text: trimmed, decodeMs: uptimeMs() - started, startedAt: started))
+        emit(.partial(text: trimmed, decodeMs: uptimeMs() - started, startedAt: started, settled: settled))
     }
 
     private func enqueueParakeetFinal(_ samples: [Float]) {

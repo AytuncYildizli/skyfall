@@ -893,8 +893,34 @@ final class FocusTest {
 /// Settings → Voice → "Speak replies"; the app speaks only when the setting
 /// is on, and a new answer interrupts the previous one.
 @MainActor
-final class ReplySpeaker {
+final class ReplySpeaker: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
+    /// The microphone hears the reply too: the session has to know what is
+    /// being said, and nil when it is over.
+    var onChange: ((String?) -> Void)?
+    private var current: AVSpeechUtterance?
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        ended(ObjectIdentifier(utterance))
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        ended(ObjectIdentifier(utterance))
+    }
+
+    private nonisolated func ended(_ id: ObjectIdentifier) {
+        Task { @MainActor in
+            // A newer reply may have cut this one off.
+            guard let current, ObjectIdentifier(current) == id else { return }
+            self.current = nil
+            onChange?(nil)
+        }
+    }
 
     func speak(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -905,6 +931,8 @@ final class ReplySpeaker {
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * Float(settings.replySpeed)
         // nil, also for a voice that was removed, is the system's.
         utterance.voice = settings.replyVoice.flatMap(AVSpeechSynthesisVoice.init(identifier:))
+        current = utterance
+        onChange?(trimmed)
         synthesizer.speak(utterance)
     }
 
@@ -1033,11 +1061,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panels.rippleStore.look = look
             self.renderPanels(snapshot: self.store.snapshot)
         }
+        settings.onPointingChange = { [weak self] pointing in
+            (self?.driver as? RealSession)?.pointing = pointing
+        }
+        settings.onAgentsChange = { [weak self] _ in self?.applyAgentSettings() }
+        if !demo { applyAgentSettings() }
         settings.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
-        settings.onHoldToTalkChange = { [weak self] enabled in
-            (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
+        settings.onActivationChange = { [weak self] activation in
+            (self?.driver as? RealSession)?.setVoiceActivation(activation)
             // Hands-free would hear the room while a request is typed.
-            if !enabled, self?.typing.isOn == true { self?.muteForTyping() }
+            if activation != .holdToTalk, self?.typing.isOn == true { self?.muteForTyping() }
         }
         settings.onTypeShortcutChange = { [weak self] _ in self?.installTypeShortcut() }
         settings.onVoiceEngineChange = { [weak self] _ in
@@ -1126,7 +1159,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Session
 
+    /// Listen for coding agents, or stop.
+    private func applyAgentSettings() {
+        // From here on only reading is allowed: a task that runs ends.
+        if settings.agents.access == .look { (driver as? RealSession)?.stopAgentTask() }
+        settings.agentsModel.apply(settings.agents) { [weak self] call in
+            guard let self, let real = self.driver as? RealSession else {
+                return AgentReply("Skyfall is still starting.", isError: true)
+            }
+            return await real.answer(call, settings: self.settings.agents)
+        }
+    }
+
     private func startSession(demo: Bool) {
+        (driver as? RealSession)?.stopAgentTask()
         eventTask?.cancel()
         let newDriver: any SessionDriver
         if demo {
@@ -1142,15 +1188,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.threshold = settings.threshold
             // Decide while the user is still finishing the sentence.
             real.speculativeDecide = true
+            real.pointing = settings.pointing
             real.confirmAppLaunches = settings.confirmAppLaunches
             real.confirmRoutineActions = settings.confirmRoutineActions
-            real.setVoiceActivation(settings.holdToTalk ? .holdToTalk : .handsFree)
+            real.setVoiceActivation(settings.activation)
             // Click ripples: the live loop calls this off the main actor.
             real.clickFeedback = { [weak self] point in
                 Task { @MainActor in
                     self?.panels.ripple(at: point)
                 }
             }
+            replySpeaker.onChange = { [weak real] text in
+                if let text { real?.replyStarted(text) } else { real?.replyEnded() }
+            }
+            settings.onSpeakRepliesChange = { [weak real] in real?.speakRepliesChanged() }
             newDriver = real
         }
         let newSession = SkyfallSession(driver: newDriver)

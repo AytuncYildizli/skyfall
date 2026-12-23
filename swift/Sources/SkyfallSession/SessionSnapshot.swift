@@ -11,6 +11,8 @@ public struct SessionSnapshot: Sendable {
     public var state: SessionState = .micMuted
     /// False when the microphone is off (menu/settings toggle or permission).
     public var micEnabled: Bool = false
+    /// Speech counts only after "Hey Skyfall" now.
+    public var awaitsPhrase = false
     /// Latest `inputLevel` value.
     public var inputLevel: Double = 0
     /// Latest partial transcript (live speech).
@@ -19,6 +21,8 @@ public struct SessionSnapshot: Sendable {
     // Request lifecycle.
     /// The current (or just-finished) request; nil when nothing has run.
     public var request: RequestInfo?
+    /// The coding agent that made it; nil for the person's own.
+    public var requestedBy: String?
     public var steps: [Step] = []
     public var progress: Double?
     public var statusText: String?
@@ -93,6 +97,8 @@ public struct SessionSnapshot: Sendable {
             if !statusIsError {
                 statusText = nil
             }
+        case let .awaitsPhrase(awaits):
+            awaitsPhrase = awaits
         case let .inputLevel(level):
             inputLevel = level
         case let .transcriptPartial(text):
@@ -101,6 +107,7 @@ public struct SessionSnapshot: Sendable {
             transcript = ""
         case let .requestStarted(id, text):
             request = RequestInfo(id: id, text: text)
+            requestedBy = nil
             steps = []
             progress = nil
             statusText = nil
@@ -119,6 +126,8 @@ public struct SessionSnapshot: Sendable {
             pauseLatencyMs = nil
             undoOffer = nil
             dismissed = false
+        case let .requestedBy(agent):
+            requestedBy = agent
         case let .stepsUpdated(steps):
             self.steps = steps
         case let .progress(progress):
