@@ -39,7 +39,7 @@ final class SnapshotStore: ObservableObject {
 /// The overlay panel: non-activating, borderless, floating, never captured
 /// (sharingType .none). Bar, card and pointer panels share this class; the
 /// request-field panel subclasses it to become key.
-final class OverlayPanel: NSPanel {
+class OverlayPanel: NSPanel {
     init(content: NSView, frame: CGRect = .zero, allowCapture: Bool = false) {
         super.init(
             contentRect: frame,
@@ -57,7 +57,9 @@ final class OverlayPanel: NSPanel {
         assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = false // SwiftUI draws the shadow.
+        // The panel is as large as its content, so a shadow drawn inside it is
+        // cut off into a faint rectangle: ShadowPanel draws it.
+        hasShadow = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
         contentView = content
@@ -65,6 +67,32 @@ final class OverlayPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+}
+
+/// The shadow of another panel, behind it as its child: it shows, hides and
+/// moves with that panel. A panel of its own, so clicks beside the bar still
+/// reach the app there.
+final class ShadowPanel<Content: View>: OverlayPanel {
+    let host: NSHostingView<Content>
+
+    init(behind panel: NSPanel, allowCapture: Bool, content: Content) {
+        host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        super.init(content: host, allowCapture: allowCapture)
+        ignoresMouseEvents = true
+        level = panel.level
+        panel.addChildWindow(self, ordered: .below)
+    }
+
+    func surround(_ frame: NSRect) {
+        setFrame(frame.insetBy(dx: -PanelShadow.margin, dy: -PanelShadow.margin), display: true)
+    }
+}
+
+/// A shadow that fills a ShadowPanel.
+struct PanelShadowBackdrop: View {
+    var cornerRadius: CGFloat
+    var body: some View { PanelShadow(cornerRadius: cornerRadius).padding(PanelShadow.margin) }
 }
 
 /// The typed-request field: the one panel allowed to become key (while the
@@ -84,8 +112,10 @@ final class RequestFieldPanel: NSPanel {
         assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         hidesOnDeactivate = false
+        // Also while one of Skyfall's alerts is open.
+        worksWhenModal = true
         contentView = content
     }
 
@@ -108,12 +138,35 @@ final class EventForwardingHostingView<Content: View>: NSHostingView<Content> {
 final class PanelController {
     let barPanel: OverlayPanel
     let cardPanel: OverlayPanel
+    let barShadow: ShadowPanel<FoldingBarShadow>
+    let cardShadow: ShadowPanel<LiveCardShadow>
     let pointerPanel: OverlayPanel
     let ripplePanel: OverlayPanel
     let fieldPanel: RequestFieldPanel
 
-    private let barHost: EventForwardingHostingView<SkyfallBarView>
-    private let cardHost: EventForwardingHostingView<SkyfallCardView>
+    private let barHost: EventForwardingHostingView<FoldingBarView>
+    /// Never shown: measures the unfolded bar, whatever the live one is doing.
+    private let barSizer: NSHostingView<SkyfallBarView>
+    /// The bar as last unfolded; it keeps its content while it folds.
+    private var bar: SkyfallBarView
+    private var barExpanded = false
+    /// Folding: the panel keeps the bar's size until the orb is all that is left.
+    private var foldTask: Task<Void, Never>?
+    static let foldTime: Duration = .milliseconds(600)
+    private let cardHost: EventForwardingHostingView<LiveCardView>
+    /// Never shown: measures the card as it will be.
+    private let cardSizer: NSHostingView<SkyfallCardView>
+    /// The newest card, and the one on screen: that keeps its content while it closes.
+    private var newestCard: SkyfallCardView
+    private var card: SkyfallCardView
+    private(set) var cardShown = false
+    private var cardCloseTask: Task<Void, Never>?
+    /// The highest card since the panel last fitted: one that shrinks still
+    /// needs its old room for a moment.
+    private var cardRoom: CGFloat = 0
+    private var cardFitTask: Task<Void, Never>?
+    /// Where the card rests. Its panel is larger.
+    private(set) var cardFrame = NSRect.zero
     private let pointerHost: EventForwardingHostingView<PointerPreviewView>
     private let rippleHost: EventForwardingHostingView<RippleOverlayView>
     let rippleStore = RippleStore()
@@ -154,14 +207,34 @@ final class PanelController {
             undo: { PanelController.undoRequested?() },
             onStop: { PanelController.stopRequested?() }
         )
-        barHost = EventForwardingHostingView(rootView: barView)
-        cardHost = EventForwardingHostingView(rootView: cardView)
+        bar = barView
+        barSizer = NSHostingView(rootView: barView)
+        barHost = EventForwardingHostingView(rootView: FoldingBarView(
+            bar: barView, expanded: false,
+            barSize: CGSize(width: BarMorph.orbSide, height: BarMorph.orbSide),
+            orbCenter: CGPoint(x: BarMorph.orbSide / 2, y: BarMorph.orbSide / 2)
+        ))
+        // `relayout` sizes the panel; the view's own limits would hold it at the
+        // unfolded size.
+        barHost.sizingOptions = []
+        card = cardView
+        newestCard = cardView
+        cardSizer = NSHostingView(rootView: cardView)
+        let stage = CardStage(open: false, cardSize: CGSize(width: SkyfallCardView.width, height: 100), barHeight: 56)
+        cardHost = EventForwardingHostingView(rootView: LiveCardView(card: cardView, stage: stage))
+        cardHost.sizingOptions = []
         pointerHost = EventForwardingHostingView(rootView: PointerPreviewView(
             action: ProposedAction(kind: .click, label: nil, point: .zero, p: nil, needsConfirmation: false, stage: .rule)
         ))
         rippleHost = EventForwardingHostingView(rootView: RippleOverlayView(store: rippleStore))
         barPanel = OverlayPanel(content: barHost, allowCapture: allowCapture)
         cardPanel = OverlayPanel(content: cardHost, allowCapture: allowCapture)
+        barShadow = ShadowPanel(behind: barPanel, allowCapture: allowCapture, content: FoldingBarShadow(
+            expanded: false, barSize: barHost.rootView.barSize, orbCenter: barHost.rootView.orbCenter
+        ))
+        cardShadow = ShadowPanel(
+            behind: cardPanel, allowCapture: allowCapture, content: LiveCardShadow(stage: stage)
+        )
         pointerPanel = OverlayPanel(content: pointerHost, allowCapture: allowCapture)
         pointerPanel.ignoresMouseEvents = true
         ripplePanel = OverlayPanel(content: rippleHost, allowCapture: allowCapture)
@@ -201,8 +274,25 @@ final class PanelController {
         bar: SkyfallBarView, card: SkyfallCardView, pointer: PointerPreviewView?,
         targetPid: Int32, hasPointer: Bool
     ) {
-        barHost.rootView = bar
-        cardHost.rootView = card
+        if bar.isExpanded {
+            foldTask?.cancel()
+            foldTask = nil
+            self.bar = bar
+            barSizer.rootView = bar
+        } else if barExpanded {
+            foldTask = Task { [weak self] in
+                try? await Task.sleep(for: Self.foldTime)
+                guard !Task.isCancelled, let self else { return }
+                self.foldTask = nil
+                self.relayout()
+            }
+        } else if foldTask == nil {
+            self.bar = bar
+        }
+        barExpanded = bar.isExpanded
+        newestCard = card
+        // A request that is over leaves its card as it was, to close.
+        if cardShown, card.snapshot.isActive() { self.card = card }
         if let pointer { pointerHost.rootView = pointer }
         self.targetPid = targetPid
         relayout(hasPointer: hasPointer)
@@ -220,27 +310,44 @@ final class PanelController {
         let frame = screen.frame
         let visible = screen.visibleFrame
 
-        let barSize = barHost.fittingSize
-        let cardSize = cardHost.fittingSize
-        let defaultOrigin = NSPoint(
-            x: frame.midX - barSize.width / 2,
-            y: visible.minY + 14
-        )
-        var barOrigin = defaultOrigin
-        if let hudOffset {
-            barOrigin.x += hudOffset.x
-            barOrigin.y += hudOffset.y
+        let orbSize = NSSize(width: BarMorph.orbSide, height: BarMorph.orbSide)
+        let barSize = barExpanded || foldTask != nil ? barSizer.fittingSize : orbSize
+        cardSizer.rootView = card
+        let cardSize = cardSizer.fittingSize
+        func place(_ size: NSSize, cardVisible: Bool) -> NSRect {
+            let origin = NSPoint(
+                x: frame.midX - size.width / 2 + (hudOffset?.x ?? 0),
+                y: visible.minY + 14 + (hudOffset?.y ?? 0)
+            )
+            return NSRect(origin: Self.clampedBarOrigin(
+                barSize: size, cardSize: cardSize, cardVisible: cardVisible,
+                proposedBarOrigin: origin, visible: visible
+            ), size: size)
         }
-        barOrigin = Self.clampedBarOrigin(
-            barSize: barSize, cardSize: cardSize, cardVisible: cardPanel.isVisible,
-            proposedBarOrigin: barOrigin, visible: visible
+        let barFrame = place(barSize, cardVisible: cardShown)
+        // Near a screen edge the orb does not rest in the middle of the bar.
+        let orbFrame = place(orbSize, cardVisible: false)
+        let radius = BarMorph.orbSide / 2
+        let orbCenter = CGPoint(
+            x: min(max(orbFrame.midX - barFrame.minX, radius), barSize.width - radius),
+            y: min(max(barFrame.maxY - orbFrame.midY, radius), barSize.height - radius)
         )
-        barPanel.setFrame(NSRect(origin: barOrigin, size: barSize), display: true)
+        barHost.rootView = FoldingBarView(
+            bar: bar, expanded: barExpanded, barSize: barSize, orbCenter: orbCenter
+        )
+        barShadow.host.rootView = FoldingBarShadow(
+            expanded: barExpanded, barSize: barSize, orbCenter: orbCenter
+        )
+        barPanel.setFrame(barFrame, display: true)
+        barShadow.surround(barFrame)
 
         // Card: centred above the bar (the arrow points down at it).
-        let cardX = barPanel.frame.midX - cardSize.width / 2
-        let cardY = barPanel.frame.maxY + 16
-        cardPanel.setFrame(NSRect(x: cardX, y: cardY, width: cardSize.width, height: cardSize.height), display: true)
+        placeCard(cardSize)
+        let stage = CardStage(open: cardShown, cardSize: cardSize, barHeight: barFrame.height)
+        cardHost.rootView = LiveCardView(card: card, stage: stage)
+        cardShadow.host.rootView = LiveCardShadow(stage: stage)
+        cardPanel.setFrame(cardPanelFrame, display: true)
+        cardShadow.surround(cardPanel.frame)
 
         // Pointer preview: the whole target screen, click-through.
         if hasPointer ?? (pointerPanel.isVisible) {
@@ -251,6 +358,32 @@ final class PanelController {
         onLayout?()
     }
 
+    private func placeCard(_ size: NSSize) {
+        cardFrame = NSRect(
+            x: barPanel.frame.midX - size.width / 2, y: barPanel.frame.maxY + CardShape.gap,
+            width: size.width, height: size.height
+        )
+        cardRoom = max(cardRoom, size.height)
+        cardFitTask?.cancel()
+        cardFitTask = nil
+        guard cardRoom > size.height else { return }
+        cardFitTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self else { return }
+            self.cardRoom = 0
+            self.relayout()
+        }
+    }
+
+    /// Around the card, and down behind the bar, where it comes from.
+    private var cardPanelFrame: NSRect {
+        NSRect(
+            x: cardFrame.minX - CardShape.slack, y: barPanel.frame.minY,
+            width: cardFrame.width + CardShape.slack * 2,
+            height: cardFrame.minY - barPanel.frame.minY + cardRoom + CardShape.slack
+        )
+    }
+
     /// Drop a click ripple at `point` (the pointer preview's coordinate
     /// space) on the click-through overlay.
     func ripple(at point: CGPoint) {
@@ -258,6 +391,8 @@ final class PanelController {
         ripplePanel.orderFrontRegardless()
         rippleStore.addRipple(at: point)
     }
+
+    var isBarUnfolded: Bool { barExpanded && barPanel.isVisible }
 
     var hasCustomHUDPosition: Bool { hudOffset != nil }
 
@@ -275,14 +410,14 @@ final class PanelController {
             y: barPanel.frame.origin.y + delta.height
         )
         let origin = Self.clampedBarOrigin(
-            barSize: barPanel.frame.size, cardSize: cardPanel.frame.size,
-            cardVisible: cardPanel.isVisible, proposedBarOrigin: proposed, visible: visible
+            barSize: barPanel.frame.size, cardSize: cardFrame.size,
+            cardVisible: cardShown, proposedBarOrigin: proposed, visible: visible
         )
         barPanel.setFrameOrigin(origin)
-        cardPanel.setFrameOrigin(NSPoint(
-            x: barPanel.frame.midX - cardPanel.frame.width / 2,
-            y: barPanel.frame.maxY + 16
-        ))
+        cardFrame.origin = NSPoint(
+            x: barPanel.frame.midX - cardFrame.width / 2, y: barPanel.frame.maxY + CardShape.gap
+        )
+        cardPanel.setFrameOrigin(cardPanelFrame.origin)
         let barSize = barPanel.frame.size
         let defaultOrigin = NSPoint(
             x: targetScreen.frame.midX - barSize.width / 2,
@@ -383,11 +518,39 @@ final class PanelController {
 
     func showBar() { barPanel.orderFrontRegardless() }
     func hideBar() { barPanel.orderOut(nil) }
+
+    /// The card comes out of the bar.
     func showCard() {
-        cardPanel.orderFrontRegardless()
+        guard !cardShown else { return }
+        cardCloseTask?.cancel()
+        cardCloseTask = nil
+        card = newestCard
+        if !cardPanel.isVisible {
+            // Laid out closed first, or there is nothing to animate from.
+            cardRoom = 0
+            relayout()
+            cardPanel.orderFrontRegardless()
+            // It comes from behind the bar.
+            if barPanel.isVisible { barPanel.orderFrontRegardless() }
+            cardHost.layoutSubtreeIfNeeded()
+            cardShadow.host.layoutSubtreeIfNeeded()
+        }
+        cardShown = true
         relayout()
     }
-    func hideCard() { cardPanel.orderOut(nil) }
+
+    /// And goes back into it.
+    func hideCard() {
+        guard cardShown else { return }
+        cardShown = false
+        relayout()
+        cardCloseTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(CardShape.closeTime + 0.1))
+            guard !Task.isCancelled, let self else { return }
+            self.cardCloseTask = nil
+            self.cardPanel.orderOut(nil)
+        }
+    }
     func showPointer() { pointerPanel.orderFrontRegardless() }
     func hidePointer() { pointerPanel.orderOut(nil) }
 
@@ -418,119 +581,192 @@ final class PanelController {
 
 // MARK: - Request field
 
-/// The typed-request field: the one panel that may become key. Opened with
-/// the menu item (or a global shortcut); Esc closes it and returns focus to
-/// the app that was frontmost; Enter submits.
-@MainActor
-final class RequestFieldController {
-    private let panel: RequestFieldPanel
-    private let field: NSTextField
-    private var previousFrontmost: NSRunningApplication?
-    private var localMonitor: Any?
+/// A card the person closed before its request was over: that stops the
+/// request, and neither the card nor its result shows again.
+struct ClosedCard {
+    private var requestId: String?
 
-    /// Submit the typed text.
-    var submit: ((String) -> Void)?
+    mutating func close(_ snapshot: SessionSnapshot) { requestId = snapshot.request?.id }
 
-    init() {
-        field = NSTextField(frame: NSRect(x: 14, y: 12, width: 372, height: 24))
-        field.placeholderString = "Type a request…"
-        field.font = .systemFont(ofSize: 13)
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-
-        let host = NSHostingView(rootView: FieldBackdrop())
-        host.frame = NSRect(x: 0, y: 0, width: 400, height: 48)
-        field.frame.origin = NSPoint(x: 14, y: 12)
-        host.addSubview(field)
-        panel = RequestFieldPanel(content: host)
-
-        // Target/action last: assigning `self` as the target escapes it,
-        // which needs every stored property initialized first.
-        field.target = self
-        field.action = #selector(submitPressed)
-    }
-
-    func open(above panelController: PanelController) {
-        if panel.isVisible {
-            // Already open: only take the keyboard back.
-            focusField()
-            return
-        }
-        previousFrontmost = NSWorkspace.shared.frontmostApplication
-        place(above: panelController)
-        // A non-activating panel can become key without activating the app:
-        // the field takes key status, Finder stays frontmost.
-        panel.orderFrontRegardless()
-        focusField()
-
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isVisible else { return event }
-            switch event.keyCode {
-            case 53: // Esc: close, return focus.
-                self.close()
-                return nil
-            case 36, 76: // Enter: submit.
-                self.submitPressed()
-                return nil
-            default:
-                return event
-            }
-        }
-    }
-
-    func close() {
-        panel.orderOut(nil)
-        if let monitor = localMonitor {
-            NSEvent.removeMonitor(monitor)
-            localMonitor = nil
-        }
-        previousFrontmost?.activate()
-        previousFrontmost = nil
-    }
-
-    /// Key status alone leaves the panel as first responder, and typing
-    /// would go nowhere until a click.
-    private func focusField() {
-        panel.makeKey()
-        panel.makeFirstResponder(field)
-    }
-
-    /// Keep the field glued to the bar while the HUD is dragged.
-    func follow(above panelController: PanelController) {
-        guard panel.isVisible else { return }
-        place(above: panelController)
-    }
-
-    private func place(above panelController: PanelController) {
-        let size = NSSize(width: 400, height: 48)
-        let barFrame = panelController.barPanel.frame
-        panel.setFrame(NSRect(
-            x: barFrame.midX - size.width / 2,
-            y: barFrame.maxY + 10,
-            width: size.width, height: size.height
-        ), display: true)
-    }
-
-    @objc private func submitPressed() {
-        let text = field.stringValue
-        field.stringValue = ""
-        close()
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            submit?(text)
-        }
+    func hides(_ snapshot: SessionSnapshot) -> Bool {
+        requestId != nil && requestId == snapshot.request?.id
     }
 }
 
-private struct FieldBackdrop: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(.regularMaterial)
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.separator, lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+/// Typing instead of speaking: the microphone is off and the bar offers a text
+/// field where its status line was. It stays that way until Esc folds the bar
+/// or the microphone goes on.
+struct TypingMode {
+    var isOn = false
+    /// The person asked for the field while the last result was still showing.
+    var asked = false
+    /// The person asked for the field whatever else goes on: it also takes the
+    /// place of a running request's status, and that request waits.
+    var overRequest = false
+    /// Handed over; the session has not reported the request yet.
+    var sent = false
+
+    /// The session refused the request, or has nothing to run it: the field
+    /// comes back, also over a result that still shows.
+    mutating func requestDidNotStart() {
+        sent = false
+        asked = true
+    }
+
+    /// The status line makes room for the field. A running request keeps it,
+    /// and so does its result for a moment, unless that is a question: the
+    /// typed text may be the answer.
+    func takesStatusLine(_ snapshot: SessionSnapshot) -> Bool {
+        guard isOn else { return false }
+        guard !overRequest, snapshot.isActive() else { return true }
+        return snapshot.response != nil && (asked || snapshot.proposedAction?.kind == .ask)
+    }
+}
+
+/// The typed-request field: the one panel that may become key. It has no
+/// surface of its own and lies over the bar's status line, so the bar seems to
+/// turn into a text field.
+@MainActor
+final class RequestFieldController: NSObject, NSTextFieldDelegate {
+    let panel: RequestFieldPanel
+    let field: NSTextField
+    private var previousFrontmost: NSRunningApplication?
+
+    private(set) var isShown = false
+    var isKey: Bool { isShown && panel.isKeyWindow }
+
+    /// Return, with something typed.
+    var submit: ((String) -> Void)?
+    /// Esc.
+    var cancel: (() -> Void)?
+    /// The app in front is getting the keyboard back.
+    var keyboardReturns: (() -> Void)?
+
+    /// The field lies over the status line: an error is said in its place.
+    func showError(_ message: String?) {
+        guard message != shownError else { return }
+        shownError = message
+        field.placeholderAttributedString = NSAttributedString(
+            string: message ?? Self.placeholder,
+            attributes: [
+                .foregroundColor: message == nil ? NSColor.placeholderTextColor : .systemRed,
+                .font: NSFont.preferredFont(forTextStyle: .callout),
+            ]
+        )
+    }
+
+    private static let placeholder = "Type a request…"
+    private var shownError: String?
+
+    override init() {
+        field = NSTextField(string: "")
+        field.placeholderString = Self.placeholder
+        field.font = .preferredFont(forTextStyle: .callout)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.setAccessibilityLabel("Request")
+        panel = RequestFieldPanel(content: field)
+        super.init()
+        // Said outright, or the window server takes the clear pixels between
+        // and beside the letters for holes and gives those clicks to the bar.
+        panel.ignoresMouseEvents = false
+        field.delegate = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(becameKey), name: NSWindow.didBecomeKeyNotification, object: panel
+        )
+    }
+
+    /// Also by a click right on the field, which does not go through `focus`.
+    @objc private func becameKey() {
+        previousFrontmost = NSWorkspace.shared.frontmostApplication
+    }
+
+    /// Show the field on the laid-out bar. It does not take the keyboard:
+    /// after a request the person may be typing in the app by now.
+    func show(over panels: PanelController, unfolding: Bool) {
+        guard !isShown else { return }
+        isShown = true
+        place(over: panels)
+        panel.alphaValue = unfolding ? 0 : 1
+        panel.orderFrontRegardless()
+        guard unfolding else { return }
+        // Takes keys at once, and is seen when the bar has room for it.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            self?.fadeIn()
+        }
+    }
+
+    private func fadeIn() {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            panel.animator().alphaValue = 1
+        }
+    }
+
+    /// A non-activating panel can become key without activating the app: the
+    /// field takes key status, Finder stays frontmost.
+    func focus() {
+        guard isShown else { return }
+        if !panel.isKeyWindow { panel.makeKey() }
+        // Key status alone leaves the panel as first responder, and typing
+        // would go nowhere. An editor already there keeps its caret.
+        if field.currentEditor() == nil { panel.makeFirstResponder(field) }
+    }
+
+    /// Hide the field and give the keyboard back, if it still has it.
+    func hide() {
+        guard isShown else { return }
+        let hadKeyboard = panel.isKeyWindow
+        isShown = false
+        panel.orderOut(nil)
+        if hadKeyboard {
+            previousFrontmost?.activate()
+            keyboardReturns?()
+        }
+        previousFrontmost = nil
+    }
+
+    /// Keep the field on the bar while the HUD moves.
+    func follow(_ panels: PanelController) {
+        guard isShown else { return }
+        place(over: panels)
+    }
+
+    private func place(over panels: PanelController) {
+        let bar = panels.barPanel.frame
+        let height = ceil(field.intrinsicContentSize.height)
+        // A text field draws its text two points in.
+        panel.setFrame(NSRect(
+            x: bar.minX + BarMorph.statusX - 2, y: (bar.midY - height / 2).rounded(),
+            width: BarMorph.statusWidth + 2, height: height
+        ), display: true)
+    }
+
+    /// Return and Esc as commands, not key codes: an input method gets them
+    /// first, to finish or drop the character it is composing.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return true }
+            field.stringValue = ""
+            // Before the request: its keystrokes must reach the app.
+            hide()
+            submit?(text)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            field.stringValue = ""
+            hide()
+            cancel?()
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -695,9 +931,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (debug-only; the gate ran in main.swift).
     private let autopilot: Bool
 
-    private var store = SnapshotStore()
-    private var panels: PanelController
-    private var field = RequestFieldController()
+    let store = SnapshotStore()
+    let panels: PanelController
+    let field = RequestFieldController()
+    var typing = TypingMode() {
+        didSet {
+            guard typing.overRequest != oldValue.overRequest else { return }
+            (driver as? RealSession)?.holdForTyping(typing.overRequest)
+        }
+    }
+    private var typeHotKey: GlobalHotKey?
+    private var closedCard = ClosedCard()
     private var settings = SettingsController()
     private var history = HistoryController()
     private var liveSettings = LiveSettings()
@@ -753,15 +997,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.toggleMicRequested = { [weak self] in self?.toggleMute() }
         panels.onLayout = { [weak self] in
             guard let self else { return }
-            self.field.follow(above: self.panels)
+            self.field.follow(self.panels)
             self.updateMenuState(snapshot: self.store.snapshot)
         }
 
-        field.submit = { [weak self] text in self?.submitRequest(text) }
+        field.submit = { [weak self] text in self?.submitTyped(text) }
+        field.cancel = { [weak self] in
+            (self?.driver as? RealSession)?.typingEndedByEscape()
+            self?.endTyping()
+        }
+        field.keyboardReturns = { [weak self] in (self?.driver as? RealSession)?.keyboardReturns() }
         settings.onThresholdChange = { [weak self] value in
             if let real = self?.driver as? RealSession { real.threshold = value }
         }
-        settings.onMicToggle = { [weak self] value in self?.setMicEnabled(value) }
+        // The keyboard stays in Settings.
+        settings.onMicToggle = { [weak self] value in self?.setMicEnabled(value, focusField: false) }
         settings.onConfirmationPreferencesChange = { [weak self] confirmApps, confirmRoutine in
             guard let real = self?.driver as? RealSession else { return }
             real.confirmAppLaunches = confirmApps
@@ -774,7 +1024,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
         settings.onHoldToTalkChange = { [weak self] enabled in
             (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
+            // Hands-free would hear the room while a request is typed.
+            if !enabled, self?.typing.isOn == true { self?.muteForTyping() }
         }
+        settings.onTypeShortcutChange = { [weak self] _ in self?.installTypeShortcut() }
         settings.onVoiceEngineChange = { [weak self] _ in
             guard let self, !self.demo else { return }
             self.startSession(demo: false)
@@ -795,6 +1048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         installOnboarding()
         installMenuBar()
+        installTypeShortcut()
         installUpdates()
 
         // --onboarding-autopilot: walk the onboarding steps without a user
@@ -889,6 +1143,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         eventTask = Task { [weak self] in
             for await event in newSession.events {
                 self?.store.snapshot.apply(event)
+                // A microphone that was still starting when typing began.
+                if case .state(.listening) = event, let self, self.typing.isOn, !self.settings.holdToTalk {
+                    self.muteForTyping()
+                }
+                if case .responseDone = event, let self, self.closedCard.hides(self.store.snapshot) {
+                    self.store.snapshot.dismissed = true
+                }
+                if case .requestStarted = event {
+                    self?.typing.sent = false
+                    self?.typing.asked = false
+                }
                 // The session may refuse "all apps" and go back to asking.
                 if case .actingPolicy(let policy) = event, let self, !demo {
                     self.settings.policy = policy
@@ -979,35 +1244,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func submitRequest(_ text: String) {
-        if let real = driver as? RealSession {
-            real.submitRequest(text)
-        }
+    /// True when the text answered an open question: no request starts then.
+    private func submitRequest(_ text: String) -> Bool {
+        (driver as? RealSession)?.replaceRequest(text) ?? false
     }
 
     private func stopRequest() {
         session?.globalStop()
     }
 
+    /// The card's close button. A finished request is put away, any other is
+    /// stopped. Whoever types their requests can go on with the next one.
+    func closeCard() {
+        if store.snapshot.response != nil {
+            store.snapshot.dismissed = true
+            (driver as? RealSession)?.dismissQuestion()
+        } else {
+            closedCard.close(store.snapshot)
+            stopRequest()
+        }
+        if typing.isOn {
+            typeOverAnything()
+        } else {
+            renderPanels(snapshot: store.snapshot)
+        }
+    }
+
     private func confirmAction() {
+        backToRequest()
         _ = session?.confirmPendingRequest()
     }
 
     private func answerPermission(_ answer: PermissionAnswer) {
+        backToRequest()
         _ = session?.answerPermission(answer)
         settings.refresh()
     }
 
     private func answerQuestion(yes: Bool) {
+        backToRequest()
         session?.answerQuestion(yes: yes)
     }
 
     private func resumeAction() {
+        backToRequest()
         session?.resumeLiveRequest()
     }
 
     private func undoAction() {
-        _ = session?.undoLastAction()
+        guard field.isKey else {
+            _ = session?.undoLastAction()
+            return
+        }
+        // The undo shortcut is for the app: give it the keyboard first.
+        field.hide()
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self else { return }
+            _ = self.session?.undoLastAction()
+            self.renderPanels(snapshot: self.store.snapshot)
+        }
     }
 
     private func revealTarget() {
@@ -1022,7 +1318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Panels
 
     private func renderPanels(snapshot: SessionSnapshot) {
-        let bar = SkyfallBarView(
+        var bar = SkyfallBarView(
             snapshot: snapshot,
             onReveal: { [weak self] in self?.revealTarget() },
             onResume: { [weak self] in self?.resumeAction() },
@@ -1030,15 +1326,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onResetPosition: { [weak self] in self?.panels.resetHUDPosition() },
             onToggleMic: { [weak self] in self?.toggleMute() }
         )
-        let card = SkyfallCardView(
+        bar.typing = typing.takesStatusLine(snapshot)
+        bar.onType = { [weak self] in self?.beginTyping() }
+        let unfolding = !panels.isBarUnfolded
+        var card = SkyfallCardView(
             snapshot: snapshot,
             confirm: { [weak self] in self?.confirmAction() },
             permit: { [weak self] in self?.answerPermission($0) },
             answer: { [weak self] in self?.answerQuestion(yes: $0) },
             cancel: { [weak self] in self?.session?.cancelCurrentRequest() },
             undo: { [weak self] in self?.undoAction() },
-            onStop: { [weak self] in self?.stopRequest() }
+            onStop: { [weak self] in self?.stopRequest() },
+            onClose: { [weak self] in self?.closeCard() }
         )
+        card.typing = bar.typing
+        field.showError(snapshot.statusIsError ? snapshot.statusText : nil)
         let pointer: PointerPreviewView?
         if snapshot.isActive(), let action = snapshot.proposedAction {
             pointer = PointerPreviewView(action: action)
@@ -1050,11 +1352,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bar: bar, card: card, pointer: pointer,
             targetPid: snapshot.target?.pid ?? 0, hasPointer: hasPointer
         )
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere {
+        if bar.isExpanded {
             panels.showBar()
         }
+        if bar.typing, !typing.sent {
+            field.show(over: panels, unfolding: unfolding)
+        } else {
+            field.hide()
+        }
         if snapshot.isActive() {
-            panels.showCard()
+            if closedCard.hides(snapshot) { panels.hideCard() } else { panels.showCard() }
             if hasPointer {
                 panels.showPointer()
                 // The proposal is on screen: the session records the preview
@@ -1079,7 +1386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if allowCapture, !captureFrameLogged, snapshot.isActive(), !snapshot.steps.isEmpty {
             captureFrameLogged = true
             FileHandle.standardError.write(
-                Data("[capture] bar=\(panels.barPanel.frame) card=\(panels.cardPanel.frame)\n".utf8)
+                Data("[capture] bar=\(panels.barPanel.frame) card=\(panels.cardFrame)\n".utf8)
             )
         }
     }
@@ -1126,7 +1433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func panelGeometry() -> (screen: NSScreen, bar: CGRect, card: CGRect, barVisible: Bool, cardVisible: Bool) {
         (
-            panels.targetScreen, panels.barPanel.frame, panels.cardPanel.frame,
+            panels.targetScreen, panels.barPanel.frame, panels.cardFrame,
             panels.barPanel.isVisible, panels.cardPanel.isVisible
         )
     }
@@ -1137,7 +1444,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             MainActor.assumeIsolated {
                 self?.handleHoldToTalk(event)
-                guard event.type == .keyDown, event.keyCode == 53 else { return } // Esc
+                // Esc. Held down it is still one press: the first may have
+                // closed the text field, and the rest must not stop the request.
+                guard event.type == .keyDown, event.keyCode == 53, !event.isARepeat else { return }
                 self?.handleEscapeKey(modifiers: event.modifierFlags)
             }
         }
@@ -1146,7 +1455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             let consumed = MainActor.assumeIsolated { () -> Bool in
                 self?.handleHoldToTalk(event)
-                guard event.type == .keyDown, event.keyCode == 53 else { return false }
+                guard event.type == .keyDown, event.keyCode == 53, !event.isARepeat else { return false }
                 return self?.handleEscapeKey(modifiers: event.modifierFlags) ?? false
             }
             return consumed ? nil : event
@@ -1177,6 +1486,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stopRequest()
             return true
         }
+        // Esc in the request field belongs to the field.
+        if field.isKey { return false }
         if store.snapshot.policy != .showOnly && store.snapshot.isActive() {
             stopRequest()
             return true
@@ -1215,6 +1526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Stop", action: #selector(menuStop), keyEquivalent: "").target = self
         menu.addItem(withTitle: "History…", action: #selector(showActionLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        // installTypeShortcut adds its shortcut.
         menu.addItem(withTitle: "Type a request…", action: #selector(openRequestField), keyEquivalent: "").target = self
         menu.addItem(.separator())
         let settingsItem = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
@@ -1246,7 +1558,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleBar() {
-        if panels.barPanel.isVisible { panels.hideBar() } else { panels.showBar() }
+        if panels.barPanel.isVisible {
+            endTyping()
+            panels.hideBar()
+        } else {
+            panels.showBar()
+        }
     }
 
     @objc private func resetHUDPosition() {
@@ -1366,7 +1683,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         history.show()
     }
 
-    private func setMicEnabled(_ enabled: Bool) {
+    private func setMicEnabled(_ enabled: Bool, focusField: Bool = true) {
+        guard enabled else {
+            beginTyping(focus: focusField)
+            // Asked for, so also when talking needs a key.
+            muteForTyping()
+            return
+        }
+        typing = TypingMode()
         settings.micEnabled = enabled
         // Reassign the entire snapshot so @Published fires. The session's
         // setMicEnabled updates its own snapshot but events don't carry
@@ -1382,8 +1706,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The shortcut from Settings, in every app and in the menu.
+    private func installTypeShortcut() {
+        guard !focusTest else { return }
+        let shortcut = settings.typeShortcut
+        // The old one goes first, or the new one may be refused.
+        typeHotKey = nil
+        typeHotKey = shortcut.hotKey { [weak self] in self?.typeOverAnything() }
+        let item = statusItem?.menu?.items.first { $0.action == #selector(openRequestField) }
+        item?.keyEquivalent = shortcut == .off ? "" : " "
+        item?.keyEquivalentModifierMask = shortcut.menuModifiers
+    }
+
     @objc private func openRequestField() {
-        field.open(above: panels)
+        typeOverAnything()
+    }
+
+    /// ⌃Space and the menu: type now, whatever Skyfall is doing.
+    private func typeOverAnything() {
+        typing.overRequest = true
+        typing.sent = false
+        beginTyping()
+    }
+
+    /// The person goes on with the request under the field: it gets its status
+    /// line, and the app the keyboard. What was typed stays in the field.
+    private func backToRequest() {
+        // Now, not with the next update: no step may type before that.
+        if field.isKey { field.hide() }
+        guard typing.overRequest else { return }
+        typing.overRequest = false
+        typing.asked = false
+        renderPanels(snapshot: store.snapshot)
+    }
+
+    /// Turn the microphone off and the status line into a text field. With
+    /// hold-to-talk nothing is heard without the key: the microphone stays on.
+    private func beginTyping(focus: Bool = true) {
+        // A click on the bar beside the field comes here too, again and again.
+        let wasOn = typing.isOn
+        typing.isOn = true
+        typing.asked = typing.asked || focus
+        if !wasOn, !settings.holdToTalk { muteForTyping() }
+        renderPanels(snapshot: store.snapshot)
+        if focus { field.focus() }
+    }
+
+    private func muteForTyping() {
+        settings.micEnabled = false
+        store.snapshot.micEnabled = false
+        updateMenuState(snapshot: store.snapshot)
+        if let real = driver as? RealSession {
+            real.muteForTyping()
+        } else {
+            session?.setMicEnabled(false)
+        }
+    }
+
+    private func submitTyped(_ text: String) {
+        typing.sent = true
+        typing.asked = false
+        typing.overRequest = false
+        if submitRequest(text) {
+            typing.sent = false
+            renderPanels(snapshot: store.snapshot)
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let self, self.typing.sent else { return }
+            self.typing.requestDidNotStart()
+            self.renderPanels(snapshot: self.store.snapshot)
+        }
+    }
+
+    /// Esc: the bar folds. The microphone stays off.
+    private func endTyping() {
+        typing = TypingMode()
+        renderPanels(snapshot: store.snapshot)
     }
 
     @objc private func openSettings() {

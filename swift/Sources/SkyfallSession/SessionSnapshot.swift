@@ -49,6 +49,8 @@ public struct SessionSnapshot: Sendable {
     public var pauseLatencyMs: Double?
     /// Undo offered after the latest live action; nil hides the undo control.
     public var undoOffer: UndoOffer?
+    /// The person closed the finished request's card: it does not linger.
+    public var dismissed = false
 
     public init() {}
 
@@ -62,7 +64,7 @@ public struct SessionSnapshot: Sendable {
     /// and the card visible. A finished request stays visible for `linger`
     /// seconds after `responseDone` so the card can hide smoothly.
     public func isActive(now: Date = Date(), linger: TimeInterval = 4) -> Bool {
-        if request == nil { return false }
+        if request == nil || dismissed { return false }
         if confirming || paused { return true }
         guard let responseDoneAt else { return true }
         // A question waits for its answer.
@@ -113,6 +115,7 @@ public struct SessionSnapshot: Sendable {
             pausedReason = nil
             pauseLatencyMs = nil
             undoOffer = nil
+            dismissed = false
         case let .stepsUpdated(steps):
             self.steps = steps
         case let .progress(progress):

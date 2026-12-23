@@ -124,6 +124,85 @@ import SkyfallCore
         }
     }
 
+    /// "Did you mean …?", waiting for its answer.
+    private func askedYesOrNo() async throws -> LiveHarness {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 1, p: 0.97)
+        let tree = SkyfallCore.repoRoot().appendingPathComponent("bench/everyday/safari_tree.txt")
+        let harness = LiveHarness(tree: tree, elements: try parseTreeFile(tree), appName: "Safari", model: model)
+        harness.session.setActingPolicy(.showOnly)
+        harness.driver.submitRequest("Open the weather forecast")
+        try await done(harness, 1)
+        #expect(isYesNoQuestion(harness.collector.all.lastProposedAction()?.question ?? ""))
+        return harness
+    }
+
+    @Test("A typed yes or no answers the question", arguments: ["yes", "No"])
+    func typed(answer: String) async throws {
+        let harness = try await askedYesOrNo()
+        #expect(harness.driver.replaceRequest(answer))
+        if answer == "yes" {
+            try await harness.collector.waitUntil { _ in self.requests(harness).count == 2 }
+            #expect(requests(harness)[1].hasPrefix("click "))
+        } else {
+            try await harness.collector.waitUntil { $0.lastProposedAction()?.kind == .decline }
+            #expect(requests(harness).count == 1)
+        }
+    }
+
+    @Test("Closing the question's card drops the question")
+    func closedCard() async throws {
+        let harness = try await askedYesOrNo()
+        harness.driver.dismissQuestion()
+        #expect(!harness.driver.consumeAnswer("Yes."))
+        #expect(!harness.session.answerQuestion(yes: true))
+        #expect(requests(harness).count == 1)
+    }
+
+    @Test("A request stopped before its question came up leaves none behind")
+    func stoppedWhileDeciding() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 1, p: 0.97)
+        let gate = DispatchSemaphore(value: 0)
+        model.gate = gate
+        let tree = SkyfallCore.repoRoot().appendingPathComponent("bench/everyday/safari_tree.txt")
+        let harness = LiveHarness(tree: tree, elements: try parseTreeFile(tree), appName: "Safari", model: model)
+        harness.session.setActingPolicy(.showOnly)
+        harness.driver.submitRequest("Open the weather forecast")
+        try await harness.collector.waitUntil(timeout: 15) { events in
+            events.allSteps().contains { $0.contains { $0.status == .current && $0.detail == "model" } }
+        }
+        harness.session.globalStop()
+        for _ in 0..<8 { gate.signal() }
+        try await done(harness, 1)
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        #expect(!harness.driver.consumeAnswer("yes"))
+        #expect(requests(harness).count == 1)
+    }
+
+    @Test("A plan stopped while its next step is decided leaves no question behind")
+    func stoppedDuringFollowUp() async throws {
+        let harness = try shop()
+        try await ask(harness, "Click Add to cart and then open the cart")
+        let gate = AsyncStream<Void>.makeStream()
+        let asked = AsyncStream<Void>.makeStream()
+        harness.driver.screenFollowUpProvider = { goal, _ in
+            asked.continuation.finish()
+            for await _ in gate.stream {}
+            return .act(Decision(task: goal, stage: .rule, actions: [.ask(question: "Did you mean Cart?")]))
+        }
+        harness.driver.submitRequest("the Owala cup")
+        for await _ in asked.stream {}
+        harness.session.globalStop()
+        gate.continuation.finish()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        #expect(harness.collector.all.lastProposedAction()?.kind != .ask)
+        #expect(!harness.driver.consumeAnswer("yes"))
+    }
+
     @Test("A request of its own is not taken for an answer")
     func newRequests() {
         for text in ["Open Safari", "scroll down", "Search for mugs", "What time is it", "Add milk to my list", "one", "the"] {

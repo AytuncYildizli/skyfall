@@ -8,7 +8,7 @@ import SkyfallSession
 //
 // Every view reads a SessionSnapshot value, so the live app (folding events
 // into a snapshot) and the ImageRenderer snapshot harness (bench/gui/) drive
-// the exact same views. System materials, semantic colors and styles only:
+// the exact same views. Glass, semantic colors and styles only:
 // green for completed steps, red for stop and errors, accent for the current
 // step, progress and the pointer preview.
 // ---------------------------------------------------------------------------
@@ -24,11 +24,14 @@ struct AppIconView: View {
     let level: Double
     let muted: Bool
     var working: Bool = false
+    /// The bar is folded: the mark stands still, in full color.
+    var folded: Bool = false
+    var side: CGFloat = BarMorph.markSide
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             SkyfallMarkView(activity: activity, rms: level)
-                .frame(width: 30, height: 30)
+                .frame(width: side, height: side)
 
             if actsEverywhere {
                 Circle()
@@ -44,6 +47,7 @@ struct AppIconView: View {
     }
 
     private var activity: SkyfallMarkView.Activity {
+        if folded { return .idle }
         if working { return .working }
         return muted ? .muted : .listening
     }
@@ -51,7 +55,7 @@ struct AppIconView: View {
     private var accessibilityLabel: String {
         var label = "Skyfall"
         if actsEverywhere { label += ", allowed in all apps" }
-        if muted { label += ", microphone muted" }
+        if muted, !folded { label += ", microphone muted" }
         return label
     }
 }
@@ -71,6 +75,11 @@ public struct SkyfallBarView: View {
     public var onResetPosition: () -> Void = {}
     /// Toggle microphone mute/unmute.
     public var onToggleMic: () -> Void = {}
+    /// A request is being typed: the status line makes room for the field,
+    /// which RequestFieldController lays over it.
+    var typing = false
+    /// A click on the folded bar: type a request.
+    var onType: () -> Void = {}
 
     public init(
         snapshot: SessionSnapshot,
@@ -86,9 +95,18 @@ public struct SkyfallBarView: View {
         self.onToggleMic = onToggleMic
     }
 
+    /// The bar has something to show; otherwise it folds to the orb.
+    var isExpanded: Bool {
+        // On but not listening yet: starting. Folding for that moment would
+        // only flicker.
+        typing || snapshot.isActive() || snapshot.state == .listening || snapshot.micEnabled
+            || snapshot.policy.actsEverywhere
+    }
+
     public var body: some View {
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere {
-            bar
+        if isExpanded {
+            content(mark: icon())
+                .panelSurface(cornerRadius: BarMorph.cornerRadius)
         } else {
             SkyfallOrbView(state: snapshot.state)
                 .onTapGesture(count: 2, perform: onResetPosition)
@@ -96,30 +114,58 @@ public struct SkyfallBarView: View {
         }
     }
 
-    private var bar: some View {
-        HStack(spacing: 14) {
-            // Identity: app icon orb with mic level waveform inside.
-            AppIconView(
-                actsEverywhere: snapshot.policy.actsEverywhere,
-                level: snapshot.inputLevel,
-                muted: !snapshot.micEnabled,
-                working: snapshot.state == .acting || snapshot.state == .stopping
-            )
-            .onTapGesture(count: 2, perform: onResetPosition)
-            .help("Drag to move. Double-click to reset position.")
+    /// Identity: app icon orb with mic level waveform inside.
+    func icon(folded: Bool = false, side: CGFloat = BarMorph.markSide) -> some View {
+        AppIconView(
+            actsEverywhere: snapshot.policy.actsEverywhere,
+            level: snapshot.inputLevel,
+            muted: !snapshot.micEnabled,
+            working: snapshot.state == .acting || snapshot.state == .stopping,
+            folded: folded,
+            side: side
+        )
+        // The folded bar opens on the first click; waiting for a second one
+        // would make it feel slow.
+        .onTapGesture(count: folded ? 1 : 2, perform: folded ? onType : onResetPosition)
+        .help(folded ? "Click to type a request. Drag to move." : "Drag to move. Double-click to reset position.")
+        .accessibilityAddTraits(folded ? .isButton : [])
+        .accessibilityAction { if folded { onType() } }
+    }
 
-            Divider().frame(height: 30)
+    /// The microphone is off and no request is running.
+    private var canType: Bool {
+        typing || (!snapshot.micEnabled && (snapshot.response != nil || !snapshot.isActive()))
+    }
+
+    /// Everything on the bar, without its surface.
+    func content(mark: some View) -> some View {
+        HStack(spacing: BarMorph.spacing) {
+            mark
+
+            Divider().frame(width: 1, height: 30)
 
             // Status line + thin progress bar (only during an active request).
-            VStack(alignment: .leading, spacing: 5) {
-                statusLine
-                let isDone = snapshot.response != nil || snapshot.statusText == "Done"
-                if !isDone, snapshot.progress != nil {
-                    ProgressBarView(progress: snapshot.progress)
-                        .frame(width: 240, height: 3)
+            Group {
+                if typing {
+                    Color.clear.frame(width: BarMorph.statusWidth)
+                } else {
+                    VStack(alignment: .leading, spacing: 5) {
+                        statusLine
+                        let isDone = snapshot.response != nil || snapshot.statusText == "Done"
+                        if !isDone, snapshot.progress != nil {
+                            ProgressBarView(progress: snapshot.progress)
+                                .frame(width: 240, height: 3)
+                        }
+                    }
+                    .frame(minWidth: BarMorph.statusWidth, alignment: .leading)
                 }
             }
-            .frame(minWidth: 250, alignment: .leading)
+            .frame(height: 32)
+            .contentShape(Rectangle())
+            // The field is only as high as its text; around it, and on what
+            // is said while the microphone is off, a click means typing too.
+            .onTapGesture(perform: onType)
+            .allowsHitTesting(canType)
 
             Spacer(minLength: 4)
 
@@ -170,15 +216,8 @@ public struct SkyfallBarView: View {
                 .accessibilityLabel(offer.label)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, BarMorph.padding)
         .padding(.vertical, 12)
-        .panelSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
         .fixedSize()
     }
 
@@ -188,18 +227,167 @@ public struct SkyfallBarView: View {
             if snapshot.state == .acting || snapshot.state == .stopping {
                 SpinnerView()
             }
-            Text(snapshot.statusText ?? DefaultStatus.text(for: snapshot.state))
+            Text(snapshot.statusText ?? DefaultStatus.text(for: shownState))
                 .font(.callout)
                 .foregroundStyle(snapshot.statusIsError ? Color.red : .primary)
                 .lineLimit(1)
         }
         .accessibilityElement()
-        .accessibilityLabel(snapshot.statusText ?? DefaultStatus.text(for: snapshot.state))
+        .accessibilityLabel(snapshot.statusText ?? DefaultStatus.text(for: shownState))
+    }
+
+    private var shownState: SessionState {
+        snapshot.state == .micMuted && snapshot.micEnabled ? .listening : snapshot.state
     }
 
     static func timerString(_ elapsed: TimeInterval) -> String {
         let seconds = Int(elapsed)
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// The live bar: folds to the orb and unfolds from it. The mark is one view
+/// throughout, so it slides between its two places while the surface grows
+/// out of the orb around it.
+struct FoldingBarView: View {
+    static func animation(expanded: Bool, reduceMotion: Bool) -> Animation? {
+        // No bounce: the surface would leave the panel and be cut off.
+        reduceMotion ? nil : .smooth(duration: expanded ? 0.42 : 0.34)
+    }
+
+    var bar: SkyfallBarView
+    var expanded: Bool
+    /// The unfolded bar's size; the view fills it until it is folded.
+    var barSize: CGSize
+    /// Where the orb rests, in this view.
+    var orbCenter: CGPoint
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        BarMorph(progress: expanded ? 1 : 0, bar: bar, expanded: expanded, barSize: barSize, orbCenter: orbCenter)
+            .animation(Self.animation(expanded: expanded, reduceMotion: reduceMotion), value: expanded)
+    }
+}
+
+/// The live bar's shadow, in the panel behind it, folding along with it.
+struct FoldingBarShadow: View {
+    var expanded: Bool
+    var barSize: CGSize
+    var orbCenter: CGPoint
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Morph(progress: expanded ? 1 : 0, barSize: barSize, orbCenter: orbCenter)
+            .animation(FoldingBarView.animation(expanded: expanded, reduceMotion: reduceMotion), value: expanded)
+    }
+
+    struct Morph: View, Animatable {
+        nonisolated var progress: Double
+        var barSize: CGSize
+        var orbCenter: CGPoint
+
+        nonisolated var animatableData: Double {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        var body: some View {
+            let amount = min(1, max(0, progress))
+            // The orb is drawn a little inside its frame.
+            let inset = BarMorph.orbSide * 0.05 * (1 - amount)
+            let rect = BarMorph.surface(amount, barSize: barSize, orbCenter: orbCenter).insetBy(dx: inset, dy: inset)
+            PanelShadow(cornerRadius: BarMorph.cornerRadius - inset)
+                .frame(width: rect.width, height: rect.height)
+                .offset(x: rect.minX, y: rect.minY)
+                .frame(width: barSize.width, height: barSize.height, alignment: .topLeading)
+                .padding(PanelShadow.margin)
+                .transaction { $0.animation = nil }
+        }
+    }
+}
+
+/// One moment between the orb (progress 0) and the bar (progress 1).
+struct BarMorph: View, Animatable {
+    static let orbSide: CGFloat = 44
+    static let markSide: CGFloat = 30
+    static let padding: CGFloat = 16
+    static let spacing: CGFloat = 14
+    static let statusWidth: CGFloat = 250
+    /// Where the status line starts: after the mark and the one-point divider.
+    static let statusX = padding + markSide + spacing + 1 + spacing
+    /// Half the orb, so the same corners make the orb's circle.
+    static let cornerRadius: CGFloat = 22
+
+    nonisolated var progress: Double
+    var bar: SkyfallBarView
+    var expanded: Bool
+    var barSize: CGSize
+    var orbCenter: CGPoint
+
+    nonisolated var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    private var amount: CGFloat { min(1, max(0, progress)) }
+
+    private func between(_ folded: CGFloat, _ unfolded: CGFloat) -> CGFloat {
+        folded + (unfolded - folded) * amount
+    }
+
+    var surface: CGRect { Self.surface(amount, barSize: barSize, orbCenter: orbCenter) }
+
+    static func surface(_ amount: CGFloat, barSize: CGSize, orbCenter: CGPoint) -> CGRect {
+        func between(_ folded: CGFloat, _ unfolded: CGFloat) -> CGFloat {
+            folded + (unfolded - folded) * amount
+        }
+        let minX = between(orbCenter.x - orbSide / 2, 0)
+        let maxX = between(orbCenter.x + orbSide / 2, barSize.width)
+        let minY = between(orbCenter.y - orbSide / 2, 0)
+        let maxY = between(orbCenter.y + orbSide / 2, barSize.height)
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    var markCenter: CGPoint {
+        CGPoint(
+            x: between(orbCenter.x, Self.padding + Self.markSide / 2),
+            y: between(orbCenter.y, barSize.height / 2)
+        )
+    }
+
+    var body: some View {
+        let surface = surface
+        ZStack(alignment: .topLeading) {
+            if amount > 0.001 {
+                Color.clear
+                    .frame(width: surface.width, height: surface.height)
+                    .panelSurface(cornerRadius: Self.cornerRadius)
+                    .offset(x: surface.minX, y: surface.minY)
+
+                bar.content(mark: Color.clear.frame(width: Self.markSide, height: Self.markSide))
+                    .frame(width: barSize.width, height: barSize.height)
+                    // Along with the mark, which would slide over the text.
+                    .offset(
+                        x: markCenter.x - Self.padding - Self.markSide / 2,
+                        y: markCenter.y - barSize.height / 2
+                    )
+                    .mask(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                            .frame(width: surface.width, height: surface.height)
+                            .offset(x: surface.minX, y: surface.minY)
+                    }
+                    // In once there is room for it, out before the room goes.
+                    .opacity(max(0, (amount - 0.35) / 0.65))
+                    .allowsHitTesting(expanded)
+                    .accessibilityHidden(!expanded)
+            }
+            bar.icon(folded: !expanded, side: between(Self.orbSide, Self.markSide))
+                .position(markCenter)
+        }
+        .frame(width: barSize.width, height: barSize.height, alignment: .topLeading)
+        // Everything here follows `progress`. A panel that changes size in the
+        // same update moves the coordinates, and that must not animate.
+        .transaction { $0.animation = nil }
     }
 }
 
@@ -241,10 +429,30 @@ public struct SkyfallOrbView: View {
         SkyfallMarkView(activity: .idle)
             .frame(width: 44, height: 44)
             .contentShape(Circle())
-            .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         .accessibilityElement()
         .accessibilityLabel("Skyfall")
         .accessibilityValue(state == .listening ? "Listening" : "Idle")
+    }
+}
+
+private struct CloseButtonView: View {
+    var help: String
+    var onClose: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(hovering ? .primary : .secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.primary.opacity(hovering ? 0.14 : 0.07)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -362,15 +570,19 @@ public struct SkyfallCardView: View {
     public var cancel: () -> Void = {}
     public var undo: () -> Void = {}
     public var onStop: () -> Void = {}
+    public var onClose: () -> Void = {}
+    /// The text field covers the bar's status line: the card says it instead.
+    var typing = false
 
     public init(
         snapshot: SessionSnapshot, confirm: @escaping () -> Void = {},
         permit: @escaping (PermissionAnswer) -> Void = { _ in },
         answer: @escaping (Bool) -> Void = { _ in },
         cancel: @escaping () -> Void = {}, undo: @escaping () -> Void = {},
-        onStop: @escaping () -> Void = {}
+        onStop: @escaping () -> Void = {}, onClose: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
+        self.onClose = onClose
         self.confirm = confirm
         self.permit = permit
         self.answer = answer
@@ -379,47 +591,130 @@ public struct SkyfallCardView: View {
         self.onStop = onStop
     }
 
+    public static let width: CGFloat = 600
+    private static let spacing: CGFloat = 13
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            main
+            footer
+        }
+        .modifier(CardPadding())
+        .panelSurface(cornerRadius: CardShape.cornerRadius)
+        .overlay(alignment: .bottom) {
+            // The arrow pointing down at the bar.
+            CardArrow()
+                .offset(y: 5.5)
+        }
+    }
+
+    /// The live card at `height`, on its way to its own: the footer stays at
+    /// the bottom, and what does not fit yet comes out from behind it.
+    func content(height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            main
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+                .clipped()
+            footer
+        }
+        .modifier(CardPadding())
+        .frame(height: max(0, height))
+    }
+
+    private struct CardPadding: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+                .frame(width: SkyfallCardView.width)
+        }
+    }
+
+    private var closeHelp: String {
+        snapshot.response == nil ? "Stop and close" : "Close"
+    }
+
+    var coveredStatus: String? {
+        // The finished steps show that a request is done.
+        typing && snapshot.statusText != "Done" ? snapshot.statusText : nil
+    }
+
+    /// Changes when a part comes or goes.
+    private var parts: [String] {
+        [
+            snapshot.partialAnswer == nil ? "" : "answer",
+            snapshot.proposedAction.map { "\($0.kind)" } ?? "",
+            snapshot.permission == nil ? "" : "permission",
+            coveredStatus ?? "",
+            "\(snapshot.confirming) \(snapshot.shownOnly) \(snapshot.steps.isEmpty)",
+        ]
+    }
+
+    private var main: some View {
+        CardMain(parts: parts, spacing: Self.spacing) {
             // The request as a quote: the mic in a tinted tile, the text in
             // quotation marks, semibold and larger than body (mock).
-            HStack(alignment: .center, spacing: 10) {
-                MicTileView()
-                Text("“\(snapshot.request?.text ?? "")”")
-                    .font(.title3.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    MicTileView()
+                    Text("“\(snapshot.request?.text ?? "")”")
+                        .font(.title3.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement()
+                .accessibilityLabel("Request")
+                .accessibilityValue(snapshot.request?.text ?? "")
+                Spacer(minLength: 0)
+                CloseButtonView(help: closeHelp, onClose: onClose)
             }
-            .accessibilityElement()
-            .accessibilityLabel("Request")
-            .accessibilityValue(snapshot.request?.text ?? "")
+            .cardPart(0)
 
-            // The proposed action's own body: the answer reply, the decline
-            // reason, the clarification question. Point-borne kinds (click,
-            // press, type, scroll, open) live on the pointer overlay.
-            if let partial = snapshot.partialAnswer {
-                ActionBodyRow(icon: "text.bubble", text: partial)
-            } else {
-                ActionBodyView(action: snapshot.proposedAction, answer: answer)
-            }
+            Group {
+                if let status = coveredStatus {
+                    ActionBodyRow(
+                        icon: snapshot.statusIsError ? "exclamationmark.triangle" : "info.circle",
+                        text: status, isError: snapshot.statusIsError
+                    )
+                }
 
-            if let app = snapshot.permission {
-                PermissionStripView(app: app, details: snapshot.confirmDetails, answer: permit)
-            } else if snapshot.confirming {
-                ConfirmStripView(
-                    action: snapshot.proposedAction, details: snapshot.confirmDetails,
-                    confirm: confirm, cancel: cancel
-                )
-            } else if snapshot.shownOnly {
-                ActionBodyRow(
-                    icon: "eye",
-                    text: snapshot.policy == .showOnly
-                        ? "Shown only. To let Skyfall do it for you, change \u{201C}When Skyfall finds an action\u{201D} in Settings."
-                        : "Shown only. Skyfall did not do this step."
-                )
+                // The proposed action's own body: the answer reply, the decline
+                // reason, the clarification question. Point-borne kinds (click,
+                // press, type, scroll, open) live on the pointer overlay.
+                if let partial = snapshot.partialAnswer {
+                    ActionBodyRow(icon: "text.bubble", text: partial)
+                } else {
+                    ActionBodyView(action: snapshot.proposedAction, answer: answer)
+                }
+
+                if let app = snapshot.permission {
+                    PermissionStripView(app: app, details: snapshot.confirmDetails, answer: permit)
+                } else if snapshot.confirming {
+                    ConfirmStripView(
+                        action: snapshot.proposedAction, details: snapshot.confirmDetails,
+                        confirm: confirm, cancel: cancel
+                    )
+                } else if snapshot.shownOnly {
+                    ActionBodyRow(
+                        icon: "eye",
+                        text: snapshot.policy == .showOnly
+                            ? "Shown only. To let Skyfall do it for you, change \u{201C}When Skyfall finds an action\u{201D} in Settings."
+                            : "Shown only. Skyfall did not do this step."
+                    )
+                }
             }
+            .cardPart(1)
+            .transition(.opacity)
 
             StepTrackerView(steps: snapshot.steps)
+                .cardPart(2)
+                .transition(.opacity)
+        }
+    }
 
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: Self.spacing) {
             Divider()
 
             // Footer: undo (live actions where the platform allows it) +
@@ -470,22 +765,22 @@ public struct SkyfallCardView: View {
                 LocalModelBadgeView()
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-        .frame(width: 600)
-        .panelSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
-        .overlay(alignment: .bottom) {
-            // The arrow pointing down at the bar.
-            CardArrow()
-                .offset(y: 5.5)
-        }
+        .cardPart(3)
+    }
+}
+
+/// The parts of the card above its footer; one that comes or goes fades.
+private struct CardMain<Content: View>: View {
+    var parts: [String]
+    var spacing: CGFloat
+    @ViewBuilder var content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) { content }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: parts)
+            // The card's own movement does not count as a change in here.
+            .geometryGroup()
     }
 }
 
@@ -513,7 +808,14 @@ private struct MicTileView: View {
 }
 
 private struct CardArrow: View {
+    @Environment(\.skyfallSnapshotSurface) private var snapshotSurface
+
     var body: some View {
+        // The live panel ends at the card's edge, which would leave a sliver.
+        if snapshotSurface { arrow }
+    }
+
+    private var arrow: some View {
         CardArrowShape()
             .frame(width: 14, height: 7)
             .background(PanelFill().clipShape(CardArrowShape()))
@@ -580,15 +882,17 @@ struct ActionBodyView: View {
 private struct ActionBodyRow: View {
     var icon: String
     var text: String
+    var isError = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isError ? Color.red : .secondary)
                 .accessibilityHidden(true)
             Text(text)
                 .font(.callout)
+                .foregroundStyle(isError ? Color.red : .primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1228,13 +1532,8 @@ private struct SkyfallNotificationBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: 460)
-        .panelSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+        .panelSurface(cornerRadius: 16)
+        .background { PanelShadow(cornerRadius: 16) }
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : -14)
         .onAppear {
@@ -1382,10 +1681,12 @@ private enum Contrast {
     static var separatorLineWidth: CGFloat { enabled ? 1.0 : 0.5 }
 }
 
-/// The panel surface: a system material, solid window background under
-/// Reduce Transparency, or (snapshot mode only) the translucent fill that
-/// stands in for the material in ImageRenderer.
+/// The panel surface: Liquid Glass with a wash of white in Light and black in
+/// Dark over it, so what is behind shows faintly and the text stays readable.
+/// A solid window background under Reduce Transparency; in snapshot mode the
+/// translucent fill that stands in for the glass in ImageRenderer.
 private struct PanelSurface: View {
+    var cornerRadius: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.skyfallReduceTransparency) private var overrideReduceTransparency
     @Environment(\.skyfallSnapshotSurface) private var snapshotSurface
@@ -1393,34 +1694,68 @@ private struct PanelSurface: View {
 
     private var reduceTransparency: Bool { systemReduceTransparency || overrideReduceTransparency }
 
+    /// How much of the wash covers the glass.
+    private static let wash = 0.4
+
     var body: some View {
-        Group {
-            if reduceTransparency {
-                Color(nsColor: .windowBackgroundColor)
-            } else if snapshotSurface {
-                Rectangle().fill(PanelSurface.snapshotFill(colorScheme: colorScheme))
-            } else {
-                Rectangle().fill(.thickMaterial)
-            }
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if reduceTransparency {
+            shape.fill(Color(nsColor: .windowBackgroundColor)).overlay { outline(shape) }
+        } else if snapshotSurface {
+            shape.fill(PanelSurface.snapshotFill(colorScheme: colorScheme)).overlay { outline(shape) }
+        } else {
+            shape.fill((colorScheme == .dark ? Color.black : .white).opacity(Self.wash))
+                .background { Color.clear.glassEffect(.regular, in: shape) }
+                // The glass lights its own edge.
+                .overlay { if Contrast.enabled { outline(shape) } }
+                // Nothing of the glass outside the shape: the panel would cut it off.
+                .clipShape(shape)
         }
     }
 
-    /// White ~85% in Light, dark ~80% in Dark: the material's look without a
-    /// window to blur.
+    private func outline(_ shape: RoundedRectangle) -> some View {
+        shape.strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+    }
+
+    /// White ~85% in Light, dark ~80% in Dark: the look without a window to blur.
     static func snapshotFill(colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color(white: 0.13).opacity(0.80) : Color.white.opacity(0.85)
     }
 }
 
-extension View {
-    /// Material-or-solid background honoring Reduce Transparency.
-    func panelSurface() -> some View {
-        background(PanelSurface())
+/// What lifts a surface off the screen. Drawn only around the shape: under the
+/// glass it would show through. It reaches up to `margin` past its frame, and a
+/// panel that ends sooner cuts it off into a faint rectangle.
+struct PanelShadow: View {
+    static let margin: CGFloat = 56
+
+    var cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            shape.fill(.black.opacity(0.32)).blur(radius: 16).offset(y: 8)
+            shape.fill(.black.opacity(0.20)).blur(radius: 3).offset(y: 1)
+        }
+        .mask {
+            Rectangle()
+                .padding(-Self.margin)
+                .overlay { shape.blendMode(.destinationOut) }
+                .compositingGroup()
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
-/// The same surface as a fill, for shapes (the card arrow, label chips, the
-/// orb) that clip a panel-material background.
+extension View {
+    /// Glass, or a solid background under Reduce Transparency.
+    func panelSurface(cornerRadius: CGFloat) -> some View {
+        background { PanelSurface(cornerRadius: cornerRadius) }
+    }
+}
+
+/// A material fill for small shapes (the card arrow, label chips, keys) that clip a panel-material background.
 struct PanelFill: View {
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.skyfallReduceTransparency) private var overrideReduceTransparency
