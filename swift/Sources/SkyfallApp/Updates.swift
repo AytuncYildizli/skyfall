@@ -1,5 +1,4 @@
 import AppKit
-import AppUpdater
 import Combine
 import SwiftUI
 
@@ -49,15 +48,9 @@ final class UpdateModel: ObservableObject {
         self.find = find
     }
 
+    /// Local fork builds disable automatic GitHub/DMG self-updates.
     static func gitHub() -> UpdateModel {
-        let updater = AppUpdater(owner: repository.owner, repo: repository.name)
-        return UpdateModel {
-            guard let update = try await updater.check() else { return nil }
-            return FoundUpdate(version: update.version) {
-                let prepared = try await update.prepareInstallation()
-                return { try await prepared.installAndRelaunch() }
-            }
-        }
+        UpdateModel { nil }
     }
 
     static var checksAutomatically: Bool {

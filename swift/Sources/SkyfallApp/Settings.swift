@@ -533,6 +533,7 @@ private struct SettingsPane: View {
 
     @ViewBuilder
     private var models: some View {
+        OpenAICompatEndpointSection()
         if let library {
             ModelsSections(controller: library, state: library.state)
         } else {
@@ -791,5 +792,28 @@ private struct ModelsSections: View {
         bytes >= 1_000_000_000
             ? String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
             : String(format: "%.0f MB", Double(bytes) / 1_000_000)
+    }
+}
+
+
+private struct OpenAICompatEndpointSection: View {
+    @AppStorage(OpenAICompatConfig.apiBaseKey) private var apiBase = OpenAICompatConfig.defaultAPIBase
+    @AppStorage(OpenAICompatConfig.apiModelKey) private var apiModel = ""
+    @AppStorage(OpenAICompatConfig.apiKeyKey) private var apiKey = ""
+    @AppStorage(OpenAICompatConfig.allowRemoteKey) private var allowRemote = false
+
+    var body: some View {
+        Section {
+            TextField("API Base URL", text: $apiBase, prompt: Text(OpenAICompatConfig.defaultAPIBase))
+            TextField("Model ID", text: $apiModel, prompt: Text("Auto-detect from /v1/models"))
+            SecureField("API Key (optional)", text: $apiKey)
+            Toggle("Allow remote (non-LAN) endpoints", isOn: $allowRemote)
+        } header: {
+            Text("Local Model / OpenAI-Compatible Endpoint")
+        } footer: {
+            Text("Defaults to Spark ring DeepSeek (http://127.0.0.1:8891/v1). Environment variables SKYFALL_API_BASE, SKYFALL_MODEL, and SKYFALL_API_KEY override these values.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
     }
 }

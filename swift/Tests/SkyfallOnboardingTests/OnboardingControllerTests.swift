@@ -192,9 +192,9 @@ final class OnboardingControllerTests: XCTestCase {
         let subject = try controller([artifact(dest: "thing.bin")])
         XCTAssertNotNil(subject.launchStep())
         subject.state.markCompleted(OnboardingStep.allCases)
-        XCTAssertEqual(subject.launchStep(), OnboardingStep.download)
+        XCTAssertEqual(subject.launchStep(requireModelArtifacts: true), OnboardingStep.download)
         try body.write(to: modelsRoot.appendingPathComponent("thing.bin"))
-        XCTAssertNil(subject.launchStep())
+        XCTAssertNil(subject.launchStep(requireModelArtifacts: true))
     }
 
     // MARK: Installed scan
