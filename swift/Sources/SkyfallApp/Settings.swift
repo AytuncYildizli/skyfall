@@ -92,7 +92,6 @@ final class SettingsController {
             settings.engine = voiceEngine
         }
     }
-    var customWordsText: String = (try? String(contentsOf: CustomWords.fileURL(), encoding: .utf8)) ?? ""
     var lastActionMs: Double?
     var medianActionMs: Double?
     var onThresholdChange: ((Double) -> Void)?
@@ -104,7 +103,6 @@ final class SettingsController {
     var onHoldToTalkChange: ((Bool) -> Void)?
     var onTypeShortcutChange: ((TypeShortcut) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
-    var onCustomWordsChange: ((String) -> Void)?
     var onInputDeviceChange: (() -> Void)?
     var onSpeechLanguageChange: (() -> Void)?
     var onPreviewVoice: (() -> Void)?
@@ -236,10 +234,6 @@ final class SettingsController {
                 self.onVoiceEngineChange?($0)
                 self.refresh()
             }),
-            customWordsText: Binding(get: { self.customWordsText }, set: {
-                self.customWordsText = $0
-                self.onCustomWordsChange?($0)
-            }),
             lastActionMs: lastActionMs,
             medianActionMs: medianActionMs,
             demoMode: demoMode,
@@ -285,7 +279,6 @@ private struct SettingsPane: View {
     @Binding var holdToTalk: Bool
     @Binding var typeShortcut: TypeShortcut
     @Binding var voiceEngine: VoiceEngineKind
-    @Binding var customWordsText: String
     let lastActionMs: Double?
     let medianActionMs: Double?
     let demoMode: Bool
@@ -490,17 +483,7 @@ private struct SettingsPane: View {
             }
             ReplyVoiceRows(speaks: speakReplies, preview: onPreviewVoice)
         }
-        Section {
-            TextEditor(text: $customWordsText)
-                .font(.system(.callout, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .frame(height: 88)
-                .accessibilityLabel("Speech corrections")
-        } header: {
-            Text("Speech corrections")
-        } footer: {
-            footnote("One correction per line, as misheard = replacement. Stored on this Mac.")
-        }
+        SpeechCorrectionsSection()
     }
 
     // MARK: Models

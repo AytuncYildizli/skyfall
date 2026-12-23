@@ -98,6 +98,14 @@ enum Snapshots {
             }
         }
 
+        for (name, words) in [("empty", [:]), ("filled", ["get hub": "GitHub", "duck line": "Dockline"])] {
+            try renderInWindow(
+                Form { SpeechCorrectionsSection(words: words) }.formStyle(.grouped),
+                size: NSSize(width: SettingsTab.width, height: 260), dark: false,
+                to: dir, name: "settings-corrections-\(name)"
+            )
+        }
+
         // The question about a new app, and the same action only shown.
         var permissionSnapshot = modelSnapshot
         permissionSnapshot.apply(.confirmDetails(ConfirmationDetails(

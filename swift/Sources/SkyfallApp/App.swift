@@ -1059,9 +1059,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onOpenHistory = { [weak self] in self?.showActionLog() }
         // Entries may have become too old while Skyfall was not running.
         Task.detached(priority: .utility) { ActionLog.shared.expire() }
-        settings.onCustomWordsChange = { text in
-            try? CustomWords.save(CustomWords.parse(text))
-        }
 
         installGlobalMonitor()
         // --focus-test is --demo plus assertions (the mock timeline).

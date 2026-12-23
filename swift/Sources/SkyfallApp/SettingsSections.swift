@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import SkyfallCore
 import SkyfallOnboarding
 import SkyfallSession
 import SkyfallVoice
@@ -285,6 +286,88 @@ struct SpeechLanguageRow: View {
         chosen = language
         VoiceSettings().speechLanguage = language
         onChange()
+    }
+}
+
+/// One row of the speech corrections, also while it is half filled in.
+struct SpeechCorrection: Identifiable, Equatable {
+    let id = UUID()
+    var heard = ""
+    var meant = ""
+
+    static func rows(_ words: [String: String]) -> [SpeechCorrection] {
+        words.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { SpeechCorrection(heard: $0.key, meant: $0.value) }
+    }
+
+    /// Only complete rows; of two for the same words the later one counts.
+    static func words(_ rows: [SpeechCorrection]) -> [String: String] {
+        var words: [String: String] = [:]
+        for row in rows {
+            let heard = row.heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            let meant = row.meant.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !heard.isEmpty, !meant.isEmpty { words[heard] = meant }
+        }
+        return words
+    }
+}
+
+struct SpeechCorrectionsSection: View {
+    @State private var rows: [SpeechCorrection]
+    @FocusState private var focused: UUID?
+
+    init(words: [String: String] = CustomWords.load()) {
+        _rows = State(initialValue: SpeechCorrection.rows(words))
+    }
+
+    var body: some View {
+        Section {
+            if !rows.isEmpty {
+                HStack(spacing: 8) {
+                    Text("When Skyfall hears").frame(maxWidth: .infinity, alignment: .leading)
+                    arrow.hidden()
+                    Text("You mean").frame(maxWidth: .infinity, alignment: .leading)
+                    removeButton {}.hidden()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            }
+            ForEach($rows) { $row in
+                HStack(spacing: 8) {
+                    TextField("When Skyfall hears", text: $row.heard, prompt: Text("get hub"))
+                        .focused($focused, equals: row.id)
+                    arrow
+                    TextField("You mean", text: $row.meant, prompt: Text("GitHub"))
+                    removeButton { rows.removeAll { $0.id == row.id } }
+                        .accessibilityLabel("Remove the correction for \(row.heard)")
+                }
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+            }
+            Button("Add Correction") {
+                let row = SpeechCorrection()
+                rows.append(row)
+                // The field is there after this update.
+                Task { focused = row.id }
+            }
+            .disabled(rows.count >= CustomWords.maxEntries)
+        } header: {
+            Text("Speech corrections")
+            Text("Does Skyfall keep mishearing a name? Add what it writes and what you really said. For example, “get hub” becomes “GitHub”.")
+        } footer: {
+            Footnote("Used for every request from now on, except for text you ask Skyfall to type.")
+        }
+        .onChange(of: rows) { try? CustomWords.save(SpeechCorrection.words(rows)) }
+    }
+
+    private var arrow: some View {
+        Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
+    }
+
+    private func removeButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: "minus.circle.fill").foregroundStyle(.secondary) }
+            .buttonStyle(.plain)
     }
 }
 
