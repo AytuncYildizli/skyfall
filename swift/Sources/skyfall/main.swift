@@ -85,7 +85,34 @@ struct AxDump: ParsableCommand {
     @Option(name: .long, help: "Walk the app with this process id instead of the one in front.")
     var pid: Int32?
 
+    @Flag(name: .long, help: "Print what a coding agent gets for --pid.")
+    var forAgent = false
+
+    @Option(name: .long, help: "Describe the control at this point of the screen, as x,y, instead.")
+    var at: String?
+
     func run() throws {
+        if forAgent {
+            guard let pid else { throw ValidationError("--for-agent needs --pid") }
+            let started = Date()
+            let elements = try liveTree(frontPid: pid).elements
+            let walked = Date()
+            let text = windowText(pid: pid)
+            print(agentListing(app: "pid \(pid)", window: nil, elements: elements, text: text))
+            FileHandle.standardError.write(Data(
+                "controls \(Int(walked.timeIntervalSince(started) * 1000)) ms, text \(Int(-walked.timeIntervalSinceNow * 1000)) ms\n".utf8
+            ))
+            return
+        }
+        if let at {
+            let parts = at.split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 2 else { throw ValidationError("--at takes x,y") }
+            let started = Date()
+            let control = pointedControl(at: CGPoint(x: parts[0], y: parts[1]), ownPid: getpid())
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            print("\(control?.spokenDescription ?? "nothing there") (\(ms) ms)")
+            return
+        }
         try axDump(treeFile: treeFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) }, pid: pid)
     }
 }

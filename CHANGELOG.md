@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **"This" is what's under the mouse:** point at a button and say "click this" or
+  "what does this do?". It works for icons without a visible name and for one of
+  several buttons with the same name, and needs no model. A button the app gives no
+  name asks before it is clicked. Settings › Pointing turns each off.
+- **"Hey Skyfall":** a third way to listen. Only what follows the phrase is a
+  request, so talk in the room starts nothing; "stop" and a yes or no to a question
+  still work without it. Settings › Voice also lets the name alone be enough, or
+  skips the phrase for 10 or 30 seconds after a request. In loud noise it can miss
+  the phrase.
+- **Coding agents (off by default):** Claude Code and other tools that speak MCP can
+  ask Skyfall to read a window or do a task. They can't approve anything: unless
+  you change it you click Allow for each app, and you always confirm risky steps.
+  Terminals, System Settings and password apps are off limits. Settings › Agents
+  switches it on, limits it to reading, and has the setup command.
 - **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
   usually ignored, because the speech engine writes "Stop." with a full stop. It
   now stops, also for "stop it", "no, stop", "hold on" and "never mind".

@@ -1055,11 +1055,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panels.rippleStore.look = look
             self.renderPanels(snapshot: self.store.snapshot)
         }
+        settings.onPointingChange = { [weak self] pointing in
+            (self?.driver as? RealSession)?.pointing = pointing
+        }
+        settings.onAgentsChange = { [weak self] _ in self?.applyAgentSettings() }
+        if !demo { applyAgentSettings() }
         settings.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
-        settings.onHoldToTalkChange = { [weak self] enabled in
-            (self?.driver as? RealSession)?.setVoiceActivation(enabled ? .holdToTalk : .handsFree)
+        settings.onActivationChange = { [weak self] activation in
+            (self?.driver as? RealSession)?.setVoiceActivation(activation)
             // Hands-free would hear the room while a request is typed.
-            if !enabled, self?.typing.isOn == true { self?.muteForTyping() }
+            if activation != .holdToTalk, self?.typing.isOn == true { self?.muteForTyping() }
         }
         settings.onTypeShortcutChange = { [weak self] _ in self?.installTypeShortcut() }
         settings.onVoiceEngineChange = { [weak self] _ in
@@ -1136,7 +1141,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Session
 
+    /// Listen for coding agents, or stop.
+    private func applyAgentSettings() {
+        // From here on only reading is allowed: a task that runs ends.
+        if settings.agents.access == .look { (driver as? RealSession)?.stopAgentTask() }
+        settings.agentsModel.apply(settings.agents) { [weak self] call in
+            guard let self, let real = self.driver as? RealSession else {
+                return AgentReply("Skyfall is still starting.", isError: true)
+            }
+            return await real.answer(call, settings: self.settings.agents)
+        }
+    }
+
     private func startSession(demo: Bool) {
+        (driver as? RealSession)?.stopAgentTask()
         eventTask?.cancel()
         let newDriver: any SessionDriver
         if demo {
@@ -1152,9 +1170,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.threshold = settings.threshold
             // Decide while the user is still finishing the sentence.
             real.speculativeDecide = true
+            real.pointing = settings.pointing
             real.confirmAppLaunches = settings.confirmAppLaunches
             real.confirmRoutineActions = settings.confirmRoutineActions
-            real.setVoiceActivation(settings.holdToTalk ? .holdToTalk : .handsFree)
+            real.setVoiceActivation(settings.activation)
             // Click ripples: the live loop calls this off the main actor.
             real.clickFeedback = { [weak self] point in
                 Task { @MainActor in

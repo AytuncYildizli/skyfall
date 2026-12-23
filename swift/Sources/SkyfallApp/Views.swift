@@ -227,13 +227,19 @@ public struct SkyfallBarView: View {
             if snapshot.state == .acting || snapshot.state == .stopping {
                 SpinnerView()
             }
-            Text(snapshot.statusText ?? DefaultStatus.text(for: shownState))
+            Text(statusWords)
                 .font(.callout)
                 .foregroundStyle(snapshot.statusIsError ? Color.red : .primary)
                 .lineLimit(1)
         }
         .accessibilityElement()
-        .accessibilityLabel(snapshot.statusText ?? DefaultStatus.text(for: shownState))
+        .accessibilityLabel(statusWords)
+    }
+
+    private var statusWords: String {
+        if let text = snapshot.statusText { return text }
+        return shownState == .listening && snapshot.awaitsPhrase
+            ? "Say “Hey Skyfall”" : DefaultStatus.text(for: shownState)
     }
 
     private var shownState: SessionState {
@@ -658,13 +664,18 @@ public struct SkyfallCardView: View {
             // quotation marks, semibold and larger than body (mock).
             HStack(alignment: .top, spacing: 10) {
                 HStack(alignment: .center, spacing: 10) {
-                    MicTileView()
-                    Text("“\(snapshot.request?.text ?? "")”")
-                        .font(.title3.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
+                    MicTileView(symbol: snapshot.requestedBy == nil ? "mic.fill" : "terminal.fill")
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let agent = snapshot.requestedBy {
+                            Text("Asked by \(agent)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("“\(snapshot.request?.text ?? "")”")
+                            .font(.title3.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .accessibilityElement()
-                .accessibilityLabel("Request")
+                .accessibilityLabel(snapshot.requestedBy.map { "Request by \($0)" } ?? "Request")
                 .accessibilityValue(snapshot.request?.text ?? "")
                 Spacer(minLength: 0)
                 CloseButtonView(help: closeHelp, onClose: onClose)
@@ -689,7 +700,10 @@ public struct SkyfallCardView: View {
                 }
 
                 if let app = snapshot.permission {
-                    PermissionStripView(app: app, details: snapshot.confirmDetails, answer: permit)
+                    PermissionStripView(
+                        app: app, details: snapshot.confirmDetails, byAgent: snapshot.requestedBy != nil,
+                        answer: permit
+                    )
                 } else if snapshot.confirming {
                     ConfirmStripView(
                         action: snapshot.proposedAction, details: snapshot.confirmDetails,
@@ -794,8 +808,10 @@ private struct UndoLinkButtonStyle: ButtonStyle {
 /// The mic in the card's request row: a small rounded square with a light
 /// accent-tinted background (mock).
 private struct MicTileView: View {
+    var symbol = "mic.fill"
+
     var body: some View {
-        Image(systemName: "mic.fill")
+        Image(systemName: symbol)
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Color.accentColor)
             .frame(width: 32, height: 32)
@@ -952,6 +968,8 @@ struct ConfirmStripView: View {
 struct PermissionStripView: View {
     var app: AppPermissionRequest
     var details: ConfirmationDetails?
+    /// An agent asks: "always" is for the person's own requests.
+    var byAgent = false
     var answer: (PermissionAnswer) -> Void
 
     var body: some View {
@@ -981,7 +999,7 @@ struct PermissionStripView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if app.bundleId != nil {
+                if app.bundleId != nil, !byAgent {
                     HardwareConfirmControl(
                         title: "Always Allow", label: "Always allow in \(app.name)",
                         prominent: false, action: { answer(.always) }

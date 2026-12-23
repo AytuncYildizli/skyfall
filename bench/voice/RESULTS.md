@@ -468,3 +468,20 @@ did not change.
 - `$TMPDIR/litert_coreai_*`: 0 before the round-6 runs, 0 after (report only, nothing deleted).
 - No model/voice process left running: the only `pgrep -fl skyfall` matches are the session's own
   `splash serve` and `sysguard` wrappers (their command lines contain the repo path).
+
+## Wake phrase
+
+"Hey Skyfall" is looked for in Parakeet's transcript. Synthetic clips: "Hey Skyfall"
+alone, with a request after it, "Okay Skyfall, …" and "Skyfall, …" (the last with "the
+name alone is enough" on), five clips per voice. `skyfall-voice-bench wake <directory>`
+checks a directory of clips; names starting with `neg` must not be recognized.
+
+| Clips | Recognized |
+| --- | --- |
+| Nine English voices, clean | 44 of 45 |
+| Eight of them in pink noise, 10 dB SNR | 26 of 40 |
+| A Polish voice reading English | 1 of 5 |
+| Sentences near the phrase ("Hey Siri, …", "I watched Skyfall last night") | 0 of 24 (none is right) |
+| Ordinary commands without the phrase | 0 of 194 (none is right) |
+
+No real voices and no far microphone were measured.

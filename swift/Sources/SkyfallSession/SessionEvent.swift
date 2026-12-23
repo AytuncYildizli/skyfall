@@ -245,11 +245,15 @@ public struct RequestInfo: Sendable {
 /// The session event stream.
 public enum SessionEvent: Sendable {
     case state(SessionState)
+    /// Speech counts only after "Hey Skyfall" now.
+    case awaitsPhrase(Bool)
     /// Microphone RMS level (0...1-ish).
     case inputLevel(Double)
     case transcriptPartial(String)
     case transcriptFinal(String)
     case requestStarted(id: String, text: String)
+    /// A coding agent of this name made the request that just started.
+    case requestedBy(String)
     case stepsUpdated([Step])
     case progress(Double?)
     case statusText(String)

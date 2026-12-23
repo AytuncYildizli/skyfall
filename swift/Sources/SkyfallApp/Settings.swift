@@ -8,7 +8,7 @@ import SwiftUI
 
 /// The tabs of the Settings window, in toolbar order.
 enum SettingsTab: CaseIterable {
-    case general, actions, cursor, voice, models, about
+    case general, actions, pointing, cursor, voice, agents, models, about
 
     static let width: CGFloat = 540
 
@@ -16,8 +16,10 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return "General"
         case .actions: return "Actions"
+        case .pointing: return "Pointing"
         case .cursor: return "Cursor"
         case .voice: return "Voice"
+        case .agents: return "Agents"
         case .models: return "Models"
         case .about: return "About"
         }
@@ -27,8 +29,10 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .actions: return "cursorarrow.click.2"
+        case .pointing: return "hand.point.up.left"
         case .cursor: return "cursorarrow.rays"
         case .voice: return "mic"
+        case .agents: return "terminal"
         case .models: return "cpu"
         case .about: return "info.circle"
         }
@@ -38,8 +42,10 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: return 470
         case .actions: return 470
+        case .pointing: return 500
         case .cursor: return 545
-        case .voice: return 540
+        case .voice: return 700
+        case .agents: return 640
         case .models: return 470
         case .about: return 410
         }
@@ -74,14 +80,19 @@ final class SettingsController {
     var cursor = CursorLook.load() {
         didSet { cursor.save() }
     }
+    var pointing = PointingSettings.load() {
+        didSet { pointing.save() }
+    }
+    var agents = AgentSettings.load() {
+        didSet { agents.save() }
+    }
+    let agentsModel = AgentsModel()
     var policy: ActingPolicy = LiveSettings().policy
     var demoMode = false
-    var holdToTalk: Bool = VoiceSettings().holdToTalk {
-        didSet {
-            var settings = VoiceSettings()
-            settings.activation = holdToTalk ? .holdToTalk : .handsFree
-        }
+    var activation: VoiceActivation = VoiceSettings().activation {
+        didSet { VoiceSettings().activation = activation }
     }
+    var holdToTalk: Bool { activation == .holdToTalk }
     var typeShortcut = TypeShortcut.saved() {
         didSet { typeShortcut.save() }
     }
@@ -99,8 +110,10 @@ final class SettingsController {
     var onConfirmationPreferencesChange: ((Bool, Bool) -> Void)?
     var onPolicyChange: ((ActingPolicy) -> Void)?
     var onCursorChange: ((CursorLook) -> Void)?
+    var onPointingChange: ((PointingSettings) -> Void)?
+    var onAgentsChange: ((AgentSettings) -> Void)?
     var onCheckForUpdates: (() -> Void)?
-    var onHoldToTalkChange: ((Bool) -> Void)?
+    var onActivationChange: ((VoiceActivation) -> Void)?
     var onTypeShortcutChange: ((TypeShortcut) -> Void)?
     var onVoiceEngineChange: ((VoiceEngineKind) -> Void)?
     var onCustomWordsChange: ((String) -> Void)?
@@ -191,6 +204,17 @@ final class SettingsController {
                 self.onCursorChange?($0)
                 self.refresh()
             }),
+            pointing: Binding(get: { self.pointing }, set: {
+                self.pointing = $0
+                self.onPointingChange?($0)
+                self.refresh()
+            }),
+            agents: Binding(get: { self.agents }, set: {
+                self.agents = $0
+                self.onAgentsChange?($0)
+                self.refresh()
+            }),
+            agentsModel: agentsModel,
             allowedApps: LiveSettings().allowedApps,
             onRemoveAllowedApp: { [weak self] bundleId in
                 LiveSettings().removeAllowedApp(bundleId: bundleId)
@@ -201,9 +225,17 @@ final class SettingsController {
                 self.refresh()
             }),
             onCheckForUpdates: { [weak self] in self?.onCheckForUpdates?() },
-            holdToTalk: Binding(get: { self.holdToTalk }, set: {
-                self.holdToTalk = $0
-                self.onHoldToTalkChange?($0)
+            activation: Binding(get: { self.activation }, set: {
+                self.activation = $0
+                self.onActivationChange?($0)
+                self.refresh()
+            }),
+            wakesOnNameAlone: Binding(get: { VoiceSettings().wakesOnNameAlone }, set: {
+                VoiceSettings().wakesOnNameAlone = $0
+                self.refresh()
+            }),
+            staysAwakeSeconds: Binding(get: { VoiceSettings().staysAwakeSeconds }, set: {
+                VoiceSettings().staysAwakeSeconds = $0
                 self.refresh()
             }),
             typeShortcut: Binding(get: { self.typeShortcut }, set: {
@@ -248,11 +280,16 @@ private struct SettingsPane: View {
     @Binding var confirmRoutineActions: Bool
     @Binding var policy: ActingPolicy
     @Binding var cursor: CursorLook
+    @Binding var pointing: PointingSettings
+    @Binding var agents: AgentSettings
+    let agentsModel: AgentsModel
     let allowedApps: [String: String]
     let onRemoveAllowedApp: (String) -> Void
     @Binding var checksForUpdates: Bool
     let onCheckForUpdates: () -> Void
-    @Binding var holdToTalk: Bool
+    @Binding var activation: VoiceActivation
+    @Binding var wakesOnNameAlone: Bool
+    @Binding var staysAwakeSeconds: Double
     @Binding var typeShortcut: TypeShortcut
     @Binding var voiceEngine: VoiceEngineKind
     @Binding var customWordsText: String
@@ -285,8 +322,10 @@ private struct SettingsPane: View {
             switch tab {
             case .general: general
             case .actions: actions
+            case .pointing: PointingSections(pointing: $pointing)
             case .cursor: CursorSections(look: $cursor)
             case .voice: voice
+            case .agents: AgentsSections(agents: $agents, model: agentsModel)
             case .models: models
             case .about: about
             }
@@ -420,12 +459,14 @@ private struct SettingsPane: View {
 
     @ViewBuilder
     private var voice: some View {
-        Section("Listening") {
+        Section {
             Toggle("Voice input", isOn: $micEnabled)
-            Toggle(isOn: $holdToTalk) {
-                Text("Hold ⌥Space to talk")
-                Text("Hands-free listening stays on unless this is enabled. Hold Option-Space while you speak.")
-            }
+        }
+        ListeningSections(
+            activation: $activation, nameAlone: $wakesOnNameAlone, staysAwakeSeconds: $staysAwakeSeconds
+        )
+        .disabled(!micEnabled)
+        Section("Speech") {
             Picker(selection: $voiceEngine) {
                 ForEach(VoiceEngineKind.allCases, id: \.self) { kind in
                     Text(kind.displayName).tag(kind)
@@ -435,8 +476,6 @@ private struct SettingsPane: View {
                 Text(voiceEngine.detail)
             }
             .pickerStyle(.menu)
-        }
-        Section("Replies") {
             Toggle(isOn: $speakReplies) {
                 Text("Speak replies")
                 Text("Skyfall reads its answers out loud with the system voice.")
@@ -543,16 +582,8 @@ private struct SettingsPane: View {
         .accessibilityAddTraits(preset == title ? .isSelected : [])
     }
 
-    /// The small print under a section.
     private func footnote(_ text: String, symbol: String? = nil) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
-            Text(text)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        SettingsFootnote(text, symbol: symbol)
     }
 
     private func duration(_ milliseconds: Double) -> String {
