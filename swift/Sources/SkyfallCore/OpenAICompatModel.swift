@@ -11,22 +11,39 @@ public struct OpenAICompatConfig: Sendable, Equatable {
     public static let apiModelKey = "skyfall.apiModel"
     public static let apiKeyKey = "skyfall.apiKey"
     public static let allowRemoteKey = "skyfall.allowRemote"
+    public static let disableThinkingKey = "skyfall.disableThinking"
 
     public var apiBase: String
     public var model: String
     public var apiKey: String
     public var allowRemote: Bool
+    /// Ask the server not to spend tokens on reasoning (`chat_template_kwargs.enable_thinking = false`).
+    public var disableThinking: Bool
 
     public init(
         apiBase: String = OpenAICompatConfig.defaultAPIBase,
         model: String = "",
         apiKey: String = "",
-        allowRemote: Bool = false
+        allowRemote: Bool = false,
+        disableThinking: Bool = true
     ) {
         self.apiBase = apiBase
         self.model = model
         self.apiKey = apiKey
         self.allowRemote = allowRemote
+        self.disableThinking = disableThinking
+    }
+
+    /// `SKYFALL_DISABLE_THINKING` (default on). `0`, `false`, `no` or `off` lets the model think.
+    public static var defaultDisableThinking: Bool {
+        if let env = ProcessInfo.processInfo.environment["SKYFALL_DISABLE_THINKING"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !env.isEmpty
+        {
+            return !["0", "false", "no", "off"].contains(env)
+        }
+        if let stored = UserDefaults.standard.object(forKey: disableThinkingKey) as? Bool { return stored }
+        return true
     }
 
     /// True only when the user explicitly opts back into the legacy LiteRT-LM FFI backend.
@@ -83,7 +100,8 @@ public struct OpenAICompatConfig: Sendable, Equatable {
             apiBase: pick(apiBase, "SKYFALL_API_BASE", apiBaseKey, fallback: defaultAPIBase),
             model: pick(model, "SKYFALL_MODEL", apiModelKey, fallback: ""),
             apiKey: pick(apiKey, "SKYFALL_API_KEY", apiKeyKey, fallback: ""),
-            allowRemote: allowRemote ?? defaultAllowRemote
+            allowRemote: allowRemote ?? defaultAllowRemote,
+            disableThinking: defaultDisableThinking
         )
     }
 }
@@ -352,7 +370,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
             userContent = .string(user)
         }
 
-        let payload: JSONValue = .object([
+        var fields: [(String, JSONValue)] = [
             ("model", .string(modelID)),
             ("messages", .array([
                 .object([("role", .string("system")), ("content", .string(system))]),
@@ -361,7 +379,12 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
             ("temperature", .int(0)),
             ("max_tokens", .int(maxTokens)),
             ("stream", .bool(false)),
-        ])
+        ]
+        let noThinking = config.disableThinking && !thinkingRejected
+        if noThinking {
+            fields.append(("chat_template_kwargs", .object([("enable_thinking", .bool(false))])))
+        }
+        let payload: JSONValue = .object(fields)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -371,7 +394,18 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         applyAuth(&request)
 
         let started = DispatchTime.now()
-        let data = try sendSync(request, url: url)
+        var data: Data
+        do {
+            data = try sendSync(request, url: url)
+        } catch let error as HTTPStatusError where noThinking && error.status == 400 {
+            // A server that rejects the unknown key: retry once without it and stop sending it.
+            lock.lock()
+            _thinkingRejected = true
+            lock.unlock()
+            fields.removeAll { $0.0 == "chat_template_kwargs" }
+            request.httpBody = Data(JSON.stringify(.object(fields)).utf8)
+            data = try sendSync(request, url: url)
+        }
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
 
         lock.lock()
@@ -392,6 +426,13 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return resolvedModel
+    }
+
+    private var _thinkingRejected = false
+    private var thinkingRejected: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _thinkingRejected
     }
 
     private func applyAuth(_ request: inout URLRequest) {
@@ -428,6 +469,9 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         let data = box.data ?? Data()
         guard (200..<300).contains(http.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
+            if http.statusCode == 400 {
+                throw HTTPStatusError(status: 400, message: "endpoint \(url.absoluteString) returned 400: \(body.prefix(300))")
+            }
             throw SkyfallError("endpoint \(url.absoluteString) returned \(http.statusCode): \(body.prefix(300))")
         }
         return data
@@ -625,4 +669,11 @@ public enum OpenAICompatParser {
         let rest = (1.0 - p) / Double(answers.count - 1)
         return answers.indices.map { $0 == idx ? p : rest }
     }
+}
+
+/// A non-2xx HTTP answer, so the caller can react to a specific status.
+struct HTTPStatusError: Error, CustomStringConvertible {
+    var status: Int
+    var message: String
+    var description: String { message }
 }

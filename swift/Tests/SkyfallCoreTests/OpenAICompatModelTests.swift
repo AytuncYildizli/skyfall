@@ -73,4 +73,7 @@ final class OpenAICompatModelTests: XCTestCase {
         XCTAssertNil(split.system)
         XCTAssertEqual(split.user, "Reply with one line: press <keys>.")
     }
+    func testThinkingIsDisabledByDefault() {
+        XCTAssertTrue(OpenAICompatConfig().disableThinking)
+    }
 }
