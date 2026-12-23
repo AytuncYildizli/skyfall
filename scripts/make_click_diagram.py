@@ -109,12 +109,16 @@ def badge(cx: float, cy: float, number: int, color: str) -> str:
             + text(cx, cy + 5, str(number), 15, "#0b1538", 700, "middle"))
 
 
+def backdrop(w: int, h: int) -> str:
+    """The dark blue card behind every drawing in the README."""
+    return ('<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+            '<stop offset="0" stop-color="#07122e"/><stop offset="0.6" stop-color="#151d58"/>'
+            '<stop offset="1" stop-color="#2a0f52"/></linearGradient></defs>' + rect(0, 0, w, h, 24, "url(#bg)"))
+
+
 def draw() -> str:
-    p = ['<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
-         '<stop offset="0" stop-color="#07122e"/><stop offset="0.6" stop-color="#151d58"/>'
-         '<stop offset="1" stop-color="#2a0f52"/></linearGradient>'
-         f'<clipPath id="window"><rect width="{WW}" height="{WH}" rx="22"/></clipPath></defs>',
-         rect(0, 0, W, H, 24, "url(#bg)"),
+    p = [backdrop(W, H),
+         f'<defs><clipPath id="window"><rect width="{WW}" height="{WH}" rx="22"/></clipPath></defs>',
          text(48, 66, "How Skyfall finds what to click", 34, INK, 700),
          text(48, 96, "One window, four requests. The quickest way that works is used, all of it on this Mac.", 17, MUTED),
          f'<g transform="translate({WX} {WY}) scale({SCALE})" clip-path="url(#window)">{window()}</g>']
