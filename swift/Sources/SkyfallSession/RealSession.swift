@@ -1971,13 +1971,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
         }
         if !confirms { decision.needsConfirmation = false }
+        // First: a question nobody gets to see must not wait for an answer.
+        if checkCancelled() { return }
         if case .ask(let question)? = decision.actions.first {
             noteQuestion(
                 question, label: decision.element?.label, goal: active.goal,
                 history: active.choice?.history ?? []
             )
         }
-        if checkCancelled() { return }
 
         // The planned steps, then the first one as the preview.
         var steps = [
@@ -3303,6 +3304,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } else {
             next = await planLiveStep(active, goal: snapshot.goal, history: snapshot.history)
         }
+        // Stopped meanwhile: a question nobody gets to see must not wait for an answer.
+        if active.cancelled.isSet { return .stopped }
         let decision: Decision
         switch next {
         case .complete:
