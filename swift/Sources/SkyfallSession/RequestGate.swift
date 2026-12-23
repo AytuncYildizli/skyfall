@@ -161,6 +161,33 @@ enum RequestGate {
             || zip(toks, toks.dropFirst()).contains { negativePairs.contains([$0, $1]) }
     }
 
+    private static let stopPhrases = SkyfallVoice.STOP_WORDS.map { [$0] }
+        + [["abort"], ["hold", "on"], ["never", "mind"], ["nevermind"], ["forget", "it"]]
+    /// What may stand around them and change nothing: "No, stop it please."
+    private static let aroundStop: Set<String> = [
+        "it", "that", "this", "please", "now", "right", "there", "no", "oh", "okay", "ok", "hey", "just", "skyfall",
+    ]
+
+    /// A call to stop: a stop phrase and nothing that asks for anything else,
+    /// so "stop the music" and "don't stop" are none. The recognizer writes
+    /// "Stop.", so this must not compare the text itself.
+    static func isStop(_ text: String) -> Bool {
+        let toks = tokens(text)
+        var index = 0
+        var stops = false
+        while index < toks.count {
+            if let phrase = stopPhrases.first(where: { toks[index...].starts(with: $0) }) {
+                stops = true
+                index += phrase.count
+            } else if aroundStop.contains(toks[index]) {
+                index += 1
+            } else {
+                return false
+            }
+        }
+        return stops
+    }
+
     /// A request phrase: the grammar parses it, or it carries a verb from the
     /// keymap's sets or names an app.
     static func hasPhrase(_ text: String) -> Bool {
