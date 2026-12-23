@@ -1028,6 +1028,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// A program clicked Confirm or Allow. A mouse utility or a remote
+    /// desktop can be the reason, so say what is wrong.
+    public func reportRefusedClick() {
+        guard let active = withLock({ request }), active.withLock({ $0.pendingConfirm }) else { return }
+        send(.statusText("That click came from a program. Use the mouse or trackpad itself."))
+    }
+
     private func hasHardwareProof(_ active: ActiveRequest) -> Bool {
         let proof = active.withLock { $0.hardwareProof }
         guard let proof, LiveClock.nowMs() - proof.timestampMs <= hardwareProofWindowMs else {

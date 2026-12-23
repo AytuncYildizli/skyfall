@@ -36,6 +36,9 @@
   is already running and quits. Two copies would both listen and click.
 - **History says what you confirmed:** a step you approved shows whether it was by click
   or by a yes.
+- **Fix:** a program could pass off its own click on Confirm or Allow as a click of the
+  mouse. Now only a click that no program sent counts. If a mouse utility or a remote
+  desktop sends your clicks, Skyfall says so and you need the mouse or trackpad itself.
 - **Fix:** VoiceOver finds the Confirm and Allow buttons. They still need a real click.
 - **Fix:** with the typing field open, a page an agent opened could go straight back
   behind the app that was in front before.

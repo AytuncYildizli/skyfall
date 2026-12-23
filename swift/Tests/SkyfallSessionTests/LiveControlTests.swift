@@ -1366,6 +1366,11 @@ final class LiveHarness: @unchecked Sendable {
         #expect(!LiveConfirmationGate.isHardwareConfirmEvent(tagged))
         let synthetic = TapEvent(type: .leftMouseDown, userData: 0, sourceStateID: 0)
         #expect(!LiveConfirmationGate.isHardwareConfirmEvent(synthetic))
+        // A program can claim the hardware state, but not hide that it sent it.
+        let forged = TapEvent(type: .leftMouseDown, senderPid: 4242)
+        #expect(!LiveConfirmationGate.isHardwareConfirmEvent(forged))
+        // It still counts as someone taking over.
+        #expect(forged.isPhysicalTakeoverInput)
         let escape = TapEvent(type: .keyDown, keyCode: 53)
         #expect(!LiveConfirmationGate.isHardwareConfirmEvent(escape))
     }

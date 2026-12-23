@@ -1042,6 +1042,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HardwareConfirmNSView.clicked = { [weak self] in
             (self?.driver as? RealSession)?.reportConfirmingClick($0)
         }
+        HardwareConfirmNSView.refused = { [weak self] in (self?.driver as? RealSession)?.reportRefusedClick() }
         PanelController.permissionAnswered = { [weak self] in self?.answerPermission($0) }
         PanelController.answerRequested = { [weak self] in self?.answerQuestion(yes: $0) }
         PanelController.cancelRequested = { [weak self] in self?.session?.cancelCurrentRequest() }

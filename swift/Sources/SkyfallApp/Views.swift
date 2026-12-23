@@ -1064,6 +1064,8 @@ final class HardwareConfirmNSView: NSView {
     /// Every hardware click on such a button, before its action runs (wired by
     /// AppDelegate: the session takes it as the proof).
     static var clicked: ((TapEvent) -> Void)?
+    /// A program's click on such a button.
+    static var refused: (() -> Void)?
 
     var onConfirm: (() -> Void)?
     var title = "Confirm"
@@ -1104,18 +1106,16 @@ final class HardwareConfirmNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard Self.isHardware(event), let cg = event.cgEvent else { return }
-        Self.clicked?(TapEvent(
-            type: cg.type, location: cg.location,
-            userData: cg.getIntegerValueField(.eventSourceUserData),
-            sourceStateID: Int32(cg.getIntegerValueField(.eventSourceStateID)),
-            timestampMs: cg.timestamp > 0 ? Double(cg.timestamp) / 1_000_000 : nil
-        ))
+        guard let click = event.cgEvent.map({ TapEvent($0, type: $0.type) }), click.isHardware else {
+            Self.refused?()
+            return
+        }
+        Self.clicked?(click)
         onConfirm?()
     }
 
     override func keyDown(with event: NSEvent) {
-        guard Self.isHardware(event) else { return }
+        guard let cg = event.cgEvent, TapEvent(cg, type: cg.type).isHardware else { return }
         if event.keyCode == 36 || event.keyCode == 49 || event.keyCode == 76 {
             onConfirm?()
         } else {
@@ -1125,13 +1125,6 @@ final class HardwareConfirmNSView: NSView {
 
     override func accessibilityPerformPress() -> Bool {
         false
-    }
-
-    static func isHardware(_ event: NSEvent) -> Bool {
-        guard let cg = event.cgEvent else { return false }
-        let tag = cg.getIntegerValueField(.eventSourceUserData)
-        let state = Int32(cg.getIntegerValueField(.eventSourceStateID))
-        return !LiveConfirmationGate.isSoftwareEvent(userData: tag, sourceStateID: state)
     }
 }
 

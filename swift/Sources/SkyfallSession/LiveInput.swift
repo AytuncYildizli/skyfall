@@ -275,6 +275,9 @@ public struct TapEvent: Sendable {
     public var location: CGPoint
     public var userData: Int64
     public var sourceStateID: Int32
+    /// The program that posted the event; 0 for a mouse or a keyboard. Any
+    /// program can choose the state above, but macOS fills this in itself.
+    public var senderPid: Int64
     public var keyCode: Int64?
     /// The key is held down; this is not a new press.
     public var isRepeat: Bool
@@ -282,16 +285,31 @@ public struct TapEvent: Sendable {
 
     public init(
         type: CGEventType, location: CGPoint = .zero, userData: Int64 = 0,
-        sourceStateID: Int32 = SKYFALL_HID_EVENT_SOURCE_STATE,
+        sourceStateID: Int32 = SKYFALL_HID_EVENT_SOURCE_STATE, senderPid: Int64 = 0,
         keyCode: Int64? = nil, isRepeat: Bool = false, timestampMs: Double? = nil
     ) {
         self.type = type
         self.location = location
         self.userData = userData
         self.sourceStateID = sourceStateID
+        self.senderPid = senderPid
         self.keyCode = keyCode
         self.isRepeat = isRepeat
         self.timestampMs = timestampMs ?? LiveClock.nowMs()
+    }
+
+    /// An event as macOS delivered it.
+    public init(_ event: CGEvent, type: CGEventType) {
+        let isKey = [.keyDown, .keyUp, .flagsChanged].contains(type)
+        self.init(
+            type: type, location: event.location,
+            userData: event.getIntegerValueField(.eventSourceUserData),
+            sourceStateID: Int32(event.getIntegerValueField(.eventSourceStateID)),
+            senderPid: event.getIntegerValueField(.eventSourceUnixProcessID),
+            keyCode: isKey ? event.getIntegerValueField(.keyboardEventKeycode) : nil,
+            isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            timestampMs: event.timestamp > 0 ? Double(event.timestamp) / 1_000_000 : nil
+        )
     }
 
     /// True when the event was posted by Skyfall itself.
@@ -300,9 +318,9 @@ public struct TapEvent: Sendable {
     /// A physical event: nothing Skyfall tagged.
     public var isPhysical: Bool { !isSkyfallEvent }
 
-    /// The tap event types that represent physical takeover input.
+    /// From a mouse, a trackpad or a keyboard, not from a program.
     public var isHardware: Bool {
-        !isSkyfallEvent && sourceStateID == SKYFALL_HID_EVENT_SOURCE_STATE
+        !isSkyfallEvent && sourceStateID == SKYFALL_HID_EVENT_SOURCE_STATE && senderPid == 0
     }
 
     public var isPhysicalTakeoverInput: Bool {
@@ -413,25 +431,7 @@ public final class CGEventTapMonitor: EventTapInstalling, @unchecked Sendable {
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
             return
         }
-        let location = event.location
-        let userData = event.getIntegerValueField(.eventSourceUserData)
-        let stateID = Int32(event.getIntegerValueField(.eventSourceStateID))
-        let keyCode: Int64? = {
-            switch type {
-            case .keyDown, .keyUp, .flagsChanged:
-                return event.getIntegerValueField(.keyboardEventKeycode)
-            default:
-                return nil
-            }
-        }()
-        let stampMs = event.timestamp > 0 ? Double(event.timestamp) / 1_000_000 : nil
-        let observed = TapEvent(
-            type: type, location: location, userData: userData,
-            sourceStateID: stateID, keyCode: keyCode,
-            isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-            timestampMs: stampMs
-        )
-        lock.withLock { handler }?(observed)
+        lock.withLock { handler }?(TapEvent(event, type: type))
     }
 }
 

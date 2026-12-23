@@ -372,11 +372,6 @@ public enum LiveConfirmationGate {
         guard event.isHardware else { return false }
         return event.type == .leftMouseDown
     }
-
-    /// True when a CoreGraphics event carries Skyfall's tag or is not HID.
-    public static func isSoftwareEvent(userData: Int64, sourceStateID: Int32) -> Bool {
-        userData == SKYFALL_EVENT_TAG || sourceStateID != SKYFALL_HID_EVENT_SOURCE_STATE
-    }
 }
 
 /// The exact action, target and app shown on a confirmation strip.
