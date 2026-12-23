@@ -44,6 +44,12 @@
   behind the app that was in front before.
 - **Fix:** "type amazon.com in the search field and press Return" typed and then
   stopped. A key asked for after another step is now pressed.
+- **Fix:** switching to another app while an agent was drawing left the mouse drawing
+  over that app. Skyfall now lets go, and draws the rest when you go back.
+- **Agents leave your mouse alone:** they press buttons without moving it, where the app
+  allows that, and your moving it no longer interrupts them. Drawing, scrolling and some
+  clicks still need it: Skyfall waits until you are not using it, puts the pointer back
+  afterwards, and lets go when you want it in between. Drawing is about three times as fast.
 - **Fix:** pressing Tab was shown as "T".
 - **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
   usually ignored, because the speech engine writes "Stop." with a full stop. It

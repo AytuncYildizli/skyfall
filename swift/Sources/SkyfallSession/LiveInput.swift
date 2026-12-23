@@ -282,6 +282,8 @@ public struct TapEvent: Sendable {
     /// The key is held down; this is not a new press.
     public var isRepeat: Bool
     public var timestampMs: Double
+    /// How far the mouse went, when the event says so.
+    public var movedPt: CGFloat?
 
     public init(
         type: CGEventType, location: CGPoint = .zero, userData: Int64 = 0,
@@ -310,6 +312,12 @@ public struct TapEvent: Sendable {
             isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
             timestampMs: event.timestamp > 0 ? Double(event.timestamp) / 1_000_000 : nil
         )
+        if type == .mouseMoved || type == .leftMouseDragged {
+            let distance = hypot(
+                event.getDoubleValueField(.mouseEventDeltaX), event.getDoubleValueField(.mouseEventDeltaY)
+            )
+            movedPt = distance > 0 ? distance : nil
+        }
     }
 
     /// True when the event was posted by Skyfall itself.
@@ -511,6 +519,15 @@ public final class LiveInputController: @unchecked Sendable {
         lock.withLock { Array(heldKeys.keys) + heldButtons.map { .leftMouse(button: $0) } }
     }
 
+    /// Where Skyfall last put the pointer.
+    public var mousePoint: CGPoint { lock.withLock { lastMousePoint } }
+
+    /// Put the pointer there at once.
+    public func moveMouse(to point: CGPoint) {
+        lock.withLock { lastMousePoint = point }
+        poster.mouseMove(to: point)
+    }
+
     public func keyDown(_ combo: KeyCombo) {
         guard let code = KeyCodes.keyCode(for: combo.key) else { return }
         let flags = KeyCodes.flags(for: combo)
@@ -591,10 +608,16 @@ public final class LiveInputController: @unchecked Sendable {
     }
 
     /// Returns false, without a click, when `goesOn` is false by the time the
-    /// pointer is there.
+    /// pointer is there. `atOnce` leaves out the way there.
     @discardableResult
-    public func click(at point: CGPoint, while goesOn: () -> Bool = { true }) -> Bool {
-        guard easeMouseTo(point, while: goesOn) else { return false }
+    public func click(at point: CGPoint, atOnce: Bool = false, while goesOn: () -> Bool = { true }) -> Bool {
+        if atOnce {
+            guard goesOn() else { return false }
+            moveMouse(to: point)
+            guard goesOn() else { return false }
+        } else {
+            guard easeMouseTo(point, while: goesOn) else { return false }
+        }
         mouseDown(at: point)
         mouseUp(at: point)
         return true
@@ -603,6 +626,10 @@ public final class LiveInputController: @unchecked Sendable {
     /// Draw each line with the button held. The person may stop or take over
     /// in the middle: the button is let go then. Returns how many lines are
     /// done. `moved` hears where the pointer is, about 60 times a second.
+    ///
+    /// The person waits for their mouse meanwhile, so this is about as fast as
+    /// Notes can follow: with 10 ms before a line, or 12 pt steps, it rounds
+    /// corners off.
     public func drag(
         _ lines: [[CGPoint]], moved: (CGPoint) -> Void = { _ in }, while goesOn: () -> Bool = { true }
     ) -> Int {
@@ -611,11 +638,13 @@ public final class LiveInputController: @unchecked Sendable {
         for (index, line) in lines.enumerated() {
             guard let first = line.first, var last = line.last else { continue }
             moved(first)
-            guard easeMouseTo(first, while: goesOn) else { return index }
+            guard goesOn() else { return index }
+            moveMouse(to: first)
+            guard goesOn() else { return index }
             mouseDown(at: first)
             defer { mouseUp(at: last) }
             // Notes leaves out the start of a line that moves on at once.
-            if isReal, line.count > 1 { Thread.sleep(forTimeInterval: 0.05) }
+            if isReal, line.count > 1 { Thread.sleep(forTimeInterval: 0.035) }
             var from = first
             for point in line.dropFirst() {
                 // Apps draw what they see of the way, so it is not skipped.
@@ -634,7 +663,7 @@ public final class LiveInputController: @unchecked Sendable {
                         toldAt = now
                         moved(next)
                     }
-                    if isReal { Thread.sleep(forTimeInterval: 0.004) }
+                    if isReal { Thread.sleep(forTimeInterval: 0.001) }
                 }
                 from = point
             }
