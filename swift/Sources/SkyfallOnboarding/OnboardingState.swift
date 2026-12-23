@@ -1,5 +1,4 @@
 import Foundation
-import ServiceManagement
 import SkyfallCore
 import SkyfallSession
 
@@ -189,16 +188,8 @@ public final class OnboardingState: ObservableObject {
     /// Register/unregister the login item; reports the SMAppService result
     /// (an unapproved ad-hoc bundle throws — the toggle just stays off).
     public func applyStartAtLogin() {
-        let service = SMAppService.mainApp
-        do {
-            if startAtLogin {
-                if service.status != .enabled { try service.register() }
-            } else {
-                if service.status == .enabled { try service.unregister() }
-            }
-        } catch {
-            // Keep the recorded preference either way; the toggle reflects
-            // what the user asked for.
-        }
+        // Keep the recorded preference either way; the toggle reflects what
+        // the user asked for.
+        try? LoginItem.set(startAtLogin)
     }
 }

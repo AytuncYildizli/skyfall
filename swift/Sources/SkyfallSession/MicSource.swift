@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import SkyfallVoice
 
@@ -10,6 +11,9 @@ import SkyfallVoice
 //
 // The input can change while listening (headphones connect, another device is
 // chosen): the engine stops then, and is started again on the new one.
+//
+// A microphone chosen in Settings is used while it is connected. Without it
+// the system's input is, until it is back.
 // ---------------------------------------------------------------------------
 
 public enum MicError: Error {
@@ -17,21 +21,52 @@ public enum MicError: Error {
 }
 
 final class MicSource: @unchecked Sendable {
-    let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     /// 16 kHz mono float samples, plus the chunk's RMS level.
     var onChunk: (([Float], Double) -> Void)?
     private var observer: NSObjectProtocol?
     private let restarts = DispatchQueue(label: "skyfall.mic.restart")
     private var stopped = false
+    /// The UID of the chosen microphone; nil follows the system.
+    private let deviceUID: String?
+    private var deviceListener: AudioObjectPropertyListenerBlock?
     /// Take the Mac's own sound out of the signal; for spoken replies.
     private var cancelsEcho: Bool
     private var silentSamples = 0
+    /// What `listen` set up. Not read back from the engine: with echo
+    /// cancellation that names another device.
+    private var setup: Setup?
 
-    init(cancelsEcho: Bool = false) {
+    init(deviceUID: String? = nil, cancelsEcho: Bool = false) {
+        self.deviceUID = deviceUID
         self.cancelsEcho = cancelsEcho
     }
 
+    deinit { removeDeviceListener() }
+
+    struct Setup: Equatable {
+        /// nil: whatever the engine takes, which is the system's.
+        var device: AudioDeviceID?
+        var cancelsEcho: Bool
+
+        /// Echo cancellation always listens to the system's input. For another
+        /// microphone it is left out; `ReplyEcho` still knows the replies.
+        init(wanted: AudioDeviceID?, systemDefault: AudioDeviceID?, cancelsEcho: Bool) {
+            self.cancelsEcho = cancelsEcho && (wanted == nil || wanted == systemDefault)
+            device = self.cancelsEcho ? nil : wanted
+        }
+    }
+
     func start() throws {
+        addDeviceListener()
+        try restarts.sync {
+            observeEngine()
+            try listen()
+        }
+    }
+
+    private func observeEngine() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
@@ -39,46 +74,102 @@ final class MicSource: @unchecked Sendable {
             guard let self else { return }
             restarts.async { self.restart(attemptsLeft: 5) }
         }
-        try restarts.sync { try listen() }
+    }
+
+    /// The device to listen to; nil leaves the choice to the engine.
+    private var wantedDevice: AudioDeviceID? {
+        deviceUID.flatMap { AudioInputs.device(uid: $0) ?? AudioInputs.systemDefault() }
+    }
+
+    private var currentSetup: Setup {
+        Setup(wanted: wantedDevice, systemDefault: AudioInputs.systemDefault(), cancelsEcho: cancelsEcho)
+    }
+
+    /// An engine set to one device no longer follows the system, and does not
+    /// notice that its microphone is back.
+    private static let watched = [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice]
+
+    private func addDeviceListener() {
+        guard deviceUID != nil, deviceListener == nil else { return }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            // Echo cancellation itself changes the list of devices.
+            guard let self, !stopped, wantedDevice != nil, currentSetup != setup else { return }
+            restart(attemptsLeft: 5)
+        }
+        deviceListener = listener
+        for selector in Self.watched {
+            var address = AudioInputs.globalAddress(selector)
+            AudioObjectAddPropertyListenerBlock(AudioInputs.system, &address, restarts, listener)
+        }
+    }
+
+    private func removeDeviceListener() {
+        guard let listener = deviceListener else { return }
+        deviceListener = nil
+        for selector in Self.watched {
+            var address = AudioInputs.globalAddress(selector)
+            AudioObjectRemovePropertyListenerBlock(AudioInputs.system, &address, restarts, listener)
+        }
     }
 
     private func listen() throws {
-        setEchoCancellation()
-        let format = engine.inputNode.outputFormat(forBus: 0)
+        var setup = currentSetup
+        if engine.inputNode.isVoiceProcessingEnabled, !setup.cancelsEcho { renewEngine() }
+        if setup.cancelsEcho, !startEchoCancellation() {
+            cancelsEcho = false
+            setup = currentSetup
+            renewEngine()
+        }
+        let input = engine.inputNode
+        self.setup = setup
+        // Before the format is read: it is the device's.
+        if let device = setup.device {
+            try input.withAUAudioUnit { unit in
+                if unit.deviceID != device { try unit.setDeviceID(device) }
+            }
+        }
+        let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw MicError.noInputFormat }
         // Processed sound is on the first channel; the others are raw.
-        let resampler = MicResampler(firstChannelOnly: engine.inputNode.isVoiceProcessingEnabled)
+        let processed = input.isVoiceProcessingEnabled
+        let resampler = MicResampler(firstChannelOnly: processed)
         silentSamples = 0
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2400, format: nil) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 2400, format: nil) { [weak self] buffer, _ in
             guard let (samples, rms) = resampler.convert(buffer) else { return }
-            self?.checkEchoCancellation(samples: samples.count, rms: rms)
+            if processed { self?.checkEchoCancellation(samples: samples.count, rms: rms) }
             self?.onChunk?(samples, rms)
         }
         engine.prepare()
         try engine.start()
     }
 
-    /// Not every device can do it; listening without it is better than not at all.
-    private func setEchoCancellation() {
+    /// An engine that has cancelled echo refuses to change to another device,
+    /// also after that is turned off.
+    private func renewEngine() {
+        engine = AVAudioEngine()
+        observeEngine()
+    }
+
+    /// False when the device can't do it; listening without it is better than
+    /// not at all.
+    private func startEchoCancellation() -> Bool {
         let input = engine.inputNode
-        guard input.isVoiceProcessingEnabled != cancelsEcho else { return }
+        guard !input.isVoiceProcessingEnabled else { return true }
         do {
-            try input.setVoiceProcessingEnabled(cancelsEcho)
+            try input.setVoiceProcessingEnabled(true)
         } catch {
-            cancelsEcho = input.isVoiceProcessingEnabled
-            return
+            return false
         }
-        guard cancelsEcho else { return }
         // Skyfall listens all the time: music must not stay turned down.
         input.voiceProcessingOtherAudioDuckingConfiguration = .init(
             enableAdvancedDucking: false, duckingLevel: .min
         )
+        return true
     }
 
     /// A device that delivers nothing but zeros this way is used without.
     /// Runs on the tap's thread.
     private func checkEchoCancellation(samples: Int, rms: Double) {
-        guard cancelsEcho else { return }
         silentSamples = rms == 0 ? silentSamples + samples : 0
         guard silentSamples > 32000 else { return }
         silentSamples = 0
@@ -104,10 +195,11 @@ final class MicSource: @unchecked Sendable {
     }
 
     func stop() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
+        removeDeviceListener()
         restarts.sync {
             stopped = true
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
         }

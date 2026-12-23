@@ -29,6 +29,7 @@
   <a href="#building-and-running">Build it</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#the-app">See the app</a> ·
+  <a href="#voice">Voice</a> ·
   <a href="#local-models">Local models</a> ·
   <a href="#benchmarks">Benchmarks</a>
 </p>
@@ -138,8 +139,13 @@ readout, model management (download, pause, resume and remove for each model) an
 shortcut list. The Cursor tab picks how Skyfall's cursor looks (Tag, which says what
 it is doing, Ring or Glow), its color and size, and whether it glides between
 targets. Pointing decides whether "click this" and "what does this do?" mean the
-control under the mouse. Voice picks when Skyfall listens: always, after "Hey
-Skyfall", or while ⌥Space is held. A red dot on the bar means every app is allowed.
+control under the mouse. A red dot on the bar means every app is allowed.
+General also has start at login and the state of the three permissions. Actions has
+a list of apps Skyfall never opens, clicks or types in, whatever the policy; it can
+still read them. Voice picks when Skyfall listens (always, after "Hey Skyfall", or
+while ⌥Space is held), the microphone (with its level), the language for Apple
+SpeechAnalyzer, and the voice and speed of spoken replies. Privacy turns the action
+history off, limits how long it is kept, and clears it.
 It also has the update check: at launch and once a day Skyfall asks GitHub for a
 newer release, and installs it only after a click on Update and Relaunch. During a request
 the card has a Stop button, and Undo when the last action can be undone.
@@ -362,6 +368,50 @@ No Python, no HTTP, no subprocess on the hot path:
 
 ## Voice
 
+<p align="center">
+  <img src="docs/images/voice-pipeline.png" alt="Timeline of the spoken request 'Okay, open the calendar': the microphone signal, voice detection closing the sentence after 300 ms of quiet, the screen being read while the person still speaks, the action being planned from the text made at the pause, the final text from Parakeet, and the filler word removed. Below it, the five things a sentence can be: a request, unfinished, an answer, stop, or a filler" width="900">
+</p>
+
+Speech is turned into text on your Mac; the audio is never uploaded. The
+drawing is an example with the app's default timings. What happens on the way:
+
+- **Listening.** Skyfall resamples the microphone to 16 kHz and, on a device with
+  several channels, uses the one that hears you. It carries on when headphones
+  connect or the input changes. It listens always, after "Hey Skyfall", or while
+  you hold ⌥Space.
+- **Keeping the first word.** Silero VAD notices speech slightly late, and gets
+  less attentive after a few seconds of quiet. Skyfall feeds it 20 ms at a time,
+  restarts it every second while nobody speaks, and adds up to 500 ms of earlier
+  audio to each sentence, so "Go to Appearance" doesn't become "to Appearance".
+- **A head start.** As soon as you start to speak (or have said "Hey Skyfall"),
+  Skyfall reads the screen.
+  If the model is loaded and the screen isn't too large, it also prepares the
+  model's prompts.
+- **Text.** Parakeet TDT shows live text about once a second, and again as soon
+  as you pause. The sentence ends after 300 ms of quiet. In silence nothing is
+  transcribed.
+- **Planning at the pause.** The text made at the pause is usually the final one,
+  so Skyfall starts to plan from it without waiting for those 300 ms. The plan is
+  shown only if the final text matches. Irreversible requests always wait for
+  the final text.
+- **Request or not?** "Okay" and "um" are dropped, and "Show me…" waits 700 ms
+  for the rest. "Yes" or "no" answers an open question, and "stop" ends the
+  running request. Your speech corrections are applied last, except to text you
+  ask Skyfall to type.
+
+With "Speak replies" on, the Mac's own sound is taken out of the signal when the
+system's default microphone is in use, and what still sounds like the reply is
+ignored. You can talk over it.
+
+Apple SpeechAnalyzer can replace Parakeet and Silero VAD without another model
+download. It gets the names of your apps as hints, and a fresh analyzer for each
+phrase, because a used one loses words. The code is in
+[`SkyfallVoice`](swift/Sources/SkyfallVoice) and
+[`SkyfallSession`](swift/Sources/SkyfallSession);
+`scripts/make_voice_diagram.py` draws the timeline.
+
+### Voice benchmarks
+
 `bench/voice/` measures the speech path: 30 spoken commands (the everyday
 requests, the 17-task eval set and three barge-in stop words) × 3 macOS voices
 × 2 speech rates × 3 noise beds (clean, pink, hum) = 540 fixtures, synthesized
@@ -376,9 +426,12 @@ endpoint at the 300 ms VAD silence threshold.
 `bench/voice/E2E.md` feeds paced WAV files through the real session and times
 speech end → preview end to end. With speculation and the window thumbnail
 moved off the request path, the decision median falls 2275.7 → 293.2 ms and
-speech end → preview 2393.1 → 336.5 ms (round 10b); a stable partial that
-already completes the request closes the segment before the 300 ms silence
-threshold (early endpoint). When the voice models are missing or the default
+speech end → preview 2393.1 → 336.5 ms (round 10b). That run made live text
+every 250 ms. The app does so every second and at each pause, which is as fast:
+353 ms against 356 ms at 250 ms (medians of 54 clips, 2026-12-23), with half the
+transcription work. The bench can also close the segment
+on a stable partial that already completes the request, before the 300 ms
+silence threshold (`--early-endpoint`); the app does not. When the voice models are missing or the default
 input is digitally silent, the bar names the missing part or the input device
 and points to Settings › Models or Sound settings.
 
@@ -503,6 +556,7 @@ run only when `SKYFALL_LIVE_TESTS=1` and target `SkyfallFixtureApp`.
 | `eval_cascade.sh` | the 17-task evaluation, one warm batch |
 | `bench_compare.py` | renders `bench/results/RESULTS.md` |
 | `make_speed_chart.py` | draws `docs/images/speed-comparison.png` from the speed JSONs |
+| `make_voice_diagram.py` | draws `docs/images/voice-pipeline.png`, the voice timeline |
 | `make_ui_demo.sh` | draws `docs/images/ui-demo.gif`, the README animation, from the app's own views |
 | `make_social_preview.sh` | draws `docs/images/social-preview.png`, the repository's social card; uploaded by hand |
 | `make_voice_wavs.sh` | regenerates the 540 voice fixtures |

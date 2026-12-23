@@ -72,13 +72,34 @@ public struct SessionConfig {
     }
 }
 
-/// A loaded engine: one `.litertlm` model, NPU decode, GPU vision, CPU audio.
+/// Pack UTF-8 strings into one contiguous null-terminated C buffer and the
+/// byte offset of each string's start. Eliminates per-target `strdup`/`free`.
+public func packCStrings(_ targets: [String]) -> (buffer: [CChar], offsets: [Int]) {
+    var offsets: [Int] = []
+    offsets.reserveCapacity(targets.count)
+    var totalBytes = 0
+    for target in targets {
+        totalBytes += target.utf8.count + 1
+    }
+    var buffer: [CChar] = []
+    buffer.reserveCapacity(totalBytes)
+    for target in targets {
+        offsets.append(buffer.count)
+        for byte in target.utf8 {
+            buffer.append(CChar(bitPattern: byte))
+        }
+        buffer.append(0)
+    }
+    return (buffer, offsets)
+}
+
+/// A loaded engine: one `.litertlm` model, NPU text, GPU vision, CPU audio.
 public final class Engine {
     public let lib: LitertLib
     private let engine: UnsafeMutableRawPointer
 
-    /// `settings_create(model, "npu", "gpu", "cpu")` + dispatch dir + 4096
-    /// max tokens, then `engine_create` — the configuration the cascade runs with.
+    /// `settings_create(model, "npu", "gpu", "cpu")` + dispatch dir + 4096 max
+    /// tokens, then `engine_create` — the configuration the cascade runs with.
     /// The cache directory is a stable per-model `litert-cache/` next to the
     /// model file: without it the runtime compiles the decode graph into a
     /// fresh `$TMPDIR/litert_coreai_*` folder per process.
@@ -92,44 +113,38 @@ public final class Engine {
         )
 
         var settings: UnsafeMutableRawPointer?
-        do {
-            try model.withCString { model in
-                try dispatchDir.withCString { dispatch in
-                    try cacheDir.withCString { cache in
-                        try "npu".withCString { npu in
-                            try "gpu".withCString { gpu in
-                                try "cpu".withCString { cpu in
-                                    var created: UnsafeMutableRawPointer?
-                                    try Engine.check(
-                                        lib.engineSettingsCreate(model, npu, gpu, cpu, &created), lib,
-                                        "litert_lm_engine_settings_create"
-                                    )
-                                    settings = created
-                                }
-                            }
-                        }
+        defer {
+            if let settings { _ = lib.engineSettingsDelete(settings) }
+        }
+        try model.withCString { model in
+            try "npu".withCString { npu in
+                try "gpu".withCString { gpu in
+                    try "cpu".withCString { cpu in
+                        var created: UnsafeMutableRawPointer?
+                        try Engine.check(
+                            lib.engineSettingsCreate(model, npu, gpu, cpu, &created), lib,
+                            "litert_lm_engine_settings_create"
+                        )
+                        settings = created
                     }
                 }
             }
-            try Engine.check(
-                lib.engineSettingsSetLitertDispatchLibDir(settings!, dispatchDir), lib,
-                "litert_lm_engine_settings_set_litert_dispatch_lib_dir"
-            )
-            try cacheDir.withCString { cache in
-                try Engine.check(
-                    lib.engineSettingsSetCacheDir(settings!, cache), lib,
-                    "litert_lm_engine_settings_set_cache_dir"
-                )
-            }
-            try Engine.check(lib.engineSettingsSetMaxNumTokens(settings!, 4096), lib,
-                             "litert_lm_engine_settings_set_max_num_tokens")
-            var created: UnsafeMutableRawPointer?
-            try Engine.check(lib.engineCreate(settings!, &created), lib, "litert_lm_engine_create")
-            engine = created!
-        } catch {
-            if let settings { _ = lib.engineSettingsDelete(settings) }
-            throw error
         }
+        try Engine.check(
+            lib.engineSettingsSetLitertDispatchLibDir(settings!, dispatchDir), lib,
+            "litert_lm_engine_settings_set_litert_dispatch_lib_dir"
+        )
+        try cacheDir.withCString { cache in
+            try Engine.check(
+                lib.engineSettingsSetCacheDir(settings!, cache), lib,
+                "litert_lm_engine_settings_set_cache_dir"
+            )
+        }
+        try Engine.check(lib.engineSettingsSetMaxNumTokens(settings!, 4096), lib,
+                         "litert_lm_engine_settings_set_max_num_tokens")
+        var created: UnsafeMutableRawPointer?
+        try Engine.check(lib.engineCreate(settings!, &created), lib, "litert_lm_engine_create")
+        engine = created!
     }
 
     /// A session with the given config (sampler params are created when
@@ -314,20 +329,25 @@ public final class Session {
     /// Score every candidate string as the next token after the current KV
     /// state; returns one log-likelihood per candidate that carries a score.
     public func score(targets: [String]) throws -> [Double] {
-        let pointers: [UnsafePointer<CChar>?] = targets.map { UnsafePointer(strdup($0)) }
-        defer {
-            for pointer in pointers where pointer != nil {
-                free(UnsafeMutableRawPointer(mutating: pointer!))
-            }
-        }
+        let (packed, offsets) = packCStrings(targets)
         var responses: UnsafeMutableRawPointer?
-        try pointers.withUnsafeBufferPointer { buffer -> Void in
-            try Engine.check(
-                lib.sessionRunTextScoring(
-                    pointer, buffer.baseAddress, buffer.count, false, &responses
-                ),
-                lib, "litert_lm_session_run_text_scoring"
-            )
+        try packed.withUnsafeBufferPointer { rawBuffer in
+            try withUnsafeTemporaryAllocation(
+                of: UnsafePointer<CChar>?.self, capacity: offsets.count
+            ) { pointerBuffer in
+                if let base = rawBuffer.baseAddress {
+                    for (index, offset) in offsets.enumerated() {
+                        pointerBuffer.initializeElement(at: index, to: base.advanced(by: offset))
+                    }
+                }
+                try Engine.check(
+                    lib.sessionRunTextScoring(
+                        pointer, UnsafePointer(pointerBuffer.baseAddress), pointerBuffer.count,
+                        false, &responses
+                    ),
+                    lib, "litert_lm_session_run_text_scoring"
+                )
+            }
         }
         defer { _ = lib.responsesDelete(responses) }
 
@@ -486,7 +506,6 @@ enum StreamEvent {
 /// Lock + condition-protected event queue. `recv` passes chunks on until a
 /// final chunk or a chunk error arrives; the sender dies with the last conversation.
 final class StreamChannel: @unchecked Sendable {
-    private let lock = NSLock()
     private var condition = NSCondition()
     private var events: [StreamEvent] = []
     private var died = false

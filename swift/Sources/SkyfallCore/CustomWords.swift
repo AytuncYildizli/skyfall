@@ -87,17 +87,40 @@ public enum CustomWords {
         String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxLength))
     }
 
+    /// Whole words only: "no" is not part of "now".
     private static func replaceInsensitive(_ text: String, pattern: String, with replacement: String) -> String {
         guard !pattern.isEmpty else { return text }
-        var result = text
-        var search = result.startIndex
-        while search < result.endIndex,
-            let range = result.range(of: pattern, options: .caseInsensitive, range: search..<result.endIndex)
-        {
-            result.replaceSubrange(range, with: replacement)
-            search = result.index(range.lowerBound, offsetBy: replacement.count, limitedBy: result.endIndex)
-                ?? result.endIndex
+        var result = ""
+        var copied = text.startIndex
+        var search = text.startIndex
+        while let range = text.range(of: pattern, options: .caseInsensitive, range: search..<text.endIndex) {
+            let startsWord = range.lowerBound == text.startIndex
+                || !isOneWord(text[text.index(before: range.lowerBound)], text[range.lowerBound])
+            let endsWord = range.upperBound == text.endIndex
+                || !isOneWord(text[text.index(before: range.upperBound)], text[range.upperBound])
+            guard startsWord, endsWord else {
+                search = text.index(after: range.lowerBound)
+                continue
+            }
+            result += text[copied..<range.lowerBound] + replacement
+            copied = range.upperBound
+            search = range.upperBound
         }
-        return result
+        return result + text[copied...]
+    }
+
+    /// Whether no word ends between two neighboring characters. Languages that
+    /// put no space between words, or endings right after a name (Korean),
+    /// show no such place: there any place will do.
+    private static func isOneWord(_ left: Character, _ right: Character) -> Bool {
+        [left, right].allSatisfy { ($0.isLetter || $0.isNumber) && !isUnspaced($0) }
+    }
+
+    private static func isUnspaced(_ character: Character) -> Bool {
+        guard let value = character.unicodeScalars.first?.value else { return false }
+        // Thai to Myanmar, Hangul letters, Khmer, and the East Asian scripts.
+        return (0x0E00...0x109F).contains(value) || (0x1100...0x11FF).contains(value)
+            || (0x1780...0x17FF).contains(value) || (0x2E80...0xD7FF).contains(value)
+            || (0x20000...0x3FFFF).contains(value)
     }
 }

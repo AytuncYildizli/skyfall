@@ -38,6 +38,16 @@ public struct VoiceSettings {
     public static let activationKey = "skyfall.voiceActivation"
     public static let engineKey = "skyfall.voiceEngine"
     public static let speakRepliesKey = "skyfall.speakReplies"
+    public static let voiceInputKey = "skyfall.voiceInput"
+    public static let inputDeviceKey = "skyfall.inputDevice"
+    public static let speechLanguageKey = "skyfall.speechLanguage"
+    public static let replyVoiceKey = "skyfall.replyVoice"
+    public static let replySpeedKey = "skyfall.replySpeed"
+
+    public static let defaultSpeechLanguage = "en-US"
+    /// Times the system's own speaking rate.
+    public static let replySpeeds: ClosedRange<Double> = 0.6...1.4
+    public static let defaultReplySpeed = 0.95
     static let nameAloneKey = "skyfall.wakeNameAlone"
     static let staysAwakeKey = "skyfall.wakeStaysAwake"
     /// The choices for `staysAwakeSeconds`.
@@ -81,5 +91,38 @@ public struct VoiceSettings {
     public var speakReplies: Bool {
         get { defaults.bool(forKey: Self.speakRepliesKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.speakRepliesKey) }
+    }
+
+    /// Whether Skyfall listens when it starts: the person's last choice.
+    /// Typing a request mutes the microphone too, but is no such choice.
+    public var voiceInput: Bool {
+        get { defaults.object(forKey: Self.voiceInputKey) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Self.voiceInputKey) }
+    }
+
+    /// The UID of the microphone to use; nil follows the Sound settings.
+    public var inputDevice: String? {
+        get { defaults.string(forKey: Self.inputDeviceKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.inputDeviceKey) }
+    }
+
+    /// The language Apple SpeechAnalyzer listens for (BCP 47).
+    public var speechLanguage: String {
+        get { defaults.string(forKey: Self.speechLanguageKey) ?? Self.defaultSpeechLanguage }
+        nonmutating set { defaults.set(newValue, forKey: Self.speechLanguageKey) }
+    }
+
+    /// The identifier of the voice that speaks replies; nil is the system's.
+    public var replyVoice: String? {
+        get { defaults.string(forKey: Self.replyVoiceKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.replyVoiceKey) }
+    }
+
+    public var replySpeed: Double {
+        get {
+            let speed = defaults.object(forKey: Self.replySpeedKey) as? Double ?? Self.defaultReplySpeed
+            return min(max(speed, Self.replySpeeds.lowerBound), Self.replySpeeds.upperBound)
+        }
+        nonmutating set { defaults.set(newValue, forKey: Self.replySpeedKey) }
     }
 }

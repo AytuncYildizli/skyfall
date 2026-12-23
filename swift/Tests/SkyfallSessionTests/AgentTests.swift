@@ -229,6 +229,18 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         #expect(!setup.harness.postedAnything())
     }
 
+    @Test("An app the person blocked is blocked for agents, whatever else is allowed")
+    func blockedApp() async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false), policy: .neverAsk)
+        setup.harness.driver.liveSettings.blockApp(bundleId: "test.fixture", name: "Skyfall Fixture")
+        try await setup.click(1, "Search")
+        let answer = try await setup.lines.answer(1)
+        #expect(answer.isError)
+        #expect(answer.text.contains("never act in Skyfall Fixture"))
+        #expect(!setup.harness.postedAnything())
+        #expect(!setup.harness.collector.all.contains(where: Self.isPermission))
+    }
+
     @Test("Look lists the controls")
     func look() async throws {
         let setup = try Setup()

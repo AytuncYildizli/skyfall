@@ -51,9 +51,39 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
     }
 }
 
+/// Whether the history is kept, and for how long.
+public struct HistorySettings: @unchecked Sendable {
+    public static let savesKey = "skyfall.saveHistory"
+    public static let daysKey = "skyfall.historyDays"
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public var saves: Bool {
+        get { defaults.object(forKey: Self.savesKey) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Self.savesKey) }
+    }
+
+    /// Entries older than this many days are deleted; nil keeps them all.
+    public var days: Int? {
+        get {
+            let days = defaults.integer(forKey: Self.daysKey)
+            return days > 0 ? days : nil
+        }
+        nonmutating set { defaults.set(newValue ?? 0, forKey: Self.daysKey) }
+    }
+}
+
 /// The local action log (append-only JSONL; clearable).
 public final class ActionLog: @unchecked Sendable {
-    public static let shared = ActionLog()
+    public static let shared = ActionLog(settings: HistorySettings())
+
+    /// nil keeps everything (tests and benchmarks).
+    private let settings: HistorySettings?
+    private var lastExpiry: Date?
 
     private let directory: URL
     private let fileURL: URL
@@ -61,7 +91,8 @@ public final class ActionLog: @unchecked Sendable {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
-    public init(directory: URL? = nil) {
+    public init(directory: URL? = nil, settings: HistorySettings? = nil) {
+        self.settings = settings
         if let directory {
             self.directory = directory
         } else {
@@ -88,6 +119,8 @@ public final class ActionLog: @unchecked Sendable {
     public func record(_ entry: ActionLogEntry) {
         lock.lock()
         defer { lock.unlock() }
+        expireHourlyLocked()
+        if let settings, !settings.saves { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         guard var data = try? encoder.encode(entry) else { return }
         data.append(0x0A)
@@ -104,6 +137,10 @@ public final class ActionLog: @unchecked Sendable {
     public func entries() -> [ActionLogEntry] {
         lock.lock()
         defer { lock.unlock() }
+        return entriesLocked()
+    }
+
+    private func entriesLocked() -> [ActionLogEntry] {
         guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [] }
         var result: [ActionLogEntry] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
@@ -113,6 +150,50 @@ public final class ActionLog: @unchecked Sendable {
             result.append(entry)
         }
         return result
+    }
+
+    /// How many entries keeping only `days` days would delete.
+    public func countOlder(thanDays days: Int, now: Date = Date()) -> Int {
+        let limit = Self.limit(days: days, now: now)
+        return entries().count { $0.timestamp < limit }
+    }
+
+    /// Delete the entries past the age limit from Settings.
+    public func expire(now: Date = Date()) {
+        lock.lock()
+        defer { lock.unlock() }
+        expireLocked(now: now)
+    }
+
+    /// Skyfall may run for weeks: starting it is not the only occasion.
+    private func expireHourlyLocked(now: Date = Date()) {
+        if let lastExpiry, abs(now.timeIntervalSince(lastExpiry)) < 3_600 { return }
+        expireLocked(now: now)
+    }
+
+    private func expireLocked(now: Date) {
+        guard let days = settings?.days else { return }
+        lastExpiry = now
+        let limit = Self.limit(days: days, now: now)
+        let all = entriesLocked()
+        let kept = all.filter { $0.timestamp >= limit }
+        guard kept.count < all.count else { return }
+        guard !kept.isEmpty else {
+            try? FileManager.default.removeItem(at: fileURL)
+            return
+        }
+        var data = Data()
+        for entry in kept {
+            // Rather keep an old entry than lose a recent one.
+            guard let line = try? encoder.encode(entry) else { return }
+            data.append(line)
+            data.append(0x0A)
+        }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+
+    private static func limit(days: Int, now: Date) -> Date {
+        now.addingTimeInterval(-Double(days) * 86_400)
     }
 
     /// Remove the log file's content.

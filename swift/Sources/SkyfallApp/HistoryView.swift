@@ -61,7 +61,11 @@ struct HistoryView: View {
                 ContentUnavailableView(
                     query.isEmpty ? "No actions yet" : "No matching actions",
                     systemImage: "clock",
-                    description: Text("Live actions stay on this Mac.")
+                    description: Text(
+                        HistorySettings().saves
+                            ? "Live actions stay on this Mac."
+                            : "Saving history is off. Turn it on in Settings › Privacy."
+                    )
                 )
             }
         }

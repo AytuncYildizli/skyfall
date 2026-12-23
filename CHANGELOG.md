@@ -60,6 +60,23 @@
   "Clicking" or "Typing", and "Click New Folder" while it only shows or asks. It
   follows every step of a task, not only the first. Settings › Cursor
   has two other styles (Ring, Glow), a color, a size and whether it glides.
+- **Never act in:** Settings › Actions has a list of apps that Skyfall never opens,
+  clicks or types in, also with "allow in all apps" and "never ask". It can still
+  read them to answer a question.
+- **Fix (voice):** voice input turned off in Settings, the menu or the bar was on again
+  after a restart. It now stays off. Typing a request still mutes only until then.
+- **Microphone:** Settings › Voice picks the microphone and shows its level. While the
+  chosen one is not connected, Skyfall uses the system's.
+- **Speech language:** Apple SpeechAnalyzer can listen for other languages than
+  English. The instant commands and the check for risky buttons still know English only.
+- **Speech corrections:** two fields for each, "When Skyfall hears" and "You mean",
+  replace the text box that expected lines in a certain form. A correction now
+  matches whole words only: one for "no" used to change "now" too.
+- **Spoken replies:** choose the voice and the speed, with a preview.
+- **History:** the new Privacy tab turns it off, deletes old entries after a time you
+  choose, and clears it.
+- **Settings › General:** start at login, and whether macOS lets Skyfall use
+  Accessibility, Screen Recording and the microphone.
 
 ## 0.2.7 — 2026-12-23
 

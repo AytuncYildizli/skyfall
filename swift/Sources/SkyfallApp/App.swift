@@ -935,12 +935,17 @@ final class ReplySpeaker: NSObject, AVSpeechSynthesizerDelegate {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         synthesizer.stopSpeaking(at: .immediate)
+        let settings = VoiceSettings()
         let utterance = AVSpeechUtterance(string: trimmed)
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.95
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * Float(settings.replySpeed)
+        // nil, also for a voice that was removed, is the system's.
+        utterance.voice = settings.replyVoice.flatMap(AVSpeechSynthesisVoice.init(identifier:))
         current = utterance
         onChange?(trimmed)
         synthesizer.speak(utterance)
     }
+
+    var isSpeaking: Bool { synthesizer.isSpeaking }
 }
 
 // MARK: - Delegate
@@ -950,6 +955,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let demo: Bool
     private let voiceHealth = VoiceHealth()
     private let replySpeaker = ReplySpeaker()
+    private var voicePreview: Task<Void, Never>?
     private let focusTest: Bool
     private let logEvents: Bool
     /// Debug-only (live capture for the design review): leaves the panels'
@@ -1091,9 +1097,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, !self.demo else { return }
             self.startSession(demo: false)
         }
-        settings.onCustomWordsChange = { text in
-            try? CustomWords.save(CustomWords.parse(text))
+        settings.store = store
+        settings.onInputDeviceChange = { [weak self] in (self?.driver as? RealSession)?.inputDeviceChanged() }
+        settings.onSpeechLanguageChange = { [weak self] in
+            guard let self, self.driver is RealSession, self.settings.voiceEngine == .appleSpeechAnalyzer
+            else { return }
+            self.startSession(demo: false)
         }
+        settings.onPreviewVoice = { [weak self] in self?.previewReplyVoice() }
+        settings.onMicrophoneAllowed = { [weak self] in
+            guard let self, self.settings.micEnabled else { return }
+            self.session?.setMicEnabled(true)
+        }
+        settings.onOpenHistory = { [weak self] in self?.showActionLog() }
+        // Entries may have become too old while Skyfall was not running.
+        Task.detached(priority: .utility) { ActionLog.shared.expire() }
 
         installGlobalMonitor()
         // --focus-test is --demo plus assertions (the mock timeline).
@@ -1324,6 +1342,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             replySpeaker.speak("Done — \(Self.actionConfirmation(for: action))")
         default:
             break
+        }
+    }
+
+    /// Say a sentence in the chosen voice. Skyfall must not take it for a
+    /// request, so it does not listen meanwhile.
+    private func previewReplyVoice() {
+        voicePreview?.cancel()
+        if settings.micEnabled { session?.setMicEnabled(false) }
+        replySpeaker.speak("Hi, I'm Skyfall. This is how I sound.")
+        voicePreview = Task { [weak self] in
+            // It takes a moment to start, and the room a moment to be quiet.
+            repeat {
+                try? await Task.sleep(for: .milliseconds(400))
+                if Task.isCancelled { return }
+            } while self?.replySpeaker.isSpeaking == true
+            guard let self, self.settings.micEnabled else { return }
+            self.session?.setMicEnabled(true)
         }
     }
 
@@ -1801,7 +1836,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         history.show()
     }
 
+    /// The person's own choice, so the next start keeps it.
     private func setMicEnabled(_ enabled: Bool, focusField: Bool = true) {
+        if !demo, !focusTest { VoiceSettings().voiceInput = enabled }
         guard enabled else {
             beginTyping(focus: focusField)
             // Asked for, so also when talking needs a key.

@@ -114,6 +114,9 @@ public protocol Model: AnyObject {
     /// The element decision against the deterministic shuffle of the same
     /// elements; the index maps back to the original element list.
     func decideShuffled(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision
+    /// Score shortcut candidates on a dedicated KV-cache slot so shortcut
+    /// scoring never evicts the main element-tree `base` session.
+    func decideShortcuts(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision
     /// Prefill the router prefix for the frontmost app and screen summary.
     func prepareRouter(appName: String?, summary: String) throws -> Double
     /// Route the request to one of the action routes.
@@ -130,6 +133,11 @@ public protocol Model: AnyObject {
     /// Verification conversation: does clicking this element perform the
     /// request? The answer scores "yes" against "no".
     func verify(label: String, role: String, task: String) throws -> VerifyResult
+
+    /// Number of real engine inference calls made since creation or reset.
+    var recordedCallCount: Int { get }
+    /// Reset `recordedCallCount` to zero.
+    func resetRecordedCallCount()
 }
 
 /// Backends that only implement the original five calls keep working; the
@@ -140,6 +148,9 @@ extension Model {
     }
     public func decideShuffled(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         throw SkyfallError("decideShuffled is unsupported by \(name)")
+    }
+    public func decideShortcuts(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
+        try decide(elements, task: task, shortlist: shortlist)
     }
     public func prepareRouter(appName: String?, summary: String) throws -> Double {
         throw SkyfallError("prepareRouter is unsupported by \(name)")
@@ -164,6 +175,9 @@ extension Model {
     public func verify(label: String, role: String, task: String) throws -> VerifyResult {
         throw SkyfallError("verify is unsupported by \(name)")
     }
+
+    public var recordedCallCount: Int { 0 }
+    public func resetRecordedCallCount() {}
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +447,7 @@ public enum ModelRequest {
     case prepareShuffled([ModelElement])
     case decide([ModelElement], task: String, shortlist: Int?)
     case decideShuffled([ModelElement], task: String, shortlist: Int?)
+    case decideShortcuts([ModelElement], task: String, shortlist: Int?)
     case ground(URL, target: String)
     case prepareRouter(appName: String?, summary: String)
     case route(String)
@@ -570,10 +585,16 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
     var baseKey: String?
     var shuffledBase: Session?
     var shuffledKey: String?
+    var shortcutBase: Session?
+    var shortcutKey: String?
     var routerBase: Session?
     var routerKey: String?
     var routerAppName: String?
     var routerSummary: String = ""
+    // Remember when the tokenizer splits any word route label so subsequent
+    // `.prepareRouter` and `.route` calls keep using single-letter targets
+    // without evicting and double-prefilling `routerBase` on every request.
+    var routerUseLetters = !routeTargetsValid(routerTargets(useLetters: false))
 
     while let request = requests.recv() {
         switch request {
@@ -599,9 +620,6 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
             do {
                 guard let engine else { throw SkyfallError("engine not loaded") }
                 let prefillMs = try prepareBase(engine: engine, base: &base, baseKey: &baseKey, elements: elements)
-                // The consistency check's shuffled prefix is prepared with
-                // the tree, so a later decideShuffled never pays a prefill.
-                _ = try? prepareShuffledBase(engine: engine, base: &shuffledBase, baseKey: &shuffledKey, elements: elements)
                 try? responses.send(.prepared(prefillMs: prefillMs))
             } catch {
                 try? responses.send(.failed("\(error)"))
@@ -630,6 +648,14 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
             } catch {
                 try? responses.send(.failed("\(error)"))
             }
+        case .decideShortcuts(let elements, let task, let shortlist):
+            do {
+                guard let engine else { throw SkyfallError("engine not loaded") }
+                let decision = try decideOn(engine: engine, base: &shortcutBase, baseKey: &shortcutKey, elements: elements, task: task, shortlist: shortlist)
+                try? responses.send(.decided(decision))
+            } catch {
+                try? responses.send(.failed("\(error)"))
+            }
         case .ground(let image, let target):
             do {
                 guard let engine else { throw SkyfallError("engine not loaded") }
@@ -643,8 +669,7 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
                 guard let engine else { throw SkyfallError("engine not loaded") }
                 routerAppName = appName
                 routerSummary = summary
-                let useLetters = !routeTargetsValid(routerTargets(useLetters: false))
-                let prefillMs = try prepareRouterBase(engine: engine, base: &routerBase, baseKey: &routerKey, appName: appName, summary: summary, useLetters: useLetters)
+                let prefillMs = try prepareRouterBase(engine: engine, base: &routerBase, baseKey: &routerKey, appName: appName, summary: summary, useLetters: routerUseLetters)
                 try? responses.send(.prepared(prefillMs: prefillMs))
             } catch {
                 try? responses.send(.failed("\(error)"))
@@ -652,7 +677,7 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
         case .route(let task):
             do {
                 guard let engine else { throw SkyfallError("engine not loaded") }
-                let decision = try routeOn(engine: engine, base: &routerBase, baseKey: &routerKey, appName: routerAppName, summary: routerSummary, task: task)
+                let decision = try routeOn(engine: engine, base: &routerBase, baseKey: &routerKey, useLetters: &routerUseLetters, appName: routerAppName, summary: routerSummary, task: task)
                 try? responses.send(.routed(decision))
             } catch {
                 try? responses.send(.failed("\(error)"))
@@ -690,9 +715,11 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
     // done up front and is idempotent; the engine goes last.
     base?.delete()
     shuffledBase?.delete()
+    shortcutBase?.delete()
     routerBase?.delete()
     base = nil
     shuffledBase = nil
+    shortcutBase = nil
     routerBase = nil
     engine = nil
     requests.close()
@@ -700,12 +727,31 @@ private func inferenceLoop(model: URL, libPath: URL, dispatchDir: URL, requests:
     done.signal()
 }
 
-/// Prefill the element-list prefix into the cached base session; a repeat of
-/// the same element list is free (0.0 ms).
-private func prepareBase(engine: Engine, base: inout Session?, baseKey: inout String?, elements: [ModelElement]) throws -> Double {
-    let (_, candidates) = selection(elements, task: "", shortlist: nil)
+/// Compute the prefix cache key, formatted prompt lines, and candidate
+/// selection shared by `prepare*` and `decide*`. When `shortlist` is `nil`,
+/// `task` is ignored so the full-tree prefix is reusable across tasks; when
+/// `shortlist` is non-nil, both prepare and decide key on the exact shortlisted
+/// candidates so scoring never runs against a mismatched prefix.
+func preparedSelection(
+    _ elements: [ModelElement],
+    task: String,
+    shortlist: Int?
+) -> (key: String, lines: String, indices: [Int], candidates: [(id: String, role: String, label: String)]) {
+    let effectiveTask = shortlist == nil ? "" : task
+    let (indices, candidates) = selection(elements, task: effectiveTask, shortlist: shortlist)
     let lines = prefixLines(candidates)
     let key = cacheKey(lines)
+    return (key, lines, indices, candidates)
+}
+
+/// Ensure `base` holds the KV cache for `(key, lines)`, returning 0.0 ms on hit.
+private func preparePrefix(
+    engine: Engine,
+    base: inout Session?,
+    baseKey: inout String?,
+    key: String,
+    lines: String
+) throws -> Double {
     if base != nil, baseKey == key {
         return 0.0
     }
@@ -719,43 +765,52 @@ private func prepareBase(engine: Engine, base: inout Session?, baseKey: inout St
     return elapsedMs(started)
 }
 
+/// Prefill the element-list prefix into the cached base session; a repeat of
+/// the same element list is free (0.0 ms).
+private func prepareBase(
+    engine: Engine,
+    base: inout Session?,
+    baseKey: inout String?,
+    elements: [ModelElement],
+    task: String = "",
+    shortlist: Int? = nil
+) throws -> Double {
+    let prepared = preparedSelection(elements, task: task, shortlist: shortlist)
+    return try preparePrefix(engine: engine, base: &base, baseKey: &baseKey, key: prepared.key, lines: prepared.lines)
+}
+
 /// Clone the prepared base, prefill the task suffix, and score every element
 /// id plus `none` in one call.
 private func decideOn(engine: Engine, base: inout Session?, baseKey: inout String?, elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
-    let prefillMs = try prepareBase(engine: engine, base: &base, baseKey: &baseKey, elements: elements)
-    let (indices, candidates) = selection(elements, task: task, shortlist: shortlist)
+    let prepared = preparedSelection(elements, task: task, shortlist: shortlist)
+    let prefillMs = try preparePrefix(engine: engine, base: &base, baseKey: &baseKey, key: prepared.key, lines: prepared.lines)
     let suffix = suffixText(task)
     let started = DispatchTime.now()
     guard let base else { throw SkyfallError("base session missing after prepare") }
     let session = try base.clone()
     do {
         try session.prefill(suffix)
-        var targets = candidates.map { $0.id }
+        var targets = prepared.candidates.map { $0.id }
         targets.append("none")
         let scores = try session.score(targets: targets)
         let (best, p) = softmaxBest(scores)
-        let index: Int? = best + 1 == scores.count ? nil : indices[best]
+        let index: Int? = best + 1 == scores.count ? nil : prepared.indices[best]
         return ModelDecision(index: index, p: p, prefillMs: prefillMs, decideMs: elapsedMs(started))
     }
 }
 
 /// Prefill the shuffled-tree prefix: the same elements in the deterministic
 /// shuffle order, so the consistency check never repeats a prefill.
-private func prepareShuffledBase(engine: Engine, base: inout Session?, baseKey: inout String?, elements: [ModelElement]) throws -> Double {
-    let (_, candidates) = selection(shuffledModelElements(elements), task: "", shortlist: nil)
-    let lines = prefixLines(candidates)
-    let key = cacheKey(lines)
-    if base != nil, baseKey == key {
-        return 0.0
-    }
-    let started = DispatchTime.now()
-    let session = try engine.createSession(
-        SessionConfig(applyPromptTemplate: false, maxOutputTokens: 1, topK: 1, temperature: 0.0)
-    )
-    try session.prefill(prefixText(lines))
-    base = session
-    baseKey = key
-    return elapsedMs(started)
+private func prepareShuffledBase(
+    engine: Engine,
+    base: inout Session?,
+    baseKey: inout String?,
+    elements: [ModelElement],
+    task: String = "",
+    shortlist: Int? = nil
+) throws -> Double {
+    let prepared = preparedSelection(shuffledModelElements(elements), task: task, shortlist: shortlist)
+    return try preparePrefix(engine: engine, base: &base, baseKey: &baseKey, key: prepared.key, lines: prepared.lines)
 }
 
 /// The element decision against the shuffled tree: the index maps back to
@@ -763,15 +818,15 @@ private func prepareShuffledBase(engine: Engine, base: inout Session?, baseKey: 
 private func decideShuffledOn(engine: Engine, base: inout Session?, baseKey: inout String?, elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
     let permutation = shufflePermutation(elements)
     let shuffled = permutation.map { elements[$0] }
-    let prefillMs = try prepareShuffledBase(engine: engine, base: &base, baseKey: &baseKey, elements: elements)
-    let (indices, candidates) = selection(shuffled, task: task, shortlist: shortlist)
+    let prepared = preparedSelection(shuffled, task: task, shortlist: shortlist)
+    let prefillMs = try preparePrefix(engine: engine, base: &base, baseKey: &baseKey, key: prepared.key, lines: prepared.lines)
     let suffix = suffixText(task)
     let started = DispatchTime.now()
     guard let base else { throw SkyfallError("base session missing after prepare") }
     let session = try base.clone()
     do {
         try session.prefill(suffix)
-        var targets = candidates.map { $0.id }
+        var targets = prepared.candidates.map { $0.id }
         targets.append("none")
         let scores = try session.score(targets: targets)
         let (best, p) = softmaxBest(scores)
@@ -779,7 +834,7 @@ private func decideShuffledOn(engine: Engine, base: inout Session?, baseKey: ino
         if best + 1 == scores.count {
             index = nil
         } else {
-            index = permutation[indices[best]]
+            index = permutation[prepared.indices[best]]
         }
         return ModelDecision(index: index, p: p, prefillMs: prefillMs, decideMs: elapsedMs(started))
     }
@@ -803,11 +858,11 @@ private func prepareRouterBase(engine: Engine, base: inout Session?, baseKey: in
 }
 
 /// Clone the router base, prefill the request, and score every route label.
-private func routeOn(engine: Engine, base: inout Session?, baseKey: inout String?, appName: String?, summary: String, task: String) throws -> RouteDecision {
+private func routeOn(engine: Engine, base: inout Session?, baseKey: inout String?, useLetters: inout Bool, appName: String?, summary: String, task: String) throws -> RouteDecision {
     // Text scoring wants single-token targets: the route words usually are,
     // but a word the tokenizer splits fails the whole scoring call, so a
-    // failed word round rebuilds the base on the single-letter labels.
-    var useLetters = !routeTargetsValid(routerTargets(useLetters: false))
+    // failed word round switches `useLetters` to true permanently for this
+    // engine and rebuilds the base on the single-letter labels once.
     while true {
         let prefillMs = try prepareRouterBase(
             engine: engine, base: &base, baseKey: &baseKey, appName: appName, summary: summary, useLetters: useLetters
@@ -854,6 +909,57 @@ private func routeOn(engine: Engine, base: inout Session?, baseKey: inout String
         }
     }
 
+/// Accumulates streamed text chunks in `O(chunk)` time instead of re-trimming
+/// the entire reply on every chunk. Leading whitespace/newlines are skipped
+/// once; trailing whitespace/newlines wait in `pendingWhitespace` and only
+/// flush into `text` if a later non-whitespace scalar arrives.
+struct StreamingTrimBuffer {
+    private static let trimmedScalars = CharacterSet.whitespacesAndNewlines
+
+    /// Current trimmed reply (never starts or ends with whitespace/newlines).
+    private(set) var text = ""
+    private var pendingWhitespace = ""
+    private var started = false
+
+    /// Append `chunk`; returns the updated `text` when visible content grew,
+    /// or `nil` if the trimmed reply is unchanged.
+    mutating func append(_ chunk: String) -> String? {
+        guard !chunk.isEmpty else { return nil }
+        var didGrow = false
+        let scalars = chunk.unicodeScalars
+        if !started {
+            guard let firstNonWS = scalars.firstIndex(where: { !Self.trimmedScalars.contains($0) }) else {
+                return nil
+            }
+            started = true
+            appendStarted(scalars[firstNonWS...], didGrow: &didGrow)
+        } else {
+            appendStarted(scalars[...], didGrow: &didGrow)
+        }
+        return didGrow ? text : nil
+    }
+
+    private mutating func appendStarted(
+        _ scalars: String.UnicodeScalarView.SubSequence,
+        didGrow: inout Bool
+    ) {
+        if let lastNonWS = scalars.lastIndex(where: { !Self.trimmedScalars.contains($0) }) {
+            if !pendingWhitespace.isEmpty {
+                text.append(pendingWhitespace)
+                pendingWhitespace.removeAll(keepingCapacity: true)
+            }
+            let contentEnd = scalars.index(after: lastNonWS)
+            text.unicodeScalars.append(contentsOf: scalars[..<contentEnd])
+            if contentEnd < scalars.endIndex {
+                pendingWhitespace.unicodeScalars.append(contentsOf: scalars[contentEnd...])
+            }
+            didGrow = true
+        } else {
+            pendingWhitespace.unicodeScalars.append(contentsOf: scalars)
+        }
+    }
+}
+
 /// One conversation turn: the trimmed reply and the time to its first text.
 private func converse(
     engine: Engine, message: String, maxTokens: Int32, progress: ReplyProgress? = nil
@@ -861,23 +967,23 @@ private func converse(
     let conversation = try engine.createConversation(maxOutputTokens: maxTokens)
     let started = DispatchTime.now()
     var firstTokenMs: Double?
-    var raw = ""
-    var reply = ""
+    var buffer = StreamingTrimBuffer()
     var failure: Error?
     try conversation.sendStream(message: message, context: "{}", maxOutputTokens: maxTokens) { chunk in
+        guard failure == nil else { return }
+        let piece: String
         do {
-            raw += try textFromMessage(chunk)
+            piece = try textFromMessage(chunk)
         } catch {
-            failure = failure ?? error
+            failure = error
+            return
         }
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text != reply, failure == nil else { return }
-        reply = text
+        guard let text = buffer.append(piece) else { return }
         if firstTokenMs == nil { firstTokenMs = elapsedMs(started) }
         progress?(text)
     }
     if let failure { throw failure }
-    return AnswerResult(text: reply, firstTokenMs: firstTokenMs ?? 0, totalMs: elapsedMs(started))
+    return AnswerResult(text: buffer.text, firstTokenMs: firstTokenMs ?? 0, totalMs: elapsedMs(started))
 }
 
 /// One free-form generation: greedy, capped at `maxTokens`.
@@ -916,11 +1022,31 @@ public final class FfiModel: Model {
     /// One request and its reply at a time: replies carry no id, so two
     /// callers at once could take each other's.
     private let exchange = NSRecursiveLock()
+    private let callCountLock = NSLock()
+    private var callCountValue: Int = 0
     private var loaded = false
     private var loadMsValue: Double = 0.0
 
     public var name: String { "ffi" }
     public var loadMs: Double { loadMsValue }
+
+    public var recordedCallCount: Int {
+        callCountLock.lock()
+        defer { callCountLock.unlock() }
+        return callCountValue
+    }
+
+    public func resetRecordedCallCount() {
+        callCountLock.lock()
+        defer { callCountLock.unlock() }
+        callCountValue = 0
+    }
+
+    private func recordCall() {
+        callCountLock.lock()
+        defer { callCountLock.unlock() }
+        callCountValue += 1
+    }
 
     public init(model: URL, libOverride: URL?, dispatchOverride: URL?) throws {
         guard FileManager.default.fileExists(atPath: model.path) else {
@@ -996,6 +1122,7 @@ public final class FfiModel: Model {
 
     public func decide(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         _ = try ensureReady()
+        recordCall()
         switch try request(.decide(elements, task: task, shortlist: shortlist)) {
         case .decided(let decision): return decision
         case .failed(let error): throw SkyfallError(error)
@@ -1005,6 +1132,7 @@ public final class FfiModel: Model {
 
     public func ground(image: URL, target: String) throws -> GroundPoint {
         _ = try ensureReady()
+        recordCall()
         switch try request(.ground(image, target: target)) {
         case .grounded(let point): return point
         case .failed(let error): throw SkyfallError(error)
@@ -1023,7 +1151,18 @@ public final class FfiModel: Model {
 
     public func decideShuffled(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
         _ = try ensureReady()
+        recordCall()
         switch try request(.decideShuffled(elements, task: task, shortlist: shortlist)) {
+        case .decided(let decision): return decision
+        case .failed(let error): throw SkyfallError(error)
+        default: throw SkyfallError("unexpected FFI response")
+        }
+    }
+
+    public func decideShortcuts(_ elements: [ModelElement], task: String, shortlist: Int?) throws -> ModelDecision {
+        _ = try ensureReady()
+        recordCall()
+        switch try request(.decideShortcuts(elements, task: task, shortlist: shortlist)) {
         case .decided(let decision): return decision
         case .failed(let error): throw SkyfallError(error)
         default: throw SkyfallError("unexpected FFI response")
@@ -1041,6 +1180,7 @@ public final class FfiModel: Model {
 
     public func route(_ task: String) throws -> RouteDecision {
         _ = try ensureReady()
+        recordCall()
         switch try request(.route(task)) {
         case .routed(let decision): return decision
         case .failed(let error): throw SkyfallError(error)
@@ -1054,6 +1194,7 @@ public final class FfiModel: Model {
 
     public func generate(_ prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String {
         _ = try ensureReady()
+        recordCall()
         switch try request(.generate(prompt, maxTokens: maxTokens, progress: progress)) {
         case .generated(let text): return text
         case .failed(let error): throw SkyfallError(error)
@@ -1067,6 +1208,7 @@ public final class FfiModel: Model {
 
     public func answer(image: URL, question: String, progress: ReplyProgress?) throws -> AnswerResult {
         _ = try ensureReady()
+        recordCall()
         switch try request(.answer(image, question: question, progress: progress)) {
         case .answered(let result): return result
         case .failed(let error): throw SkyfallError(error)
@@ -1157,5 +1299,9 @@ public func resolveDispatchDir(override: URL?) throws -> URL {
     throw SkyfallError(
         "Apple Core AI dispatch library not found: \(defaultPath.appendingPathComponent(DISPATCH_DYLIB_NAME).path) (pass --dispatch-dir or set SKYFALL_DISPATCH_LIB_DIR)"
     )
+}
+
+func packCStringsForEngine(_ targets: [String]) -> (buffer: [CChar], offsets: [Int]) {
+    packCStrings(targets)
 }
 
