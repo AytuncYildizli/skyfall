@@ -8,7 +8,7 @@ import SkyfallSession
 //
 // Every view reads a SessionSnapshot value, so the live app (folding events
 // into a snapshot) and the ImageRenderer snapshot harness (bench/gui/) drive
-// the exact same views. System materials, semantic colors and styles only:
+// the exact same views. Glass, semantic colors and styles only:
 // green for completed steps, red for stop and errors, accent for the current
 // step, progress and the pointer preview.
 // ---------------------------------------------------------------------------
@@ -98,9 +98,7 @@ public struct SkyfallBarView: View {
     public var body: some View {
         if isExpanded {
             content(mark: icon())
-                .panelSurface()
-                .clipShape(RoundedRectangle(cornerRadius: BarMorph.cornerRadius, style: .continuous))
-                .overlay { BarMorph.outline }
+                .panelSurface(cornerRadius: BarMorph.cornerRadius)
         } else {
             SkyfallOrbView(state: snapshot.state)
                 .onTapGesture(count: 2, perform: onResetPosition)
@@ -253,11 +251,6 @@ struct BarMorph: View, Animatable {
         set { progress = newValue }
     }
 
-    static var outline: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-    }
-
     private var amount: CGFloat { min(1, max(0, progress)) }
 
     private func between(_ folded: CGFloat, _ unfolded: CGFloat) -> CGFloat {
@@ -285,9 +278,7 @@ struct BarMorph: View, Animatable {
             if amount > 0.001 {
                 Color.clear
                     .frame(width: surface.width, height: surface.height)
-                    .panelSurface()
-                    .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
-                    .overlay { Self.outline }
+                    .panelSurface(cornerRadius: Self.cornerRadius)
                     .offset(x: surface.minX, y: surface.minY)
 
                 bar.content(mark: Color.clear.frame(width: Self.markSide, height: Self.markSide))
@@ -587,12 +578,7 @@ public struct SkyfallCardView: View {
         .padding(.top, 16)
         .padding(.bottom, 12)
         .frame(width: 600)
-        .panelSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-        }
+        .panelSurface(cornerRadius: 20)
         .overlay(alignment: .bottom) {
             // The arrow pointing down at the bar.
             CardArrow()
@@ -625,7 +611,14 @@ private struct MicTileView: View {
 }
 
 private struct CardArrow: View {
+    @Environment(\.skyfallSnapshotSurface) private var snapshotSurface
+
     var body: some View {
+        // The live panel ends at the card's edge, which would leave a sliver.
+        if snapshotSurface { arrow }
+    }
+
+    private var arrow: some View {
         CardArrowShape()
             .frame(width: 14, height: 7)
             .background(PanelFill().clipShape(CardArrowShape()))
@@ -1340,13 +1333,7 @@ private struct SkyfallNotificationBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: 460)
-        .panelSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+        .panelSurface(cornerRadius: 16)
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : -14)
         .onAppear {
@@ -1494,10 +1481,12 @@ private enum Contrast {
     static var separatorLineWidth: CGFloat { enabled ? 1.0 : 0.5 }
 }
 
-/// The panel surface: a system material, solid window background under
-/// Reduce Transparency, or (snapshot mode only) the translucent fill that
-/// stands in for the material in ImageRenderer.
+/// The panel surface: Liquid Glass with a wash of white in Light and black in
+/// Dark over it, so what is behind shows faintly and the text stays readable.
+/// A solid window background under Reduce Transparency; in snapshot mode the
+/// translucent fill that stands in for the glass in ImageRenderer.
 private struct PanelSurface: View {
+    var cornerRadius: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.skyfallReduceTransparency) private var overrideReduceTransparency
     @Environment(\.skyfallSnapshotSurface) private var snapshotSurface
@@ -1505,34 +1494,43 @@ private struct PanelSurface: View {
 
     private var reduceTransparency: Bool { systemReduceTransparency || overrideReduceTransparency }
 
+    /// How much of the wash covers the glass.
+    private static let wash = 0.4
+
     var body: some View {
-        Group {
-            if reduceTransparency {
-                Color(nsColor: .windowBackgroundColor)
-            } else if snapshotSurface {
-                Rectangle().fill(PanelSurface.snapshotFill(colorScheme: colorScheme))
-            } else {
-                Rectangle().fill(.thickMaterial)
-            }
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if reduceTransparency {
+            shape.fill(Color(nsColor: .windowBackgroundColor)).overlay { outline(shape) }
+        } else if snapshotSurface {
+            shape.fill(PanelSurface.snapshotFill(colorScheme: colorScheme)).overlay { outline(shape) }
+        } else {
+            shape.fill((colorScheme == .dark ? Color.black : .white).opacity(Self.wash))
+                .background { Color.clear.glassEffect(.regular, in: shape) }
+                // The glass lights its own edge.
+                .overlay { if Contrast.enabled { outline(shape) } }
+                // Nothing of the glass outside the shape: the panel would cut it off.
+                .clipShape(shape)
         }
     }
 
-    /// White ~85% in Light, dark ~80% in Dark: the material's look without a
-    /// window to blur.
+    private func outline(_ shape: RoundedRectangle) -> some View {
+        shape.strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+    }
+
+    /// White ~85% in Light, dark ~80% in Dark: the look without a window to blur.
     static func snapshotFill(colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color(white: 0.13).opacity(0.80) : Color.white.opacity(0.85)
     }
 }
 
 extension View {
-    /// Material-or-solid background honoring Reduce Transparency.
-    func panelSurface() -> some View {
-        background(PanelSurface())
+    /// Glass, or a solid background under Reduce Transparency.
+    func panelSurface(cornerRadius: CGFloat) -> some View {
+        background { PanelSurface(cornerRadius: cornerRadius) }
     }
 }
 
-/// The same surface as a fill, for shapes (the card arrow, label chips, the
-/// orb) that clip a panel-material background.
+/// A material fill for small shapes (the card arrow, label chips, keys) that clip a panel-material background.
 struct PanelFill: View {
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.skyfallReduceTransparency) private var overrideReduceTransparency

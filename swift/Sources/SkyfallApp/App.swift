@@ -567,12 +567,7 @@ final class RequestFieldController {
 
 struct FieldBackdrop: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(.regularMaterial)
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.separator, lineWidth: 0.5)
-            }
+        Color.clear.panelSurface(cornerRadius: 14)
     }
 }
 

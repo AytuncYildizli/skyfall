@@ -28,7 +28,7 @@ import Testing
     }
 
     private func cornerAlphas(_ view: some View) throws -> [UInt8] {
-        let renderer = ImageRenderer(content: view)
+        let renderer = ImageRenderer(content: view.environment(\.skyfallSnapshotSurface, true))
         renderer.scale = 2
         let image = try #require(renderer.cgImage)
         let width = image.width, height = image.height
