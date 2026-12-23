@@ -80,6 +80,43 @@ import Testing
         #expect(statuses(harness).last == "Done")
     }
 
+    @Test(
+        "A spoken stop ends a running request, as the recognizer writes it",
+        arguments: ["stop", "Stop.", "Wait.", "Wait,", "Cancel.", "Stop it.", "No, stop!", "Stop, stop, stop.", "Hold on.", "Never mind."]
+    )
+    func spokenStopEndsRequest(_ spoken: String) async throws {
+        let (harness, _) = try harness(payload: "Fresh milk")
+        harness.driver.submitRequest("Make me a note that says fresh milk")
+        harness.driver.processDecodedFinal(spoken, decodeMs: 0, started: 0)
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("A spoken stop between two steps keeps the next one from running")
+    func spokenStopBetweenSteps() async throws {
+        let (harness, _) = try harness(payload: "Fresh milk")
+        // Said right after the first click, before the next step is planned.
+        harness.driver.liveEventPostedHook = { [unowned harness] _, _, _ in
+            harness.driver.processDecodedFinal("Stop.", decodeMs: 0, started: 0)
+        }
+        harness.driver.submitRequest("Make me a note that says fresh milk")
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(harness.poster.events.contains("mouseDown 140,110"))
+        #expect(texts(harness).isEmpty)
+    }
+
+    @Test(
+        "Words that only contain a stop word do not stop",
+        arguments: ["Stop the music.", "Don\u{2019}t stop.", "Cancel the meeting with Dana.", "Wait for the page to load.", "No.", "It.", ""]
+    )
+    func otherWordsDoNotStop(_ spoken: String) {
+        #expect(!RequestGate.isStop(spoken))
+    }
+
     @Test("A planned step can open another app")
     func opensAnApp() async throws {
         let (harness, _) = try harness()

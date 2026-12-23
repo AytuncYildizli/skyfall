@@ -1343,9 +1343,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 return
             }
         }
-        // Barge-in stop words (round 6's three): stop or wait. SkyfallCore
-        // has its own internal STOP_WORDS for rule matching; qualify.
-        if SkyfallVoice.STOP_WORDS.contains(trimmed.lowercased()) {
+        // Barge-in: "stop" ends whatever is running.
+        if RequestGate.isStop(trimmed) {
             cancelCurrentRequest()
             // A stop word can arrive with no request in flight (barge-in
             // before any submit): seal here or the timeline never closes.

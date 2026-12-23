@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Fix (voice):** saying "stop", "wait" or "cancel" while Skyfall was working was
+  usually ignored, because the speech engine writes "Stop." with a full stop. It
+  now stops, also for "stop it", "no, stop", "hold on" and "never mind".
+
 ## 0.2.7 — 2026-12-23
 
 - **Fix (closing):** "close this tab please", "close that tab" and "close this
