@@ -443,6 +443,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Returns when Skyfall's cursor shows at the start of a drawing: nothing
     /// is drawn by a pointer that looks like the person's own.
     public var dragCursorShown: (@Sendable (CGPoint) async -> Void)?
+    /// Before a step of an agent: the app's own text field gives the keyboard
+    /// back. Later it would get in the way of the step, or get its keys.
+    public var willStartAgentStep: (@Sendable () async -> Void)?
     /// Tests: fixed target chip instead of reading the frontmost app.
     public var targetOverride: TargetInfo?
     /// Tests: the request before this one, instead of the recorded decision.
@@ -2082,6 +2085,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             fail(active, Self.liveTapUnavailableMessage)
             return
         }
+        await willStartAgentStep?()
         let generation: Int = active.withLock {
             $0.plan = agent.plan
             $0.target = target
@@ -3236,6 +3240,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 )
             }
         }
+    }
+
+    /// The browser an agent's address was opened in, when another app is in
+    /// front all the same.
+    func browserBehind(_ target: TargetInfo, after action: PlannedAction?) -> (pid: pid_t, name: String)? {
+        guard let action, let pid = browserPid(for: action), pid != target.pid else { return nil }
+        return (pid, NSRunningApplication(processIdentifier: pid)?.localizedName ?? "the browser")
     }
 
     /// The running browser an address opens in; nil for other steps.

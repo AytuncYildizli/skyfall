@@ -514,6 +514,24 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         #expect(shown.points.last == CGPoint(x: 110, y: 132))
     }
 
+    @Test("The text field gives the keyboard back before a step, not during it")
+    func keyboardFirst() async throws {
+        let setup = try Setup(AgentSettings(isOn: true, asksForEachApp: false))
+        setup.harness.enableLive()
+        let id = try await setup.id("Name Field")
+        let driver = setup.harness.driver
+        let poster = setup.harness.poster
+        let postedBefore = Shown()
+        driver.willStartAgentStep = { [weak driver] in
+            postedBefore.add(CGPoint(x: poster.events.count, y: 0))
+            driver?.keyboardReturns(withinMs: 50)
+        }
+        setup.relay.receive(call(1, "click", "{\"id\":\"\(id)\"}"))
+        #expect(try await !setup.lines.answer(1).isError)
+        #expect(postedBefore.points == [.zero])
+        #expect(!poster.events.isEmpty)
+    }
+
     private final class Shown: @unchecked Sendable {
         private let lock = NSLock()
         private var all: [CGPoint] = []

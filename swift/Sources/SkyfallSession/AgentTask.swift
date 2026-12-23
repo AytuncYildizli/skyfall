@@ -230,6 +230,11 @@ extension RealSession {
                 reply.text += "\n" + place
                 agent.memory.place = .init(pid: target.pid, app: target.appName)
             }
+            if !reply.isError, let browser = browserBehind(target, after: agent.plan.first) {
+                reply.text += "\nThe page is in \(browser.name), which is not in front: `open` \(browser.name) before you go on."
+                // A key meant for the page must not go to the other app.
+                agent.memory.place = .init(pid: browser.pid, app: browser.name)
+            }
             return reply
         } onCancel: {
             agent.stopped = true

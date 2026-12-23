@@ -31,6 +31,8 @@
 - **History says what you confirmed:** a step you approved shows whether it was by click
   or by a yes.
 - **Fix:** VoiceOver finds the Confirm and Allow buttons. They still need a real click.
+- **Fix:** with the typing field open, a page an agent opened could go straight back
+  behind the app that was in front before.
 - **Fix:** "type amazon.com in the search field and press Return" typed and then
   stopped. A key asked for after another step is now pressed.
 - **Fix:** pressing Tab was shown as "T".

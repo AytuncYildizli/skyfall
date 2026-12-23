@@ -726,10 +726,18 @@ final class RequestFieldController: NSObject, NSTextFieldDelegate {
         isShown = false
         panel.orderOut(nil)
         if hadKeyboard {
-            previousFrontmost?.activate()
+            // Not when another app has come to the front meanwhile, as a
+            // browser does with a page: this would put it back behind.
+            if Self.takesKeyboardBack(previousFrontmost, front: NSWorkspace.shared.frontmostApplication) {
+                previousFrontmost?.activate()
+            }
             keyboardReturns?()
         }
         previousFrontmost = nil
+    }
+
+    static func takesKeyboardBack(_ previous: NSRunningApplication?, front: NSRunningApplication?) -> Bool {
+        previous != nil && previous == front
     }
 
     /// Keep the field on the bar while the HUD moves.
@@ -1153,6 +1161,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Session
 
+    /// Someone who asked for the field over the request keeps it: that request
+    /// is paused.
+    private func giveKeyboardBack() {
+        if field.isKey, !typing.overRequest { field.hide() }
+    }
+
     /// Put the cursor at `start` and wait until it is on screen, for a second
     /// at most: a cursor that cannot be shown must not hold up the work.
     private func showDrawingCursor(at start: CGPoint) async {
@@ -1204,6 +1218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.panels.ripple(at: point)
                 }
             }
+            real.willStartAgentStep = { [weak self] in await self?.giveKeyboardBack() }
             real.dragCursorShown = { [weak self] start in await self?.showDrawingCursor(at: start) }
             real.dragFeedback = { [weak self] point in
                 // The main queue keeps the order.
