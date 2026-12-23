@@ -75,6 +75,11 @@ public struct SkyfallBarView: View {
     public var onResetPosition: () -> Void = {}
     /// Toggle microphone mute/unmute.
     public var onToggleMic: () -> Void = {}
+    /// A request is being typed: the status line makes room for the field,
+    /// which RequestFieldController lays over it.
+    var typing = false
+    /// A click on the folded bar: type a request.
+    var onType: () -> Void = {}
 
     public init(
         snapshot: SessionSnapshot,
@@ -92,7 +97,10 @@ public struct SkyfallBarView: View {
 
     /// The bar has something to show; otherwise it folds to the orb.
     var isExpanded: Bool {
-        snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere
+        // On but not listening yet: starting. Folding for that moment would
+        // only flicker.
+        typing || snapshot.isActive() || snapshot.state == .listening || snapshot.micEnabled
+            || snapshot.policy.actsEverywhere
     }
 
     public var body: some View {
@@ -116,27 +124,48 @@ public struct SkyfallBarView: View {
             folded: folded,
             side: side
         )
-        .onTapGesture(count: 2, perform: onResetPosition)
-        .help("Drag to move. Double-click to reset position.")
+        // The folded bar opens on the first click; waiting for a second one
+        // would make it feel slow.
+        .onTapGesture(count: folded ? 1 : 2, perform: folded ? onType : onResetPosition)
+        .help(folded ? "Click to type a request. Drag to move." : "Drag to move. Double-click to reset position.")
+        .accessibilityAddTraits(folded ? .isButton : [])
+        .accessibilityAction { if folded { onType() } }
+    }
+
+    /// The microphone is off and no request is running.
+    private var canType: Bool {
+        typing || (!snapshot.micEnabled && (snapshot.response != nil || !snapshot.isActive()))
     }
 
     /// Everything on the bar, without its surface.
     func content(mark: some View) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: BarMorph.spacing) {
             mark
 
-            Divider().frame(height: 30)
+            Divider().frame(width: 1, height: 30)
 
             // Status line + thin progress bar (only during an active request).
-            VStack(alignment: .leading, spacing: 5) {
-                statusLine
-                let isDone = snapshot.response != nil || snapshot.statusText == "Done"
-                if !isDone, snapshot.progress != nil {
-                    ProgressBarView(progress: snapshot.progress)
-                        .frame(width: 240, height: 3)
+            Group {
+                if typing {
+                    Color.clear.frame(width: BarMorph.statusWidth)
+                } else {
+                    VStack(alignment: .leading, spacing: 5) {
+                        statusLine
+                        let isDone = snapshot.response != nil || snapshot.statusText == "Done"
+                        if !isDone, snapshot.progress != nil {
+                            ProgressBarView(progress: snapshot.progress)
+                                .frame(width: 240, height: 3)
+                        }
+                    }
+                    .frame(minWidth: BarMorph.statusWidth, alignment: .leading)
                 }
             }
-            .frame(minWidth: 250, alignment: .leading)
+            .frame(height: 32)
+            .contentShape(Rectangle())
+            // The field is only as high as its text; around it, and on what
+            // is said while the microphone is off, a click means typing too.
+            .onTapGesture(perform: onType)
+            .allowsHitTesting(canType)
 
             Spacer(minLength: 4)
 
@@ -198,13 +227,17 @@ public struct SkyfallBarView: View {
             if snapshot.state == .acting || snapshot.state == .stopping {
                 SpinnerView()
             }
-            Text(snapshot.statusText ?? DefaultStatus.text(for: snapshot.state))
+            Text(snapshot.statusText ?? DefaultStatus.text(for: shownState))
                 .font(.callout)
                 .foregroundStyle(snapshot.statusIsError ? Color.red : .primary)
                 .lineLimit(1)
         }
         .accessibilityElement()
-        .accessibilityLabel(snapshot.statusText ?? DefaultStatus.text(for: snapshot.state))
+        .accessibilityLabel(snapshot.statusText ?? DefaultStatus.text(for: shownState))
+    }
+
+    private var shownState: SessionState {
+        snapshot.state == .micMuted && snapshot.micEnabled ? .listening : snapshot.state
     }
 
     static func timerString(_ elapsed: TimeInterval) -> String {
@@ -278,6 +311,10 @@ struct BarMorph: View, Animatable {
     static let orbSide: CGFloat = 44
     static let markSide: CGFloat = 30
     static let padding: CGFloat = 16
+    static let spacing: CGFloat = 14
+    static let statusWidth: CGFloat = 250
+    /// Where the status line starts: after the mark and the one-point divider.
+    static let statusX = padding + markSide + spacing + 1 + spacing
     /// Half the orb, so the same corners make the orb's circle.
     static let cornerRadius: CGFloat = 22
 

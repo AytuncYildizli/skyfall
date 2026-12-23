@@ -142,7 +142,10 @@ the card has a Stop button, and Undo when the last action can be undone.
 
 The bar and the card never take focus: showing, updating and clicking keeps
 the user's frontmost app frontmost, and Skyfall never appears in its own screen
-captures. A typed request field becomes key only while the user is typing. The
+captures. Muting the microphone, clicking the folded orb or "Type a request…"
+turns the bar's status line into a text field, which becomes key only while the
+user is typing; Esc folds the bar, and turning the microphone on goes back to
+listening. The
 target chip names the frontmost app and window with the request; its thumbnail
 is captured off the request path and arrives as an update. Skyfall is an
 accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,

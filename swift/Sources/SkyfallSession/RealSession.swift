@@ -702,6 +702,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     public func setMicEnabled(_ enabled: Bool) {
+        setMicEnabled(enabled, keepingQuestion: false)
+    }
+
+    /// Off while a request is typed. A question Skyfall asked stays open: the
+    /// typed text may be its answer.
+    public func muteForTyping() {
+        setMicEnabled(false, keepingQuestion: true)
+    }
+
+    private func setMicEnabled(_ enabled: Bool, keepingQuestion: Bool) {
         withLock { micEnabled = enabled }
         if enabled {
             Task { await startMic() }
@@ -724,7 +734,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 speculativeJob?.task.cancel()
                 speculativeJob = nil
                 heldFragment = nil
-                clearQuestionLocked()
+                if !keepingQuestion { clearQuestionLocked() }
             }
             send(.inputLevel(0))
             send(.state(.micMuted))

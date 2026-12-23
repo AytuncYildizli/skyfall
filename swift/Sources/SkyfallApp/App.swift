@@ -341,6 +341,8 @@ final class PanelController {
         rippleStore.addRipple(at: point)
     }
 
+    var isBarUnfolded: Bool { barExpanded && barPanel.isVisible }
+
     var hasCustomHUDPosition: Bool { hudOffset != nil }
 
     func resetHUDPosition() {
@@ -500,118 +502,156 @@ final class PanelController {
 
 // MARK: - Request field
 
-/// The typed-request field: the one panel that may become key. Opened with
-/// the menu item (or a global shortcut); Esc closes it and returns focus to
-/// the app that was frontmost; Enter submits.
-@MainActor
-final class RequestFieldController {
-    private let panel: RequestFieldPanel
-    private let shadow: ShadowPanel<PanelShadowBackdrop>
-    private let field: NSTextField
-    private var previousFrontmost: NSRunningApplication?
-    private var localMonitor: Any?
+/// Typing instead of speaking: the microphone is off and the bar offers a text
+/// field where its status line was. It stays that way until Esc folds the bar
+/// or the microphone goes on.
+struct TypingMode {
+    var isOn = false
+    /// The person asked for the field while the last result was still showing.
+    var asked = false
+    /// Handed over; the session has not reported the request yet.
+    var sent = false
 
-    /// Submit the typed text.
-    var submit: ((String) -> Void)?
-
-    init() {
-        field = NSTextField(frame: NSRect(x: 14, y: 12, width: 372, height: 24))
-        field.placeholderString = "Type a request…"
-        field.font = .systemFont(ofSize: 13)
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-
-        let host = NSHostingView(rootView: FieldBackdrop())
-        host.frame = NSRect(x: 0, y: 0, width: 400, height: 48)
-        field.frame.origin = NSPoint(x: 14, y: 12)
-        host.addSubview(field)
-        panel = RequestFieldPanel(content: host)
-        shadow = ShadowPanel(
-            behind: panel, allowCapture: false, content: PanelShadowBackdrop(cornerRadius: 14)
-        )
-
-        // Target/action last: assigning `self` as the target escapes it,
-        // which needs every stored property initialized first.
-        field.target = self
-        field.action = #selector(submitPressed)
+    /// The session refused the request, or has nothing to run it: the field
+    /// comes back, also over a result that still shows.
+    mutating func requestDidNotStart() {
+        sent = false
+        asked = true
     }
 
-    func open(above panelController: PanelController) {
-        if panel.isVisible {
-            // Already open: only take the keyboard back.
-            focusField()
-            return
-        }
-        previousFrontmost = NSWorkspace.shared.frontmostApplication
-        place(above: panelController)
-        // A non-activating panel can become key without activating the app:
-        // the field takes key status, Finder stays frontmost.
-        panel.orderFrontRegardless()
-        focusField()
-
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isVisible else { return event }
-            switch event.keyCode {
-            case 53: // Esc: close, return focus.
-                self.close()
-                return nil
-            case 36, 76: // Enter: submit.
-                self.submitPressed()
-                return nil
-            default:
-                return event
-            }
-        }
-    }
-
-    func close() {
-        panel.orderOut(nil)
-        if let monitor = localMonitor {
-            NSEvent.removeMonitor(monitor)
-            localMonitor = nil
-        }
-        previousFrontmost?.activate()
-        previousFrontmost = nil
-    }
-
-    /// Key status alone leaves the panel as first responder, and typing
-    /// would go nowhere until a click.
-    private func focusField() {
-        panel.makeKey()
-        panel.makeFirstResponder(field)
-    }
-
-    /// Keep the field glued to the bar while the HUD is dragged.
-    func follow(above panelController: PanelController) {
-        guard panel.isVisible else { return }
-        place(above: panelController)
-    }
-
-    private func place(above panelController: PanelController) {
-        let size = NSSize(width: 400, height: 48)
-        let barFrame = panelController.barPanel.frame
-        panel.setFrame(NSRect(
-            x: barFrame.midX - size.width / 2,
-            y: barFrame.maxY + 10,
-            width: size.width, height: size.height
-        ), display: true)
-        shadow.surround(panel.frame)
-    }
-
-    @objc private func submitPressed() {
-        let text = field.stringValue
-        field.stringValue = ""
-        close()
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            submit?(text)
-        }
+    /// The status line makes room for the field. A running request keeps it,
+    /// and so does its result for a moment, unless that is a question: the
+    /// typed text may be the answer.
+    func takesStatusLine(_ snapshot: SessionSnapshot) -> Bool {
+        guard isOn else { return false }
+        guard snapshot.isActive() else { return true }
+        return snapshot.response != nil && (asked || snapshot.proposedAction?.kind == .ask)
     }
 }
 
-struct FieldBackdrop: View {
-    var body: some View {
-        Color.clear.panelSurface(cornerRadius: 14)
+/// The typed-request field: the one panel that may become key. It has no
+/// surface of its own and lies over the bar's status line, so the bar seems to
+/// turn into a text field.
+@MainActor
+final class RequestFieldController: NSObject, NSTextFieldDelegate {
+    let panel: RequestFieldPanel
+    let field: NSTextField
+    private var previousFrontmost: NSRunningApplication?
+
+    private(set) var isShown = false
+    var isKey: Bool { isShown && panel.isKeyWindow }
+
+    /// Return, with something typed.
+    var submit: ((String) -> Void)?
+    /// Esc.
+    var cancel: (() -> Void)?
+
+    override init() {
+        field = NSTextField(string: "")
+        field.placeholderString = "Type a request…"
+        field.font = .preferredFont(forTextStyle: .callout)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.setAccessibilityLabel("Request")
+        panel = RequestFieldPanel(content: field)
+        super.init()
+        // Said outright, or the window server takes the clear pixels between
+        // and beside the letters for holes and gives those clicks to the bar.
+        panel.ignoresMouseEvents = false
+        field.delegate = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(becameKey), name: NSWindow.didBecomeKeyNotification, object: panel
+        )
+    }
+
+    /// Also by a click right on the field, which does not go through `focus`.
+    @objc private func becameKey() {
+        previousFrontmost = NSWorkspace.shared.frontmostApplication
+    }
+
+    /// Show the field on the laid-out bar. It does not take the keyboard:
+    /// after a request the person may be typing in the app by now.
+    func show(over panels: PanelController, unfolding: Bool) {
+        guard !isShown else { return }
+        isShown = true
+        place(over: panels)
+        panel.alphaValue = unfolding ? 0 : 1
+        panel.orderFrontRegardless()
+        guard unfolding else { return }
+        // Takes keys at once, and is seen when the bar has room for it.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            self?.fadeIn()
+        }
+    }
+
+    private func fadeIn() {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            panel.animator().alphaValue = 1
+        }
+    }
+
+    /// A non-activating panel can become key without activating the app: the
+    /// field takes key status, Finder stays frontmost.
+    func focus() {
+        guard isShown else { return }
+        if !panel.isKeyWindow { panel.makeKey() }
+        // Key status alone leaves the panel as first responder, and typing
+        // would go nowhere. An editor already there keeps its caret.
+        if field.currentEditor() == nil { panel.makeFirstResponder(field) }
+    }
+
+    /// Hide the field and give the keyboard back, if it still has it.
+    func hide() {
+        guard isShown else { return }
+        let hadKeyboard = panel.isKeyWindow
+        isShown = false
+        panel.orderOut(nil)
+        if hadKeyboard { previousFrontmost?.activate() }
+        previousFrontmost = nil
+    }
+
+    /// Keep the field on the bar while the HUD moves.
+    func follow(_ panels: PanelController) {
+        guard isShown else { return }
+        place(over: panels)
+    }
+
+    private func place(over panels: PanelController) {
+        let bar = panels.barPanel.frame
+        let height = ceil(field.intrinsicContentSize.height)
+        // A text field draws its text two points in.
+        panel.setFrame(NSRect(
+            x: bar.minX + BarMorph.statusX - 2, y: (bar.midY - height / 2).rounded(),
+            width: BarMorph.statusWidth + 2, height: height
+        ), display: true)
+    }
+
+    /// Return and Esc as commands, not key codes: an input method gets them
+    /// first, to finish or drop the character it is composing.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return true }
+            field.stringValue = ""
+            // Before the request: its keystrokes must reach the app.
+            hide()
+            submit?(text)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            field.stringValue = ""
+            hide()
+            cancel?()
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -779,6 +819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store = SnapshotStore()
     private var panels: PanelController
     private var field = RequestFieldController()
+    private var typing = TypingMode()
     private var settings = SettingsController()
     private var history = HistoryController()
     private var liveSettings = LiveSettings()
@@ -834,15 +875,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelController.toggleMicRequested = { [weak self] in self?.toggleMute() }
         panels.onLayout = { [weak self] in
             guard let self else { return }
-            self.field.follow(above: self.panels)
+            self.field.follow(self.panels)
             self.updateMenuState(snapshot: self.store.snapshot)
         }
 
-        field.submit = { [weak self] text in self?.submitRequest(text) }
+        field.submit = { [weak self] text in self?.submitTyped(text) }
+        field.cancel = { [weak self] in self?.endTyping() }
         settings.onThresholdChange = { [weak self] value in
             if let real = self?.driver as? RealSession { real.threshold = value }
         }
-        settings.onMicToggle = { [weak self] value in self?.setMicEnabled(value) }
+        // The keyboard stays in Settings.
+        settings.onMicToggle = { [weak self] value in self?.setMicEnabled(value, focusField: false) }
         settings.onConfirmationPreferencesChange = { [weak self] confirmApps, confirmRoutine in
             guard let real = self?.driver as? RealSession else { return }
             real.confirmAppLaunches = confirmApps
@@ -970,6 +1013,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         eventTask = Task { [weak self] in
             for await event in newSession.events {
                 self?.store.snapshot.apply(event)
+                // A microphone that was still starting when typing began.
+                if case .state(.listening) = event, self?.typing.isOn == true { self?.muteForTyping() }
+                if case .requestStarted = event { self?.typing.sent = false }
                 // The session may refuse "all apps" and go back to asking.
                 if case .actingPolicy(let policy) = event, let self, !demo {
                     self.settings.policy = policy
@@ -1103,7 +1149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Panels
 
     private func renderPanels(snapshot: SessionSnapshot) {
-        let bar = SkyfallBarView(
+        var bar = SkyfallBarView(
             snapshot: snapshot,
             onReveal: { [weak self] in self?.revealTarget() },
             onResume: { [weak self] in self?.resumeAction() },
@@ -1111,6 +1157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onResetPosition: { [weak self] in self?.panels.resetHUDPosition() },
             onToggleMic: { [weak self] in self?.toggleMute() }
         )
+        bar.typing = typing.takesStatusLine(snapshot)
+        bar.onType = { [weak self] in self?.beginTyping() }
+        let unfolding = !panels.isBarUnfolded
         let card = SkyfallCardView(
             snapshot: snapshot,
             confirm: { [weak self] in self?.confirmAction() },
@@ -1131,8 +1180,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bar: bar, card: card, pointer: pointer,
             targetPid: snapshot.target?.pid ?? 0, hasPointer: hasPointer
         )
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere {
+        if bar.isExpanded {
             panels.showBar()
+        }
+        if bar.typing, !typing.sent {
+            field.show(over: panels, unfolding: unfolding)
+        } else {
+            field.hide()
         }
         if snapshot.isActive() {
             panels.showCard()
@@ -1258,6 +1312,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stopRequest()
             return true
         }
+        // Esc in the request field belongs to the field.
+        if field.isKey { return false }
         if store.snapshot.policy != .showOnly && store.snapshot.isActive() {
             stopRequest()
             return true
@@ -1327,7 +1383,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleBar() {
-        if panels.barPanel.isVisible { panels.hideBar() } else { panels.showBar() }
+        if panels.barPanel.isVisible {
+            endTyping()
+            panels.hideBar()
+        } else {
+            panels.showBar()
+        }
     }
 
     @objc private func resetHUDPosition() {
@@ -1447,7 +1508,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         history.show()
     }
 
-    private func setMicEnabled(_ enabled: Bool) {
+    private func setMicEnabled(_ enabled: Bool, focusField: Bool = true) {
+        guard enabled else {
+            beginTyping(focus: focusField)
+            return
+        }
+        typing = TypingMode()
         settings.micEnabled = enabled
         // Reassign the entire snapshot so @Published fires. The session's
         // setMicEnabled updates its own snapshot but events don't carry
@@ -1464,7 +1530,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openRequestField() {
-        field.open(above: panels)
+        beginTyping()
+    }
+
+    /// Turn the microphone off and the status line into a text field.
+    private func beginTyping(focus: Bool = true) {
+        // A click on the bar beside the field comes here too, again and again.
+        let wasOn = typing.isOn
+        typing.isOn = true
+        typing.asked = typing.asked || focus
+        if !wasOn { muteForTyping() }
+        renderPanels(snapshot: store.snapshot)
+        if focus { field.focus() }
+    }
+
+    private func muteForTyping() {
+        settings.micEnabled = false
+        store.snapshot.micEnabled = false
+        updateMenuState(snapshot: store.snapshot)
+        if let real = driver as? RealSession {
+            real.muteForTyping()
+        } else {
+            session?.setMicEnabled(false)
+        }
+    }
+
+    private func submitTyped(_ text: String) {
+        typing.sent = true
+        typing.asked = false
+        submitRequest(text)
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let self, self.typing.sent else { return }
+            self.typing.requestDidNotStart()
+            self.renderPanels(snapshot: self.store.snapshot)
+        }
+    }
+
+    /// Esc: the bar folds. The microphone stays off.
+    private func endTyping() {
+        typing = TypingMode()
+        renderPanels(snapshot: store.snapshot)
     }
 
     @objc private func openSettings() {

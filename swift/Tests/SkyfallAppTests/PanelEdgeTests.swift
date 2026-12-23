@@ -23,10 +23,6 @@ import Testing
         #expect(try cornerAlphas(SkyfallCardView(snapshot: SessionSnapshot())) == [0, 0, 0, 0])
     }
 
-    @Test func nothingIsDrawnOutsideTheRequestField() throws {
-        #expect(try cornerAlphas(FieldBackdrop().frame(width: 400, height: 48)) == [0, 0, 0, 0])
-    }
-
     @Test func theShadowFadesOutBeforeItsPanelEnds() throws {
         let margin = Int(PanelShadow.margin)
         let (alpha, width, height) = try render(
