@@ -24,11 +24,14 @@ struct AppIconView: View {
     let level: Double
     let muted: Bool
     var working: Bool = false
+    /// The bar is folded: the mark stands still, in full color.
+    var folded: Bool = false
+    var side: CGFloat = BarMorph.markSide
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             SkyfallMarkView(activity: activity, rms: level)
-                .frame(width: 30, height: 30)
+                .frame(width: side, height: side)
 
             if actsEverywhere {
                 Circle()
@@ -44,6 +47,7 @@ struct AppIconView: View {
     }
 
     private var activity: SkyfallMarkView.Activity {
+        if folded { return .idle }
         if working { return .working }
         return muted ? .muted : .listening
     }
@@ -51,7 +55,7 @@ struct AppIconView: View {
     private var accessibilityLabel: String {
         var label = "Skyfall"
         if actsEverywhere { label += ", allowed in all apps" }
-        if muted { label += ", microphone muted" }
+        if muted, !folded { label += ", microphone muted" }
         return label
     }
 }
@@ -86,9 +90,17 @@ public struct SkyfallBarView: View {
         self.onToggleMic = onToggleMic
     }
 
+    /// The bar has something to show; otherwise it folds to the orb.
+    var isExpanded: Bool {
+        snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere
+    }
+
     public var body: some View {
-        if snapshot.isActive() || snapshot.state == .listening || snapshot.policy.actsEverywhere {
-            bar
+        if isExpanded {
+            content(mark: icon())
+                .panelSurface()
+                .clipShape(RoundedRectangle(cornerRadius: BarMorph.cornerRadius, style: .continuous))
+                .overlay { BarMorph.outline }
         } else {
             SkyfallOrbView(state: snapshot.state)
                 .onTapGesture(count: 2, perform: onResetPosition)
@@ -96,17 +108,24 @@ public struct SkyfallBarView: View {
         }
     }
 
-    private var bar: some View {
+    /// Identity: app icon orb with mic level waveform inside.
+    func icon(folded: Bool = false, side: CGFloat = BarMorph.markSide) -> some View {
+        AppIconView(
+            actsEverywhere: snapshot.policy.actsEverywhere,
+            level: snapshot.inputLevel,
+            muted: !snapshot.micEnabled,
+            working: snapshot.state == .acting || snapshot.state == .stopping,
+            folded: folded,
+            side: side
+        )
+        .onTapGesture(count: 2, perform: onResetPosition)
+        .help("Drag to move. Double-click to reset position.")
+    }
+
+    /// Everything on the bar, without its surface.
+    func content(mark: some View) -> some View {
         HStack(spacing: 14) {
-            // Identity: app icon orb with mic level waveform inside.
-            AppIconView(
-                actsEverywhere: snapshot.policy.actsEverywhere,
-                level: snapshot.inputLevel,
-                muted: !snapshot.micEnabled,
-                working: snapshot.state == .acting || snapshot.state == .stopping
-            )
-            .onTapGesture(count: 2, perform: onResetPosition)
-            .help("Drag to move. Double-click to reset position.")
+            mark
 
             Divider().frame(height: 30)
 
@@ -170,14 +189,8 @@ public struct SkyfallBarView: View {
                 .accessibilityLabel(offer.label)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, BarMorph.padding)
         .padding(.vertical, 12)
-        .panelSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
-        }
         .fixedSize()
     }
 
@@ -199,6 +212,108 @@ public struct SkyfallBarView: View {
     static func timerString(_ elapsed: TimeInterval) -> String {
         let seconds = Int(elapsed)
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// The live bar: folds to the orb and unfolds from it. The mark is one view
+/// throughout, so it slides between its two places while the surface grows
+/// out of the orb around it.
+struct FoldingBarView: View {
+    var bar: SkyfallBarView
+    var expanded: Bool
+    /// The unfolded bar's size; the view fills it until it is folded.
+    var barSize: CGSize
+    /// Where the orb rests, in this view.
+    var orbCenter: CGPoint
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        BarMorph(progress: expanded ? 1 : 0, bar: bar, expanded: expanded, barSize: barSize, orbCenter: orbCenter)
+            // No bounce: the surface would leave the panel and be cut off.
+            .animation(reduceMotion ? nil : .smooth(duration: expanded ? 0.42 : 0.34), value: expanded)
+    }
+}
+
+/// One moment between the orb (progress 0) and the bar (progress 1).
+struct BarMorph: View, Animatable {
+    static let orbSide: CGFloat = 44
+    static let markSide: CGFloat = 30
+    static let padding: CGFloat = 16
+    /// Half the orb, so the same corners make the orb's circle.
+    static let cornerRadius: CGFloat = 22
+
+    nonisolated var progress: Double
+    var bar: SkyfallBarView
+    var expanded: Bool
+    var barSize: CGSize
+    var orbCenter: CGPoint
+
+    nonisolated var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    static var outline: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
+    }
+
+    private var amount: CGFloat { min(1, max(0, progress)) }
+
+    private func between(_ folded: CGFloat, _ unfolded: CGFloat) -> CGFloat {
+        folded + (unfolded - folded) * amount
+    }
+
+    var surface: CGRect {
+        let minX = between(orbCenter.x - Self.orbSide / 2, 0)
+        let maxX = between(orbCenter.x + Self.orbSide / 2, barSize.width)
+        let minY = between(orbCenter.y - Self.orbSide / 2, 0)
+        let maxY = between(orbCenter.y + Self.orbSide / 2, barSize.height)
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    var markCenter: CGPoint {
+        CGPoint(
+            x: between(orbCenter.x, Self.padding + Self.markSide / 2),
+            y: between(orbCenter.y, barSize.height / 2)
+        )
+    }
+
+    var body: some View {
+        let surface = surface
+        ZStack(alignment: .topLeading) {
+            if amount > 0.001 {
+                Color.clear
+                    .frame(width: surface.width, height: surface.height)
+                    .panelSurface()
+                    .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+                    .overlay { Self.outline }
+                    .offset(x: surface.minX, y: surface.minY)
+
+                bar.content(mark: Color.clear.frame(width: Self.markSide, height: Self.markSide))
+                    .frame(width: barSize.width, height: barSize.height)
+                    // Along with the mark, which would slide over the text.
+                    .offset(
+                        x: markCenter.x - Self.padding - Self.markSide / 2,
+                        y: markCenter.y - barSize.height / 2
+                    )
+                    .mask(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                            .frame(width: surface.width, height: surface.height)
+                            .offset(x: surface.minX, y: surface.minY)
+                    }
+                    // In once there is room for it, out before the room goes.
+                    .opacity(max(0, (amount - 0.35) / 0.65))
+                    .allowsHitTesting(expanded)
+                    .accessibilityHidden(!expanded)
+            }
+            bar.icon(folded: !expanded, side: between(Self.orbSide, Self.markSide))
+                .position(markCenter)
+        }
+        .frame(width: barSize.width, height: barSize.height, alignment: .topLeading)
+        // Everything here follows `progress`. A panel that changes size in the
+        // same update moves the coordinates, and that must not animate.
+        .transaction { $0.animation = nil }
     }
 }
 

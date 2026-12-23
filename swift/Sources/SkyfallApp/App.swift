@@ -114,7 +114,15 @@ final class PanelController {
     let ripplePanel: OverlayPanel
     let fieldPanel: RequestFieldPanel
 
-    private let barHost: EventForwardingHostingView<SkyfallBarView>
+    private let barHost: EventForwardingHostingView<FoldingBarView>
+    /// Never shown: measures the unfolded bar, whatever the live one is doing.
+    private let barSizer: NSHostingView<SkyfallBarView>
+    /// The bar as last unfolded; it keeps its content while it folds.
+    private var bar: SkyfallBarView
+    private var barExpanded = false
+    /// Folding: the panel keeps the bar's size until the orb is all that is left.
+    private var foldTask: Task<Void, Never>?
+    static let foldTime: Duration = .milliseconds(600)
     private let cardHost: EventForwardingHostingView<SkyfallCardView>
     private let pointerHost: EventForwardingHostingView<PointerPreviewView>
     private let rippleHost: EventForwardingHostingView<RippleOverlayView>
@@ -156,7 +164,16 @@ final class PanelController {
             undo: { PanelController.undoRequested?() },
             onStop: { PanelController.stopRequested?() }
         )
-        barHost = EventForwardingHostingView(rootView: barView)
+        bar = barView
+        barSizer = NSHostingView(rootView: barView)
+        barHost = EventForwardingHostingView(rootView: FoldingBarView(
+            bar: barView, expanded: false,
+            barSize: CGSize(width: BarMorph.orbSide, height: BarMorph.orbSide),
+            orbCenter: CGPoint(x: BarMorph.orbSide / 2, y: BarMorph.orbSide / 2)
+        ))
+        // `relayout` sizes the panel; the view's own limits would hold it at the
+        // unfolded size.
+        barHost.sizingOptions = []
         cardHost = EventForwardingHostingView(rootView: cardView)
         pointerHost = EventForwardingHostingView(rootView: PointerPreviewView(
             action: ProposedAction(kind: .click, label: nil, point: .zero, p: nil, needsConfirmation: false, stage: .rule)
@@ -203,7 +220,22 @@ final class PanelController {
         bar: SkyfallBarView, card: SkyfallCardView, pointer: PointerPreviewView?,
         targetPid: Int32, hasPointer: Bool
     ) {
-        barHost.rootView = bar
+        if bar.isExpanded {
+            foldTask?.cancel()
+            foldTask = nil
+            self.bar = bar
+            barSizer.rootView = bar
+        } else if barExpanded {
+            foldTask = Task { [weak self] in
+                try? await Task.sleep(for: Self.foldTime)
+                guard !Task.isCancelled, let self else { return }
+                self.foldTask = nil
+                self.relayout()
+            }
+        } else if foldTask == nil {
+            self.bar = bar
+        }
+        barExpanded = bar.isExpanded
         cardHost.rootView = card
         if let pointer { pointerHost.rootView = pointer }
         self.targetPid = targetPid
@@ -222,22 +254,31 @@ final class PanelController {
         let frame = screen.frame
         let visible = screen.visibleFrame
 
-        let barSize = barHost.fittingSize
+        let orbSize = NSSize(width: BarMorph.orbSide, height: BarMorph.orbSide)
+        let barSize = barExpanded || foldTask != nil ? barSizer.fittingSize : orbSize
         let cardSize = cardHost.fittingSize
-        let defaultOrigin = NSPoint(
-            x: frame.midX - barSize.width / 2,
-            y: visible.minY + 14
-        )
-        var barOrigin = defaultOrigin
-        if let hudOffset {
-            barOrigin.x += hudOffset.x
-            barOrigin.y += hudOffset.y
+        func place(_ size: NSSize, cardVisible: Bool) -> NSRect {
+            let origin = NSPoint(
+                x: frame.midX - size.width / 2 + (hudOffset?.x ?? 0),
+                y: visible.minY + 14 + (hudOffset?.y ?? 0)
+            )
+            return NSRect(origin: Self.clampedBarOrigin(
+                barSize: size, cardSize: cardSize, cardVisible: cardVisible,
+                proposedBarOrigin: origin, visible: visible
+            ), size: size)
         }
-        barOrigin = Self.clampedBarOrigin(
-            barSize: barSize, cardSize: cardSize, cardVisible: cardPanel.isVisible,
-            proposedBarOrigin: barOrigin, visible: visible
+        let barFrame = place(barSize, cardVisible: cardPanel.isVisible)
+        // Near a screen edge the orb does not rest in the middle of the bar.
+        let orbFrame = place(orbSize, cardVisible: false)
+        let radius = BarMorph.orbSide / 2
+        let orbCenter = CGPoint(
+            x: min(max(orbFrame.midX - barFrame.minX, radius), barSize.width - radius),
+            y: min(max(barFrame.maxY - orbFrame.midY, radius), barSize.height - radius)
         )
-        barPanel.setFrame(NSRect(origin: barOrigin, size: barSize), display: true)
+        barHost.rootView = FoldingBarView(
+            bar: bar, expanded: barExpanded, barSize: barSize, orbCenter: orbCenter
+        )
+        barPanel.setFrame(barFrame, display: true)
 
         // Card: centred above the bar (the arrow points down at it).
         let cardX = barPanel.frame.midX - cardSize.width / 2

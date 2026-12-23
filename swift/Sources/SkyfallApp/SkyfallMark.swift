@@ -50,6 +50,7 @@ struct SkyfallMarkView: View {
         }
         .saturation(activity == .muted ? 0.12 : 1)
         .opacity(activity == .muted ? 0.75 : 1)
+        .animation(.easeOut(duration: 0.25), value: activity == .muted)
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
     }
