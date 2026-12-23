@@ -178,7 +178,6 @@ public struct SkyfallBarView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
         }
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
         .fixedSize()
     }
 
@@ -241,7 +240,6 @@ public struct SkyfallOrbView: View {
         SkyfallMarkView(activity: .idle)
             .frame(width: 44, height: 44)
             .contentShape(Circle())
-            .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         .accessibilityElement()
         .accessibilityLabel("Skyfall")
         .accessibilityValue(state == .listening ? "Listening" : "Idle")
@@ -480,7 +478,6 @@ public struct SkyfallCardView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(.separator, lineWidth: Contrast.separatorLineWidth)
         }
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
         .overlay(alignment: .bottom) {
             // The arrow pointing down at the bar.
             CardArrow()

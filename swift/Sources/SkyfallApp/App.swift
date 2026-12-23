@@ -57,7 +57,9 @@ final class OverlayPanel: NSPanel {
         assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = false // SwiftUI draws the shadow.
+        // No shadow, here or in the views: the panel is as large as its
+        // content, so one drawn inside it is cut off into a faint rectangle.
+        hasShadow = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
         contentView = content
@@ -84,7 +86,7 @@ final class RequestFieldPanel: NSPanel {
         assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         hidesOnDeactivate = false
         contentView = content
     }
@@ -522,7 +524,7 @@ final class RequestFieldController {
     }
 }
 
-private struct FieldBackdrop: View {
+struct FieldBackdrop: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
             .fill(.regularMaterial)
@@ -530,7 +532,6 @@ private struct FieldBackdrop: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(.separator, lineWidth: 0.5)
             }
-            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
     }
 }
 
