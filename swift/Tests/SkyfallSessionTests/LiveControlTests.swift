@@ -487,6 +487,21 @@ final class LiveHarness: @unchecked Sendable {
         try await harness.collector.waitUntil { $0.lastResponse() == .cancelled }
     }
 
+    @Test("Esc held down past the field's closing stops nothing; a new press does")
+    func heldEscape() async throws {
+        let harness = try await pausedByTyping()
+        harness.tap.firePhysical(type: .keyDown, keyCode: 53)
+        harness.driver.typingEndedByEscape()
+        harness.driver.holdForTyping(false)
+        for _ in 0..<3 {
+            harness.tap.fire(TapEvent(type: .keyDown, keyCode: 53, isRepeat: true))
+        }
+        #expect(harness.collector.all.lastResponse() == nil)
+        #expect(harness.session.snapshot.paused)
+        harness.tap.firePhysical(type: .keyDown, keyCode: 53)
+        try await harness.collector.waitUntil { $0.lastResponse() == .cancelled }
+    }
+
     @Test("Resume waits until the app has the keyboard back")
     func resumeWaitsForTheKeyboard() async throws {
         let harness = try await pausedByTyping()

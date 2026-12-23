@@ -2185,8 +2185,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard let active = withLock({ request }) else { return }
         trackPhysicalCursor(event, active: active)
         if event.isPhysical, event.type == .keyDown, event.keyCode == LiveConfirmationGate.escapeKeyCode {
-            // Nothing acts meanwhile, and Esc closes the text field.
-            if !isFieldEscape() { globalStop() }
+            // Nothing acts meanwhile, and Esc closes the text field. A key held
+            // down goes on after that: only a new press stops the request.
+            if !event.isRepeat, !isFieldEscape() { globalStop() }
             return
         }
         // The tap's copy of a click its button already reported: neither a

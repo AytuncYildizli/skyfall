@@ -258,18 +258,21 @@ public struct TapEvent: Sendable {
     public var userData: Int64
     public var sourceStateID: Int32
     public var keyCode: Int64?
+    /// The key is held down; this is not a new press.
+    public var isRepeat: Bool
     public var timestampMs: Double
 
     public init(
         type: CGEventType, location: CGPoint = .zero, userData: Int64 = 0,
         sourceStateID: Int32 = SKYFALL_HID_EVENT_SOURCE_STATE,
-        keyCode: Int64? = nil, timestampMs: Double? = nil
+        keyCode: Int64? = nil, isRepeat: Bool = false, timestampMs: Double? = nil
     ) {
         self.type = type
         self.location = location
         self.userData = userData
         self.sourceStateID = sourceStateID
         self.keyCode = keyCode
+        self.isRepeat = isRepeat
         self.timestampMs = timestampMs ?? LiveClock.nowMs()
     }
 
@@ -406,7 +409,9 @@ public final class CGEventTapMonitor: EventTapInstalling, @unchecked Sendable {
         let stampMs = event.timestamp > 0 ? Double(event.timestamp) / 1_000_000 : nil
         let observed = TapEvent(
             type: type, location: location, userData: userData,
-            sourceStateID: stateID, keyCode: keyCode, timestampMs: stampMs
+            sourceStateID: stateID, keyCode: keyCode,
+            isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            timestampMs: stampMs
         )
         lock.withLock { handler }?(observed)
     }

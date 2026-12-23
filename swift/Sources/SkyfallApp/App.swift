@@ -1444,7 +1444,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             MainActor.assumeIsolated {
                 self?.handleHoldToTalk(event)
-                guard event.type == .keyDown, event.keyCode == 53 else { return } // Esc
+                // Esc. Held down it is still one press: the first may have
+                // closed the text field, and the rest must not stop the request.
+                guard event.type == .keyDown, event.keyCode == 53, !event.isARepeat else { return }
                 self?.handleEscapeKey(modifiers: event.modifierFlags)
             }
         }
@@ -1453,7 +1455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             let consumed = MainActor.assumeIsolated { () -> Bool in
                 self?.handleHoldToTalk(event)
-                guard event.type == .keyDown, event.keyCode == 53 else { return false }
+                guard event.type == .keyDown, event.keyCode == 53, !event.isARepeat else { return false }
                 return self?.handleEscapeKey(modifiers: event.modifierFlags) ?? false
             }
             return consumed ? nil : event
