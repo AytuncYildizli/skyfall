@@ -72,6 +72,10 @@ import Testing
                     progress: progress, bar: view, expanded: progress > 0, barSize: size,
                     orbCenter: orbCenter
                 )
+                .background {
+                    FoldingBarShadow.Morph(progress: progress, barSize: size, orbCenter: orbCenter)
+                        .padding(-PanelShadow.margin)
+                }
             }
         }
         .padding(50).background(Color(white: 0.92)).environment(\.skyfallSnapshotSurface, true)

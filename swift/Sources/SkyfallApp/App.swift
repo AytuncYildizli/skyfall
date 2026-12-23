@@ -39,7 +39,7 @@ final class SnapshotStore: ObservableObject {
 /// The overlay panel: non-activating, borderless, floating, never captured
 /// (sharingType .none). Bar, card and pointer panels share this class; the
 /// request-field panel subclasses it to become key.
-final class OverlayPanel: NSPanel {
+class OverlayPanel: NSPanel {
     init(content: NSView, frame: CGRect = .zero, allowCapture: Bool = false) {
         super.init(
             contentRect: frame,
@@ -57,8 +57,8 @@ final class OverlayPanel: NSPanel {
         assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
         isOpaque = false
         backgroundColor = .clear
-        // No shadow, here or in the views: the panel is as large as its
-        // content, so one drawn inside it is cut off into a faint rectangle.
+        // The panel is as large as its content, so a shadow drawn inside it is
+        // cut off into a faint rectangle: ShadowPanel draws it.
         hasShadow = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
@@ -67,6 +67,32 @@ final class OverlayPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+}
+
+/// The shadow of another panel, behind it as its child: it shows, hides and
+/// moves with that panel. A panel of its own, so clicks beside the bar still
+/// reach the app there.
+final class ShadowPanel<Content: View>: OverlayPanel {
+    let host: NSHostingView<Content>
+
+    init(behind panel: NSPanel, allowCapture: Bool, content: Content) {
+        host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        super.init(content: host, allowCapture: allowCapture)
+        ignoresMouseEvents = true
+        level = panel.level
+        panel.addChildWindow(self, ordered: .below)
+    }
+
+    func surround(_ frame: NSRect) {
+        setFrame(frame.insetBy(dx: -PanelShadow.margin, dy: -PanelShadow.margin), display: true)
+    }
+}
+
+/// A shadow that fills a ShadowPanel.
+struct PanelShadowBackdrop: View {
+    var cornerRadius: CGFloat
+    var body: some View { PanelShadow(cornerRadius: cornerRadius).padding(PanelShadow.margin) }
 }
 
 /// The typed-request field: the one panel allowed to become key (while the
@@ -110,6 +136,8 @@ final class EventForwardingHostingView<Content: View>: NSHostingView<Content> {
 final class PanelController {
     let barPanel: OverlayPanel
     let cardPanel: OverlayPanel
+    let barShadow: ShadowPanel<FoldingBarShadow>
+    let cardShadow: ShadowPanel<PanelShadowBackdrop>
     let pointerPanel: OverlayPanel
     let ripplePanel: OverlayPanel
     let fieldPanel: RequestFieldPanel
@@ -181,6 +209,12 @@ final class PanelController {
         rippleHost = EventForwardingHostingView(rootView: RippleOverlayView(store: rippleStore))
         barPanel = OverlayPanel(content: barHost, allowCapture: allowCapture)
         cardPanel = OverlayPanel(content: cardHost, allowCapture: allowCapture)
+        barShadow = ShadowPanel(behind: barPanel, allowCapture: allowCapture, content: FoldingBarShadow(
+            expanded: false, barSize: barHost.rootView.barSize, orbCenter: barHost.rootView.orbCenter
+        ))
+        cardShadow = ShadowPanel(
+            behind: cardPanel, allowCapture: allowCapture, content: PanelShadowBackdrop(cornerRadius: 20)
+        )
         pointerPanel = OverlayPanel(content: pointerHost, allowCapture: allowCapture)
         pointerPanel.ignoresMouseEvents = true
         ripplePanel = OverlayPanel(content: rippleHost, allowCapture: allowCapture)
@@ -278,12 +312,17 @@ final class PanelController {
         barHost.rootView = FoldingBarView(
             bar: bar, expanded: barExpanded, barSize: barSize, orbCenter: orbCenter
         )
+        barShadow.host.rootView = FoldingBarShadow(
+            expanded: barExpanded, barSize: barSize, orbCenter: orbCenter
+        )
         barPanel.setFrame(barFrame, display: true)
+        barShadow.surround(barFrame)
 
         // Card: centred above the bar (the arrow points down at it).
         let cardX = barPanel.frame.midX - cardSize.width / 2
         let cardY = barPanel.frame.maxY + 16
         cardPanel.setFrame(NSRect(x: cardX, y: cardY, width: cardSize.width, height: cardSize.height), display: true)
+        cardShadow.surround(cardPanel.frame)
 
         // Pointer preview: the whole target screen, click-through.
         if hasPointer ?? (pointerPanel.isVisible) {
@@ -467,6 +506,7 @@ final class PanelController {
 @MainActor
 final class RequestFieldController {
     private let panel: RequestFieldPanel
+    private let shadow: ShadowPanel<PanelShadowBackdrop>
     private let field: NSTextField
     private var previousFrontmost: NSRunningApplication?
     private var localMonitor: Any?
@@ -487,6 +527,9 @@ final class RequestFieldController {
         field.frame.origin = NSPoint(x: 14, y: 12)
         host.addSubview(field)
         panel = RequestFieldPanel(content: host)
+        shadow = ShadowPanel(
+            behind: panel, allowCapture: false, content: PanelShadowBackdrop(cornerRadius: 14)
+        )
 
         // Target/action last: assigning `self` as the target escapes it,
         // which needs every stored property initialized first.
@@ -553,6 +596,7 @@ final class RequestFieldController {
             y: barFrame.maxY + 10,
             width: size.width, height: size.height
         ), display: true)
+        shadow.surround(panel.frame)
     }
 
     @objc private func submitPressed() {

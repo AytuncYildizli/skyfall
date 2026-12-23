@@ -1,4 +1,4 @@
-import CoreGraphics
+import AppKit
 import SkyfallSession
 import SwiftUI
 import Testing
@@ -6,7 +6,7 @@ import Testing
 
 /// The panels are exactly as large as their content, so anything drawn outside
 /// the rounded shape, such as a shadow, is cut off at the window's edge and
-/// stays visible as a faint rectangle.
+/// stays visible as a faint rectangle. The shadow has a larger panel of its own.
 @MainActor
 @Suite struct PanelEdgeTests {
     @Test func nothingIsDrawnOutsideTheBar() throws {
@@ -27,7 +27,50 @@ import Testing
         #expect(try cornerAlphas(FieldBackdrop().frame(width: 400, height: 48)) == [0, 0, 0, 0])
     }
 
+    @Test func theShadowFadesOutBeforeItsPanelEnds() throws {
+        let margin = Int(PanelShadow.margin)
+        let (alpha, width, height) = try render(
+            PanelShadowBackdrop(cornerRadius: 22)
+                .frame(width: 300 + PanelShadow.margin * 2, height: 56 + PanelShadow.margin * 2)
+        )
+        let edge = (0..<width).flatMap { [alpha($0, 0), alpha($0, height - 1)] }
+            + (0..<height).flatMap { [alpha(0, $0), alpha(width - 1, $0)] }
+        #expect(edge.max() == 0)
+        // Nothing under the glass, and something to see right below it.
+        #expect(alpha(width / 2, height / 2) == 0)
+        #expect(alpha(width / 2, height - margin * 2 + 8) > 30)
+    }
+
+    @Test func theShadowShowsAndMovesWithItsPanel() {
+        _ = NSApplication.shared
+        let panel = OverlayPanel(content: NSView())
+        let shadow = ShadowPanel(
+            behind: panel, allowCapture: false, content: PanelShadowBackdrop(cornerRadius: 22)
+        )
+        panel.setFrame(NSRect(x: -9000, y: -9000, width: 300, height: 56), display: false)
+        shadow.surround(panel.frame)
+        #expect(!shadow.isVisible)
+        for _ in 0..<2 {
+            panel.orderFrontRegardless()
+            #expect(shadow.isVisible)
+            panel.orderOut(nil)
+            #expect(!shadow.isVisible)
+        }
+        panel.orderFrontRegardless()
+        panel.setFrameOrigin(NSPoint(x: -8900, y: -8950))
+        #expect(shadow.frame == panel.frame.insetBy(dx: -PanelShadow.margin, dy: -PanelShadow.margin))
+        #expect(shadow.ignoresMouseEvents)
+        panel.orderOut(nil)
+    }
+
     private func cornerAlphas(_ view: some View) throws -> [UInt8] {
+        let (alpha, width, height) = try render(view)
+        // The middle is drawn, or empty corners would mean nothing.
+        try #require(alpha(width / 2, height / 2) > 0)
+        return [alpha(0, 0), alpha(width - 1, 0), alpha(0, height - 1), alpha(width - 1, height - 1)]
+    }
+
+    private func render(_ view: some View) throws -> (alpha: (Int, Int) -> UInt8, width: Int, height: Int) {
         let renderer = ImageRenderer(content: view.environment(\.skyfallSnapshotSurface, true))
         renderer.scale = 2
         let image = try #require(renderer.cgImage)
@@ -39,10 +82,7 @@ import Testing
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        // The middle is drawn, or empty corners would mean nothing.
-        try #require(pixels[(height / 2 * width + width / 2) * 4 + 3] > 0)
-        return [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)].map { x, y in
-            pixels[(y * width + x) * 4 + 3]
-        }
+        let drawn = pixels
+        return ({ drawn[($1 * width + $0) * 4 + 3] }, width, height)
     }
 }

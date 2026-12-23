@@ -217,6 +217,11 @@ public struct SkyfallBarView: View {
 /// throughout, so it slides between its two places while the surface grows
 /// out of the orb around it.
 struct FoldingBarView: View {
+    static func animation(expanded: Bool, reduceMotion: Bool) -> Animation? {
+        // No bounce: the surface would leave the panel and be cut off.
+        reduceMotion ? nil : .smooth(duration: expanded ? 0.42 : 0.34)
+    }
+
     var bar: SkyfallBarView
     var expanded: Bool
     /// The unfolded bar's size; the view fills it until it is folded.
@@ -227,8 +232,44 @@ struct FoldingBarView: View {
 
     var body: some View {
         BarMorph(progress: expanded ? 1 : 0, bar: bar, expanded: expanded, barSize: barSize, orbCenter: orbCenter)
-            // No bounce: the surface would leave the panel and be cut off.
-            .animation(reduceMotion ? nil : .smooth(duration: expanded ? 0.42 : 0.34), value: expanded)
+            .animation(Self.animation(expanded: expanded, reduceMotion: reduceMotion), value: expanded)
+    }
+}
+
+/// The live bar's shadow, in the panel behind it, folding along with it.
+struct FoldingBarShadow: View {
+    var expanded: Bool
+    var barSize: CGSize
+    var orbCenter: CGPoint
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Morph(progress: expanded ? 1 : 0, barSize: barSize, orbCenter: orbCenter)
+            .animation(FoldingBarView.animation(expanded: expanded, reduceMotion: reduceMotion), value: expanded)
+    }
+
+    struct Morph: View, Animatable {
+        nonisolated var progress: Double
+        var barSize: CGSize
+        var orbCenter: CGPoint
+
+        nonisolated var animatableData: Double {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        var body: some View {
+            let amount = min(1, max(0, progress))
+            // The orb is drawn a little inside its frame.
+            let inset = BarMorph.orbSide * 0.05 * (1 - amount)
+            let rect = BarMorph.surface(amount, barSize: barSize, orbCenter: orbCenter).insetBy(dx: inset, dy: inset)
+            PanelShadow(cornerRadius: BarMorph.cornerRadius - inset)
+                .frame(width: rect.width, height: rect.height)
+                .offset(x: rect.minX, y: rect.minY)
+                .frame(width: barSize.width, height: barSize.height, alignment: .topLeading)
+                .padding(PanelShadow.margin)
+                .transaction { $0.animation = nil }
+        }
     }
 }
 
@@ -257,11 +298,16 @@ struct BarMorph: View, Animatable {
         folded + (unfolded - folded) * amount
     }
 
-    var surface: CGRect {
-        let minX = between(orbCenter.x - Self.orbSide / 2, 0)
-        let maxX = between(orbCenter.x + Self.orbSide / 2, barSize.width)
-        let minY = between(orbCenter.y - Self.orbSide / 2, 0)
-        let maxY = between(orbCenter.y + Self.orbSide / 2, barSize.height)
+    var surface: CGRect { Self.surface(amount, barSize: barSize, orbCenter: orbCenter) }
+
+    static func surface(_ amount: CGFloat, barSize: CGSize, orbCenter: CGPoint) -> CGRect {
+        func between(_ folded: CGFloat, _ unfolded: CGFloat) -> CGFloat {
+            folded + (unfolded - folded) * amount
+        }
+        let minX = between(orbCenter.x - orbSide / 2, 0)
+        let maxX = between(orbCenter.x + orbSide / 2, barSize.width)
+        let minY = between(orbCenter.y - orbSide / 2, 0)
+        let maxY = between(orbCenter.y + orbSide / 2, barSize.height)
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
@@ -1334,6 +1380,7 @@ private struct SkyfallNotificationBanner: View {
         .padding(.vertical, 10)
         .frame(maxWidth: 460)
         .panelSurface(cornerRadius: 16)
+        .background { PanelShadow(cornerRadius: 16) }
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : -14)
         .onAppear {
@@ -1520,6 +1567,31 @@ private struct PanelSurface: View {
     /// White ~85% in Light, dark ~80% in Dark: the look without a window to blur.
     static func snapshotFill(colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color(white: 0.13).opacity(0.80) : Color.white.opacity(0.85)
+    }
+}
+
+/// What lifts a surface off the screen. Drawn only around the shape: under the
+/// glass it would show through. It reaches up to `margin` past its frame, and a
+/// panel that ends sooner cuts it off into a faint rectangle.
+struct PanelShadow: View {
+    static let margin: CGFloat = 56
+
+    var cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            shape.fill(.black.opacity(0.32)).blur(radius: 16).offset(y: 8)
+            shape.fill(.black.opacity(0.20)).blur(radius: 3).offset(y: 1)
+        }
+        .mask {
+            Rectangle()
+                .padding(-Self.margin)
+                .overlay { shape.blendMode(.destinationOut) }
+                .compositingGroup()
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
