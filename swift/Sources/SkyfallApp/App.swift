@@ -187,8 +187,8 @@ final class PanelController {
     private var draggingHUD = false
     private let dragThreshold: CGFloat = 4
 
-    private static let offsetXKey = "skyfall.hudOffsetX"
-    private static let offsetYKey = "skyfall.hudOffsetY"
+    static let offsetXKey = "skyfall.hudOffsetX"
+    static let offsetYKey = "skyfall.hudOffsetY"
 
     init(allowCapture: Bool = false) {
         let barView = SkyfallBarView(
@@ -241,7 +241,7 @@ final class PanelController {
         ripplePanel = OverlayPanel(content: rippleHost, allowCapture: allowCapture)
         ripplePanel.ignoresMouseEvents = true
         fieldPanel = RequestFieldPanel(content: NSView(frame: .zero), allowCapture: allowCapture)
-        hudOffset = Self.loadOffset()
+        hudOffset = Self.loadOffset(from: .standard)
 
         dragMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
@@ -430,8 +430,12 @@ final class PanelController {
 
     private func persistOffset() {
         guard let hudOffset else { return }
-        UserDefaults.standard.set(Double(hudOffset.x), forKey: Self.offsetXKey)
-        UserDefaults.standard.set(Double(hudOffset.y), forKey: Self.offsetYKey)
+        Self.saveOffset(hudOffset, to: .standard)
+    }
+
+    static func saveOffset(_ offset: NSPoint, to defaults: UserDefaults) {
+        defaults.set(Double(offset.x), forKey: offsetXKey)
+        defaults.set(Double(offset.y), forKey: offsetYKey)
     }
 
     /// Track a drag that starts on the bar or card. Clicks stay with SwiftUI;
@@ -478,11 +482,12 @@ final class PanelController {
         }
     }
 
-    private static func loadOffset() -> NSPoint? {
-        let defaults = UserDefaults.standard
-        guard defaults.object(forKey: offsetXKey) != nil,
-              defaults.object(forKey: offsetYKey) != nil else { return nil }
-        return NSPoint(x: defaults.double(forKey: offsetXKey), y: defaults.double(forKey: offsetYKey))
+    /// Nil when nothing was saved or the saved values are not finite numbers.
+    static func loadOffset(from defaults: UserDefaults) -> NSPoint? {
+        guard let x = defaults.object(forKey: offsetXKey) as? Double,
+              let y = defaults.object(forKey: offsetYKey) as? Double,
+              x.isFinite, y.isFinite else { return nil }
+        return NSPoint(x: x, y: y)
     }
 
     /// Keep the bar, and the card above it, inside the visible frame.
