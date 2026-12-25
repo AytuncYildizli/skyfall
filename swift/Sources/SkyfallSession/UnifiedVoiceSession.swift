@@ -29,6 +29,8 @@ public enum VoicePipelineEvent: Sendable {
     case endpoint(startSample: Int, endSample: Int)
     /// A completed utterance transcript.
     case final(text: String, decodeMs: Double, startedAt: Double)
+    /// A message for the status line (Cloud STT fallback or request error).
+    case status(String)
 }
 
 /// Thread-safe audio intake. The mic tap and WAV replay call `feed` from
@@ -111,12 +113,14 @@ public final class VoiceAudioFeeder: @unchecked Sendable {
 public enum UnifiedVoiceSessionError: Error, CustomStringConvertible {
     case parakeetUnavailable(String)
     case appleUnavailable(String)
+    case cloudUnavailable(String)
     case notStarted
 
     public var description: String {
         switch self {
         case .parakeetUnavailable(let message): return message
         case .appleUnavailable(let message): return message
+        case .cloudUnavailable(let message): return message
         case .notStarted: return "voice session not started"
         }
     }
@@ -155,6 +159,14 @@ public final class UnifiedVoiceSession {
     private var appleTranscriptEvents = 0
     private var appleFinals: [String] = []
 
+    // Cloud STT state; `active` is Apple when Cloud STT has no key.
+    private var active: VoiceEngineKind = .parakeet
+    private var cloudEngine: CloudSTTEngine?
+    private var cloudSpeaking = false
+    private var cloudSpeechStart = 0
+    /// Shown once the session is listening (Cloud STT fell back to Apple).
+    public private(set) var startupNote: String?
+
     private var silenceMs: Double = 300
     private var partialIntervalMs: Double = 1000
     private var modelsRoot: URL?
@@ -166,6 +178,7 @@ public final class UnifiedVoiceSession {
 
     public init(kind: VoiceEngineKind) {
         self.kind = kind
+        self.active = kind
         var continuation: AsyncStream<VoicePipelineEvent>.Continuation!
         events = AsyncStream(bufferingPolicy: .unbounded) { continuation = $0 }
         eventContinuation = continuation
@@ -222,6 +235,40 @@ public final class UnifiedVoiceSession {
                 throw UnifiedVoiceSessionError.appleUnavailable("\(error)")
             }
             startAppleConsumers(engine: engine)
+
+        case .cloudSTT:
+            let settings = VoiceSettings()
+            if let key = CloudSTTKey.resolve(endpoint: settings.cloudEndpoint) {
+                let config = CloudSTTConfig(
+                    endpoint: settings.cloudEndpoint,
+                    model: settings.cloudModel,
+                    language: settings.cloudLanguage,
+                    apiKey: key,
+                    prompt: CloudSTTRequest.prompt(appNames: AppIndex.shared.spokenNames(limit: 40))
+                )
+                let engine = CloudSTTEngine(config: config)
+                engine.onTranscript = { [weak self] text in
+                    await self?.emitCloudFinal(text)
+                }
+                engine.onError = { [weak self] error in
+                    await self?.emitCloudStatus(error.description)
+                }
+                cloudEngine = engine
+                active = .cloudSTT
+            } else {
+                // No key yet: Apple's on-device speech keeps voice working.
+                active = .appleSpeechAnalyzer
+                startupNote = "Cloud STT has no API key: using Apple SpeechAnalyzer. Paste the key in Settings › Voice."
+                let engine = Self.makeAppleEngine()
+                appleEngine = engine
+                do {
+                    try await engine.start()
+                } catch {
+                    appleEngine = nil
+                    throw UnifiedVoiceSessionError.cloudUnavailable("no Cloud STT key, and Apple speech unavailable (\(error))")
+                }
+                startAppleConsumers(engine: engine)
+            }
         }
         started = true
     }
@@ -236,12 +283,14 @@ public final class UnifiedVoiceSession {
     /// Flush buffered audio and emit any remaining utterance.
     public func flush() async {
         await feeder.drain()
-        switch kind {
+        switch active {
         case .parakeet:
             flushParakeet()
             await decodeTail?.value
         case .appleSpeechAnalyzer:
             await flushApple()
+        case .cloudSTT:
+            await flushCloud()
         }
     }
 
@@ -267,7 +316,10 @@ public final class UnifiedVoiceSession {
         decodeTail?.cancel()
         decodeTail = nil
 
-        switch kind {
+        cloudEngine?.reset()
+        cloudSpeaking = false
+
+        switch active {
         case .parakeet:
             parakeetEngine?.segmenter.reset()
         case .appleSpeechAnalyzer:
@@ -282,6 +334,8 @@ public final class UnifiedVoiceSession {
             } catch {
                 appleEngine = nil
             }
+        case .cloudSTT:
+            break
         }
     }
 
@@ -298,6 +352,8 @@ public final class UnifiedVoiceSession {
         parakeetEngine = nil
         appleEngine?.stop()
         appleEngine = nil
+        cloudEngine?.reset()
+        cloudEngine = nil
         eventContinuation.finish()
     }
 
@@ -306,11 +362,13 @@ public final class UnifiedVoiceSession {
     private func consume(_ item: (generation: Int, samples: [Float])) async {
         defer { feeder.noteProcessed() }
         guard started, item.generation == feeder.currentGeneration else { return }
-        switch kind {
+        switch active {
         case .parakeet:
             acceptParakeet(item.samples)
         case .appleSpeechAnalyzer:
             acceptApple(item.samples)
+        case .cloudSTT:
+            acceptCloud(item.samples)
         }
     }
 
@@ -497,6 +555,41 @@ public final class UnifiedVoiceSession {
         appleFinals.append(trimmed)
         let started = uptimeMs()
         emit(.final(text: trimmed, decodeMs: 0, startedAt: started))
+    }
+
+    // MARK: - Cloud STT path
+
+    private func acceptCloud(_ samples: [Float]) {
+        guard let engine = cloudEngine else { return }
+        engine.accept(samples)
+        audioSamplesProcessed += samples.count
+        let speaking = engine.isSpeaking
+        if speaking, !cloudSpeaking { cloudSpeechStart = audioSamplesProcessed }
+        if !speaking, cloudSpeaking {
+            emitEndpoint(start: cloudSpeechStart, end: audioSamplesProcessed)
+        }
+        cloudSpeaking = speaking
+        setSpeaking(speaking)
+    }
+
+    private func emitCloudFinal(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, started else { return }
+        emit(.final(text: trimmed, decodeMs: 0, startedAt: uptimeMs()))
+    }
+
+    private func emitCloudStatus(_ text: String) {
+        guard started else { return }
+        emit(.status(text))
+    }
+
+    private func flushCloud() async {
+        await cloudEngine?.flush()
+        if cloudSpeaking {
+            cloudSpeaking = false
+            emitEndpoint(start: cloudSpeechStart, end: audioSamplesProcessed)
+            setSpeaking(false)
+        }
     }
 
     private func flushApple() async {

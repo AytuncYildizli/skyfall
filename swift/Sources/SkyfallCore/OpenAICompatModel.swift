@@ -77,7 +77,7 @@ public struct OpenAICompatConfig: Sendable, Equatable {
         apiKey: String? = nil,
         allowRemote: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        keychainReader: () -> String? = APIKeyStore.read
+        keychainReader: () -> String? = { APIKeyStore.read() }
     ) -> OpenAICompatConfig {
         let defaults = UserDefaults.standard
 
@@ -192,16 +192,19 @@ public enum APIKeyStore {
     public static let service = "com.aytunc.yondu.api-key"
     private static let account = "skyfall"
 
-    public static func save(_ key: String) throws {
+    /// Keychain service of the Cloud STT key, kept apart from the model key.
+    public static let sttService = "com.aytunc.yondu.stt-api-key"
+
+    public static func save(_ key: String, service: String = APIKeyStore.service) throws {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            delete()
+            delete(service: service)
             return
         }
         try run(["add-generic-password", "-a", account, "-s", service, "-w", trimmed, "-U"])
     }
 
-    public static func read() -> String? {
+    public static func read(service: String = APIKeyStore.service) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         process.arguments = ["find-generic-password", "-a", account, "-s", service, "-w"]
@@ -216,7 +219,7 @@ public enum APIKeyStore {
         return (key?.isEmpty == false) ? key : nil
     }
 
-    public static func delete() {
+    public static func delete(service: String = APIKeyStore.service) {
         _ = try? run(["delete-generic-password", "-a", account, "-s", service])
     }
 

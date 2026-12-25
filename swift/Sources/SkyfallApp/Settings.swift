@@ -2,6 +2,7 @@ import AppKit
 import SkyfallCore
 import SkyfallOnboarding
 import SkyfallSession
+import SkyfallVoice
 import SwiftUI
 
 // MARK: - Settings
@@ -536,6 +537,9 @@ private struct SettingsPane: View {
             }
             .pickerStyle(.menu)
             SpeechLanguageRow(engine: voiceEngine, onChange: onSpeechLanguageChange)
+            if voiceEngine == .cloudSTT {
+                CloudSTTRows(voiceEngine: $voiceEngine, onChange: onSpeechLanguageChange)
+            }
         }
         Section("Replies") {
             Toggle(isOn: $speakReplies) {
@@ -932,5 +936,120 @@ private struct WhistleBandRows: View {
                 ))
             }
         }
+    }
+}
+
+/// Settings › Voice › Cloud STT: preset, endpoint, model, language and the
+/// Keychain key. Shown while Cloud STT is the speech engine.
+struct CloudSTTRows: View {
+    @Binding var voiceEngine: VoiceEngineKind
+    let onChange: () -> Void
+
+    @State private var endpoint = VoiceSettings().cloudEndpoint
+    @State private var model = VoiceSettings().cloudModel
+    @State private var language = VoiceSettings().cloudLanguage
+    @State private var apiKey = ""
+    @State private var savedKey = false
+    @State private var keyStatus: String?
+
+    private var preset: CloudSTTPreset? { CloudSTTPreset.matching(endpoint: endpoint, model: model) }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Preset")
+            ForEach(CloudSTTPreset.allCases, id: \.self) { choice in
+                Button(choice.title) { apply(choice) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(preset == choice ? .accentColor : .secondary)
+            }
+            if preset == nil {
+                Text("Custom").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        TextField("Endpoint", text: $endpoint, prompt: Text(CloudSTTPreset.openai.endpoint))
+            .onSubmit { commit() }
+        TextField("Model", text: $model, prompt: Text(CloudSTTPreset.openai.model))
+            .onSubmit { commit() }
+        Picker(selection: Binding(get: { language }, set: { language = $0; commit() })) {
+            Text("Auto (Türkçe + English)").tag("auto")
+            Text("Türkçe").tag("tr")
+            Text("English").tag("en")
+        } label: {
+            Text("Language")
+        }
+        .pickerStyle(.menu)
+        HStack {
+            SecureField("Cloud STT API key (stored in macOS Keychain)", text: $apiKey)
+                .onSubmit { saveKey() }
+            Button("Save Key") { saveKey() }
+                .controlSize(.small)
+            if savedKey {
+                Button("Clear") { clearKey() }
+                    .controlSize(.small)
+            }
+        }
+        Text(keyStatus ?? statusLine)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .onAppear {
+                savedKey = APIKeyStore.read(service: APIKeyStore.sttService) != nil
+                apiKey = ""
+            }
+            .onDisappear { commit() }
+    }
+
+    private var statusLine: String {
+        if savedKey { return "Key saved in macOS Keychain (com.aytunc.yondu.stt-api-key)." }
+        if CloudSTTKey.resolve(endpoint: endpoint) != nil {
+            return "Using an OpenAI key from the environment or the model key in Keychain."
+        }
+        return "No key yet: Apple SpeechAnalyzer listens until you save one. Audio of each finished sentence is sent to the endpoint."
+    }
+
+    private func apply(_ choice: CloudSTTPreset) {
+        endpoint = choice.endpoint
+        model = choice.model
+        commit()
+    }
+
+    private func commit() {
+        let settings = VoiceSettings()
+        let changed = settings.cloudEndpoint != endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            || settings.cloudModel != model.trimmingCharacters(in: .whitespacesAndNewlines)
+            || settings.cloudLanguage != language
+        settings.cloudEndpoint = endpoint
+        settings.cloudModel = model
+        settings.cloudLanguage = language
+        endpoint = settings.cloudEndpoint
+        model = settings.cloudModel
+        if changed, voiceEngine == .cloudSTT { onChange() }
+    }
+
+    private func saveKey() {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            try APIKeyStore.save(trimmed, service: APIKeyStore.sttService)
+            apiKey = ""
+            savedKey = true
+            keyStatus = "Saved to macOS Keychain."
+            if voiceEngine != .cloudSTT {
+                voiceEngine = .cloudSTT
+            } else {
+                onChange()
+            }
+        } catch {
+            keyStatus = "Keychain save failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func clearKey() {
+        APIKeyStore.delete(service: APIKeyStore.sttService)
+        apiKey = ""
+        savedKey = false
+        keyStatus = "Key removed from Keychain."
+        if voiceEngine == .cloudSTT { onChange() }
     }
 }

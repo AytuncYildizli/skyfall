@@ -1,3 +1,5 @@
+import SkyfallCore
+import SkyfallVoice
 import Foundation
 
 // ---------------------------------------------------------------------------
@@ -18,11 +20,14 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
     case parakeet
     /// Apple's on-device SpeechAnalyzer + DictationTranscriber.
     case appleSpeechAnalyzer
+    /// OpenAI-compatible cloud transcription (OpenAI, Groq): Turkish and English, mixed.
+    case cloudSTT
 
     public var displayName: String {
         switch self {
         case .parakeet: return "Parakeet TDT 0.6B int8"
         case .appleSpeechAnalyzer: return "Apple SpeechAnalyzer"
+        case .cloudSTT: return "Cloud STT (OpenAI / Groq)"
         }
     }
 
@@ -30,6 +35,7 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
         switch self {
         case .parakeet: return "Recommended · best at general commands, needs a download"
         case .appleSpeechAnalyzer: return "Best at the names of your apps · on this Mac, no extra model"
+        case .cloudSTT: return "Turkish + English, mixed, detected automatically · fast cloud transcription"
         }
     }
 }
@@ -180,5 +186,70 @@ public struct VoiceSettings {
             return min(max(speed, Self.replySpeeds.lowerBound), Self.replySpeeds.upperBound)
         }
         nonmutating set { defaults.set(newValue, forKey: Self.replySpeedKey) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cloud STT settings: preset, endpoint, model, language. The key is in the
+// Keychain (APIKeyStore.sttService), never in UserDefaults.
+// ---------------------------------------------------------------------------
+
+extension VoiceSettings {
+    public static let cloudEndpointKey = "skyfall.cloudSTT.endpoint"
+    public static let cloudModelKey = "skyfall.cloudSTT.model"
+    public static let cloudLanguageKey = "skyfall.cloudSTT.language"
+    public static let cloudLanguages = ["auto", "tr", "en"]
+
+    public var cloudEndpoint: String {
+        get { nonEmpty(defaults.string(forKey: Self.cloudEndpointKey)) ?? CloudSTTPreset.openai.endpoint }
+        nonmutating set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.cloudEndpointKey) }
+    }
+
+    public var cloudModel: String {
+        get { nonEmpty(defaults.string(forKey: Self.cloudModelKey)) ?? CloudSTTPreset.openai.model }
+        nonmutating set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.cloudModelKey) }
+    }
+
+    /// "auto" (detect Turkish and English per utterance), "tr" or "en".
+    public var cloudLanguage: String {
+        get {
+            let value = defaults.string(forKey: Self.cloudLanguageKey) ?? "auto"
+            return Self.cloudLanguages.contains(value) ? value : "auto"
+        }
+        nonmutating set { defaults.set(newValue, forKey: Self.cloudLanguageKey) }
+    }
+
+    public func applyCloudPreset(_ preset: CloudSTTPreset) {
+        cloudEndpoint = preset.endpoint
+        cloudModel = preset.model
+    }
+
+    private func nonEmpty(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
+    }
+}
+
+/// Where the Cloud STT key comes from, in order: the dedicated Keychain item,
+/// SKYFALL_STT_API_KEY, then for OpenAI endpoints OPENAI_API_KEY or the
+/// model key in the Keychain when it is an OpenAI key ("sk-…").
+public enum CloudSTTKey {
+    public static func resolve(
+        endpoint: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        sttKeychain: () -> String? = { APIKeyStore.read(service: APIKeyStore.sttService) },
+        modelKeychain: () -> String? = { APIKeyStore.read() }
+    ) -> String? {
+        if let key = clean(sttKeychain()) { return key }
+        if let key = clean(environment["SKYFALL_STT_API_KEY"]) { return key }
+        guard URL(string: endpoint)?.host?.lowercased() == "api.openai.com" else { return nil }
+        if let key = clean(environment["OPENAI_API_KEY"]) { return key }
+        if let key = clean(modelKeychain()), key.hasPrefix("sk-") { return key }
+        return nil
+    }
+
+    private static func clean(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
     }
 }

@@ -1108,7 +1108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.store = store
         settings.onInputDeviceChange = { [weak self] in (self?.driver as? RealSession)?.inputDeviceChanged() }
         settings.onSpeechLanguageChange = { [weak self] in
-            guard let self, self.driver is RealSession, self.settings.voiceEngine == .appleSpeechAnalyzer
+            guard let self, self.driver is RealSession,
+                  self.settings.voiceEngine == .appleSpeechAnalyzer || self.settings.voiceEngine == .cloudSTT
             else { return }
             self.startSession(demo: false)
         }

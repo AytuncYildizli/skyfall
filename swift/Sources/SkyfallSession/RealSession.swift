@@ -1343,12 +1343,18 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func loadVoice() async -> Bool {
         if let voiceLoadProvider { return await voiceLoadProvider() }
         if withLock({ voiceSession != nil }) { return true }
-        send(.statusText(voiceEngineKind == .parakeet ? "Loading voice model…" : "Starting Apple speech…"))
+        send(.statusText(voiceEngineKind == .parakeet ? "Loading voice model…"
+            : voiceEngineKind == .cloudSTT ? "Starting Cloud STT…" : "Starting Apple speech…"))
+
         do {
             try await startVoiceSession()
         } catch {
             send(.error(voiceLoadError(error)))
             return false
+        }
+        let startedSession = withLock { voiceSession }
+        if let note = await MainActor.run(body: { startedSession?.startupNote }) {
+            send(.statusText(note))
         }
         // Round 11, section D: listening has started - load the language
         // model in the background so the first request does not pay it.
@@ -1365,6 +1371,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return "\(Self.voiceUnavailable) (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"
         case .appleSpeechAnalyzer:
             return "Apple speech unavailable (\(error))"
+        case .cloudSTT:
+            return "Cloud STT unavailable (\(error))"
         }
     }
 
@@ -1416,6 +1424,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
         case .final(let text, let decodeMs, let startedAt):
             processDecodedFinal(text, decodeMs: decodeMs, started: startedAt)
+        case .status(let text):
+            send(.statusText(text))
         }
     }
 
