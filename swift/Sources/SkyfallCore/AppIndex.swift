@@ -50,6 +50,9 @@ public struct AppIndex: Sendable {
         "my text": "messages",
         "browser": "safari",
         // Turkish spoken app names
+        "slaki": "slack",
+        "sleki": "slack",
+        "slek": "slack",
         "ayarlar": "system settings",
         "sistem ayarları": "system settings",
         "sistem ayarlari": "system settings",
@@ -226,7 +229,10 @@ public struct AppIndex: Sendable {
     /// window to open: "Trackpad (System Settings)", or the
     /// "ThemeWidgetControlViewService" of an app that is open.
     static func isHelper(_ bundleURL: URL?) -> Bool {
-        ["appex", "xpc"].contains(bundleURL?.pathExtension ?? "")
+        if ["appex", "xpc"].contains(bundleURL?.pathExtension ?? "") { return true }
+        // Nested apps such as Slack Helper live inside another app bundle.
+        let path = bundleURL?.path ?? ""
+        return path.contains(".app/Contents/")
     }
 
     private static func runningApplications() -> [AppRef] {
@@ -286,11 +292,14 @@ public struct AppIndex: Sendable {
 
     public func resolve(_ raw: String) -> AppResolution {
         let direct = resolveExactOrPartial(raw)
-        if direct != .none { return direct }
+        if case .found = direct { return direct }
+        // "slacki" is a prefix-extension of both Slack and Slack Helper.
+        // The Turkish stem "slack" is the exact app name, so prefer that.
         for stem in AppIndex.turkishStemCandidates(raw).dropFirst() {
             let hit = resolveExactOrPartial(stem)
-            if hit != .none { return hit }
+            if case .found = hit { return hit }
         }
+        if direct != .none { return direct }
         return .none
     }
 

@@ -114,4 +114,20 @@ import Testing
         #expect(parseRequest("Slack'i kapatır mısın") == .single(.quitApp(name: "slack'i")))
         #expect(parseRequest("Slack'i kapatabilir misin") == .single(.quitApp(name: "slack'i")))
     }
+
+    @Test func slackTurkishSuffixResolvesToSlack() {
+        let index = AppIndex()
+        for phrase in ["slacki aç", "Slack'i aç", "slaki aç", "sleki aç"] {
+            let parsed = parseRequest(phrase)
+            guard case .openList(let names) = parsed, let first = names.first else {
+                Issue.record("did not parse \(phrase): \(String(describing: parsed))")
+                continue
+            }
+            guard case .found(let app) = index.resolveHeard(first) else {
+                Issue.record("did not resolve \(phrase) from \(first): \(String(describing: index.resolveHeard(first)))")
+                continue
+            }
+            #expect(app.bundleId == "com.tinyspeck.slackmacgap")
+        }
+    }
 }
