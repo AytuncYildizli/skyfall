@@ -624,6 +624,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// whenever no plan is executing. Tiny trackpad drift must not pause a
     /// plan; only deliberate movement past the threshold counts.
     private var takeoverAnchor: CGPoint?
+    /// The execution the anchor belongs to. Each execution (a plan starting
+    /// or resuming) gets a new generation, so its first mouse event places
+    /// the anchor again: where the cursor was before says nothing about
+    /// whether the person moved it now. A lone cursor update while an app
+    /// opens used to read as "you took over".
+    private var takeoverAnchorGeneration: Int?
     private var undoState: (offer: UndoOffer, appName: String?, requestText: String)?
     private lazy var defaultScreenProbe = TreeFreshnessProbe(treeFreshness)
 
@@ -1464,8 +1470,21 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// The audio thread's view of the mic: level for the waveform, samples
     /// handed to the @MainActor voice session.
+    /// Until then the microphone's samples are dropped: Yondu's own arrow
+    /// whistle is playing through the speakers.
+    private var ownSoundUntilMs: Double = 0
+    /// Room tail after the whistle ends.
+    static let ownSoundTailMs: Double = 150
+
+    public func ignoreOwnSound(forSeconds seconds: Double) {
+        withLock { ownSoundUntilMs = uptimeMs() + seconds * 1000 + Self.ownSoundTailMs }
+    }
+
+    var isIgnoringOwnSound: Bool { withLock { uptimeMs() < ownSoundUntilMs } }
+
     private func handleMic(samples: [Float], rms: Double) {
         let now = uptimeMs()
+        if withLock({ now < ownSoundUntilMs }) { return }
         let holdBlocked = voiceSettings.holdToTalk && !withLock({ holdToTalkPressed })
         let pointer = pointerNow()
         let (feeder, whistled) = withLock { () -> (VoiceAudioFeeder?, WhistleEvent?) in
@@ -3082,9 +3101,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// scrolls and key presses always count as takeover.
     private func trackPhysicalCursor(_ event: TapEvent, active: ActiveRequest) {
         guard !event.isSkyfallEvent else { return }
-        let executing = active.withLock { $0.executing && !$0.paused && !$0.cancelled.isSet }
+        let (executing, generation) = active.withLock {
+            ($0.executing && !$0.paused && !$0.cancelled.isSet, $0.executionGeneration)
+        }
         withLock {
-            if takeoverAnchor == nil || !executing { takeoverAnchor = event.location }
+            if takeoverAnchor == nil || !executing || takeoverAnchorGeneration != generation {
+                takeoverAnchor = event.location
+                takeoverAnchorGeneration = generation
+            }
         }
     }
 

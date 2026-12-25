@@ -314,6 +314,7 @@ struct AgentCursorView: View {
 /// The Cursor tab.
 struct CursorSections: View {
     @Binding var look: CursorLook
+    @State private var yakaEffects = YakaEffects.isOn()
 
     var body: some View {
         Section {
@@ -354,6 +355,15 @@ struct CursorSections: View {
             .frame(height: 72)
             .accessibilityElement()
             .accessibilityLabel("The cursor while clicking, typing, scrolling and pointing something out")
+        }
+        Section {
+            Toggle(isOn: $yakaEffects) {
+                Text("Arrow & whistle effects")
+                Text("Yondu's red arrow flies to what it acts on, with a short whistle.")
+            }
+            .onChange(of: yakaEffects) { _, on in
+                UserDefaults.standard.set(on, forKey: YakaEffects.key)
+            }
         }
         Section {
             Picker("Color", selection: $look.tint) {

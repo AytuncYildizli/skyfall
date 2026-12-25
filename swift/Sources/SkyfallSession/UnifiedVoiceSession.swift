@@ -242,7 +242,7 @@ public final class UnifiedVoiceSession {
                 let config = CloudSTTConfig(
                     endpoint: settings.cloudEndpoint,
                     model: settings.cloudModel,
-                    language: settings.cloudLanguage,
+                    language: settings.cloudRequestLanguage,
                     apiKey: key,
                     prompt: CloudSTTRequest.prompt(appNames: AppIndex.shared.spokenNames(limit: 40))
                 )
