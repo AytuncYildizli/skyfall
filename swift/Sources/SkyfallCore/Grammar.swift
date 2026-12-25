@@ -91,10 +91,32 @@ public func keymapCommand(_ command: Command) -> (name: String, verb: String)? {
 }
 
 /// Parse a request into instant commands. `nil` when nothing matches.
+
+/// "Slack'i gizle" opens Slack and hides it. "Slack'i küçült" minimizes it.
+private func turkishNamedWindowCommand(_ lowered: String) -> InstantParse? {
+    let folded = foldTurkish(lowered)
+    let verbs: [(String, String)] = [
+        (" gizle", "cmd+h"),
+        (" küçült", "cmd+m"),
+        (" kucult", "cmd+m"),
+    ]
+    for (suffix, key) in verbs where folded.hasSuffix(foldTurkish(suffix)) {
+        let name = String(lowered.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+        let foldedName = foldTurkish(name)
+        guard !name.isEmpty, foldedName != "uygulamayi", foldedName != "pencereyi" else { return nil }
+        guard let combo = KeyCombo(machine: key) else { return nil }
+        return .compound([.open(names: [name]), .press(combo)])
+    }
+    return nil
+}
+
 public func parseRequest(_ text: String) -> InstantParse? {
     let trimmed = withoutPoliteOpening(text)
     guard !trimmed.isEmpty else { return nil }
     let lowered = normalizeGrammarText(trimmed)
+    if let window = turkishNamedWindowCommand(lowered) { return window }
+    let volume = foldTurkish(lowered)
+    if ["sesi ac", "sesi kis", "sesi kapat", "sesi acar misin"].contains(volume) { return nil }
     if let url = parseOpenURL(trimmed) {
         return .single(.openURL(url: url.url, browser: url.browser))
     }
