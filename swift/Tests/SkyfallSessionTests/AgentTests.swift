@@ -788,7 +788,7 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         let tap = setup.harness.tap
         setup.harness.poster.onDrag = {
             var event = TapEvent(type: .leftMouseDragged, location: CGPoint(x: 200, y: 140))
-            event.movedPt = nudge ? 3 : 40
+            event.movedPt = nudge ? 3 : 100
             tap.fire(event)
         }
         setup.relay.receive(call(1, "drag", "{\"id\":\"\(id)\",\"lines\":[[[0,0],[0.5,0.5],[1,1]]]}"))

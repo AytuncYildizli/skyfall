@@ -63,6 +63,8 @@ class OverlayPanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
+        // Another app is nearly always in front of the HUD.
+        allowsToolTipsWhenApplicationIsInactive = true
         contentView = content
     }
 
@@ -987,26 +989,34 @@ final class ReplySpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func speak(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        let spoken = Self.withKeyNames(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !spoken.isEmpty else { return }
         synthesizer.stopSpeaking(at: .immediate)
         let settings = VoiceSettings()
-        let utterance = AVSpeechUtterance(string: trimmed)
+        let utterance = AVSpeechUtterance(string: spoken)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * Float(settings.replySpeed)
         // nil, also for a voice that was removed, is the system's.
         utterance.voice = settings.replyVoice.flatMap(AVSpeechSynthesisVoice.init(identifier:))
         current = utterance
-        onChange?(trimmed)
+        onChange?(spoken)
         synthesizer.speak(utterance)
     }
 
     var isSpeaking: Bool { synthesizer.isSpeaking }
+
+    /// The voice skips key symbols: "⌘C" would be "C".
+    static func withKeyNames(_ text: String) -> String {
+        let modifiers = ["command", "shift", "option", "control"].map { (modifierGlyph($0), $0) }
+        let keys = ["return", "escape", "delete", "space", "up", "down", "left", "right", "tab"].map { (keyGlyph($0), $0) }
+            + [(keyGlyph("pageup"), "page up"), (keyGlyph("pagedown"), "page down")]
+        return (modifiers + keys).reduce(text) { $0.replacingOccurrences(of: $1.0, with: "\($1.1) ") }
+    }
 }
 
 // MARK: - Delegate
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let demo: Bool
     private let voiceHealth = VoiceHealth()
     private let replySpeaker = ReplySpeaker()
@@ -1045,6 +1055,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var liveSettings = LiveSettings()
     private let updates = UpdateController(model: .gitHub())
     private var updateMenuItem: NSMenuItem?
+    /// For reading only: without an action they stay grey.
+    private let modelMenuItem = NSMenuItem()
+    private let voiceMenuItem = NSMenuItem()
     private var focusTestRunner: FocusTest?
     /// Round 9: first-run onboarding (live launches only).
     private var onboarding: OnboardingController?
@@ -1154,6 +1167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.startSession(demo: false)
         }
         settings.store = store
+        settings.engines = { [weak self] in self?.engineLabels }
         settings.onInputDeviceChange = { [weak self] in (self?.driver as? RealSession)?.inputDeviceChanged() }
         settings.onSpeechLanguageChange = { [weak self] in
             guard let self, self.driver is RealSession,
@@ -1167,6 +1181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.session?.setMicEnabled(true)
         }
         settings.onOpenHistory = { [weak self] in self?.showActionLog() }
+        if !demo, !focusTest, !autopilot { ActionLog.shared.adoptOlderLog() }
         // Entries may have become too old while Skyfall was not running.
         Task.detached(priority: .utility) { ActionLog.shared.expire() }
 
@@ -1384,9 +1399,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Spoken replies: conversational proposals (answers, questions,
-    /// decline reasons) are spoken as they arrive, and a completed action
-    /// request gets a short spoken confirmation so enabling the setting is
-    /// audible for action requests too.
+    /// decline reasons) are spoken as they arrive, and a request that acted or
+    /// failed ends with its status line said aloud.
     private func speakEvent(_ event: SessionEvent) {
         switch event {
         case .proposedAction(let proposed):
@@ -1403,11 +1417,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .permissionRequest(let app):
             replySpeaker.speak(app.question)
         case .responseDone(let status):
-            guard status == .completed, !store.snapshot.shownOnly,
-                  let action = store.snapshot.proposedAction,
-                  !Self.isConversational(action.kind)
-            else { return }
-            replySpeaker.speak("Done — \(Self.actionConfirmation(for: action))")
+            let snapshot = store.snapshot
+            let acted = status == .completed && !snapshot.shownOnly
+                && snapshot.proposedAction.map { !Self.isConversational($0.kind) } == true
+            if acted || status == .failed, let outcome = snapshot.statusText { replySpeaker.speak(outcome) }
         default:
             break
         }
@@ -1432,22 +1445,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func isConversational(_ kind: ActionKind) -> Bool {
         kind == .answer || kind == .ask || kind == .decline
-    }
-
-    /// A short spoken summary of a performed action. Never reads typed
-    /// text or URLs aloud — those can be secrets.
-    private static func actionConfirmation(for action: ProposedAction) -> String {
-        switch action.kind {
-        case .click: return "clicked \(action.label ?? "the item")"
-        case .type: return "typed into the field"
-        case .scroll: return "scrolled \(action.direction?.rawValue ?? "down")"
-        case .key: return "pressed \(action.keys ?? "the keys")"
-        case .open: return "opened \(action.app ?? action.label ?? "the app")"
-        case .openURL: return "opened the link"
-        case .point: return "pointed at \(action.label ?? "it")"
-        case .highlight: return "highlighted the text"
-        default: return "done"
-        }
     }
 
     /// True when the text answered an open question: no request starts then.
@@ -1553,6 +1550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onResetPosition: { [weak self] in self?.panels.resetHUDPosition() },
             onToggleMic: { [weak self] in self?.toggleMute() }
         )
+        bar.engines = engineLabels
         bar.typing = typing.takesStatusLine(snapshot)
         bar.onType = { [weak self] in self?.beginTyping() }
         let unfolding = !panels.isBarUnfolded
@@ -1759,6 +1757,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Mute microphone", action: #selector(toggleMute), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        menu.addItem(modelMenuItem)
+        menu.addItem(voiceMenuItem)
+        menu.addItem(.separator())
         let policyMenu = NSMenu()
         for policy in ActingPolicy.allCases {
             let choice = policyMenu.addItem(
@@ -1795,12 +1796,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &subscriptions)
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.delegate = self
         item.menu = menu
         statusItem = item
     }
 
     private func updateMenuState(snapshot: SessionSnapshot) {
         guard let menu = statusItem?.menu else { return }
+        modelMenuItem.title = engineLabels.modelLine
+        voiceMenuItem.title = engineLabels.voiceLine
         if let mute = menu.item(withTitle: "Mute microphone")
             ?? menu.items.first(where: { $0.title.hasPrefix("Mute") || $0.title.hasPrefix("Unmute") }) {
             mute.title = snapshot.micEnabled ? "Mute microphone" : "Unmute microphone"
@@ -1815,6 +1819,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let resetItem = menu.items.first(where: { $0.title == "Reset HUD position" }) {
             resetItem.isEnabled = panels.hasCustomHUDPosition
         }
+    }
+
+    /// The model and speech engine that run now. In the demo, the chosen ones.
+    private var engineLabels: EngineLabels {
+        let real = driver as? RealSession
+        return EngineLabels(
+            loadedModel: real?.loadedModelName, engine: real?.activeVoiceEngine ?? settings.voiceEngine
+        )
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        updateMenuState(snapshot: store.snapshot)
     }
 
     @objc private func toggleBar() {
@@ -1887,7 +1903,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.informativeText = """
             Yondu will send, delete, buy and close things in any app without asking first. If it mishears you or picks the wrong button, you may not be able to undo it.
 
-            Move the mouse or press a key to pause it. ⇧⌘Esc stops it.
+            \(liveSettings.stopHint)
             """
             // Return must not agree to this: Cancel comes first.
             alert.addButton(withTitle: "Cancel")
@@ -1897,7 +1913,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.informativeText = """
             It will click and type without asking about each app. It still asks before sending, deleting or buying.
 
-            Move the mouse or press a key to pause it. ⇧⌘Esc stops it.
+            \(liveSettings.stopHint)
             """
             alert.addButton(withTitle: "Allow in All Apps")
             alert.addButton(withTitle: "Cancel")

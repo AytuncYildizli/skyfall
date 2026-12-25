@@ -120,34 +120,39 @@ public enum AXActions {
         return false
     }
 
-    /// Wait until `pid` has an on-screen window, or `limit` seconds pass.
-    public static func waitForWindow(pid: pid_t, limit: Double = 1.0, cancelled: () -> Bool = { false }) -> Bool {
-        let deadline = Date().addingTimeInterval(limit)
-        while Date() < deadline {
-            if cancelled() { return false }
-            if SkyfallCore.frontWindowFrame(pid: pid) != nil { return true }
-            unminimize(pid: pid)
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        return SkyfallCore.frontWindowFrame(pid: pid) != nil
-    }
-
-    private static func unminimize(pid: pid_t) {
-        guard AXIsProcessTrusted() else { return }
+    /// Wait until `pid` has a window on the screen, and bring its main one
+    /// before the others. False when none shows within `limit` seconds.
+    public static func showWindow(pid: pid_t, limit: Double = 1.0, cancelled: () -> Bool = { false }) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
-        var windows: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success,
-            let array = windows as? [AXUIElement]
+        let deadline = Date().addingTimeInterval(limit)
+        while SkyfallCore.frontWindowFrame(pid: pid) == nil {
+            if cancelled() || Date() >= deadline { return false }
+            unminimize(app)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        var main: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute as CFString, &main) == .success,
+            let main, CFGetTypeID(main) == AXUIElementGetTypeID() {
+            AXUIElementPerformAction(main as! AXUIElement, kAXRaiseAction as CFString)
+        }
+        return true
+    }
+
+    /// Take one window out of the Dock when all of them are in it.
+    private static func unminimize(_ app: AXUIElement) {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+            let windows = value as? [AXUIElement], let first = windows.first
         else { return }
-        for window in array {
+        let allMinimized = windows.allSatisfy { window in
             AXUIElementSetMessagingTimeout(window, messagingTimeout)
             var minimized: CFTypeRef?
-            if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success,
-                let flag = minimized as? Bool, flag
-            {
-                AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-            }
+            return AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success
+                && minimized as? Bool == true
+        }
+        if allMinimized {
+            AXUIElementSetAttributeValue(first, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         }
     }
 

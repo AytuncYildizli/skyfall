@@ -595,10 +595,11 @@ only showing, or to all apps. Once allowed, Skyfall performs the proposed action
 the screen, and decides the next step until the request is done, the cascade
 asks a question, the same step would repeat, or the 20-action limit is
 reached. Complete instant commands such as `scroll down` still stop after
-their plan. It pauses on physical mouse or keyboard takeover, and
-stops on Esc, the action card's Stop button, or ⇧⌘Esc. Irreversible actions
+their plan. You can keep using the mouse while it works. It stops on Esc, the
+action card's Stop button, or ⇧⌘Esc. An option in Settings › Actions pauses it
+when you use the mouse or keyboard. Irreversible actions
 need a hardware click or key press. Every performed action is logged locally under
-`~/Library/Application Support/Skyfall`.
+`~/Library/Application Support/Yondu`.
 
 ## Support Skyfall
 

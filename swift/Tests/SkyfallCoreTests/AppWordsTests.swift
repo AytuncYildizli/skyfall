@@ -370,10 +370,8 @@ private var safariPage: [Element] {
 /// The positive control for the case above: the same search with no matching
 /// element is a real web search - the browser's search field gets focused.
 @Test func impliedAppPlanFocusesTheFieldForARealWebSearch() {
-    let plan = try? #require(
-        impliedAppPlan(
-            "Search the web for pizza", elements: safariPage, frontApp: front("Safari")
-        )
+    let plan = impliedAppPlan(
+        "Search the web for pizza", elements: safariPage, frontApp: front("Safari")
     )
     guard case .click(let clicked, _, _)? = plan?.steps.first else {
         Issue.record("expected a click, got \(plan?.steps.first as Any)")
@@ -385,12 +383,10 @@ private var safariPage: [Element] {
 /// "look up ... on the web" in front of Safari with nothing on the page
 /// carrying the object is a web search too.
 @Test func impliedAppPlanFocusesTheFieldForALookup() {
-    let plan = try? #require(
-        impliedAppPlan(
-            "look up the recipe for sourdough on the web",
-            elements: [element("1", role: "AXTextField", label: "Search the web")],
-            frontApp: front("Safari")
-        )
+    let plan = impliedAppPlan(
+        "look up the recipe for sourdough on the web",
+        elements: [element("1", role: "AXTextField", label: "Search the web")],
+        frontApp: front("Safari")
     )
     guard case .click(let clicked, _, _)? = plan?.steps.first else {
         Issue.record("expected a click, got \(plan?.steps.first as Any)")
@@ -497,11 +493,9 @@ private var safariPage: [Element] {
 /// A web search in front of Safari whose object nothing on the page carries:
 /// the field gets focused, not a page element.
 @Test func impliedAppPlanFocusesTheFieldWhenNothingMatches() {
-    let plan = try? #require(
-        impliedAppPlan(
-            "search the web for sourdough bread",
-            elements: safariPage, frontApp: front("Safari")
-        )
+    let plan = impliedAppPlan(
+        "search the web for sourdough bread",
+        elements: safariPage, frontApp: front("Safari")
     )
     guard case .click(let clicked, _, _)? = plan?.steps.first else {
         Issue.record("expected a click, got \(plan?.steps.first as Any)")

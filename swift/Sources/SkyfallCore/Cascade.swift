@@ -193,6 +193,9 @@ public struct ActArgs {
     public var overflow: [Element] = []
     /// Gets an answer while it is written: the whole text so far each time.
     public var answerProgress: ReplyProgress?
+    /// The app whose window text an answer may read; nil answers from the
+    /// elements alone.
+    public var windowPid: Int32?
     /// Last live scroll, so "more" / "again" can repeat it.
     public var lastScroll: (direction: Direction, amount: Int)?
 
@@ -225,13 +228,18 @@ public struct ActArgs {
 }
 
 /// The frontmost app as the instant layer and the router see it.
-public struct FrontAppInfo {
+public struct FrontAppInfo: Sendable {
     public var name: String
     public var bundleId: String?
+    public var windowTitle: String?
+    /// The page a browser shows.
+    public var url: String?
 
-    public init(name: String, bundleId: String?) {
+    public init(name: String, bundleId: String?, windowTitle: String? = nil, url: String? = nil) {
         self.name = name
         self.bundleId = bundleId
+        self.windowTitle = windowTitle
+        self.url = url
     }
 }
 
@@ -547,7 +555,7 @@ public func quotedString(_ task: String) -> String? {
 /// Lowercase, strip punctuation, strip one leading verb and the stop words.
 public func normalizePhrase(_ task: String) -> String {
     let source = quotedString(task) ?? task
-    let lowered = String(source.lowercased().map { character -> Character in
+    let lowered = String(lowercase(source).map { character -> Character in
         if character.isLetter || character.isNumber || character == " " || character == "-" {
             return character
         }
@@ -580,10 +588,9 @@ public func normalizePhrase(_ task: String) -> String {
 }
 
 func normalizeLabel(_ label: String) -> String {
-    label
+    lowercase(label)
         .split(separator: " ", omittingEmptySubsequences: true)
         .joined(separator: " ")
-        .lowercased()
 }
 
 /// The menu-bar item a display request names: "show me the Apple menu" ->
@@ -603,7 +610,7 @@ public func displayMenuMatch(_ elements: [Element], task: String) -> Int? {
 
 /// Lowercased words with punctuation dropped: "Google Event." -> "google event".
 func plainText(_ text: String) -> String {
-    String(text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " })
+    String(lowercase(text).map { $0.isLetter || $0.isNumber ? $0 : " " })
         .split(separator: " ", omittingEmptySubsequences: true)
         .joined(separator: " ")
 }
@@ -702,16 +709,22 @@ let IRREVERSIBLE = [
     "checkout", "submit", "confirm", "transfer", "publish", "post",
     "empty trash", "uninstall", "format", "sign out", "log out", "quit",
     "discard", "overwrite", "reset",
+    // Turkish, also as in "siler misin".
+    "sil", "siler", "kaldır", "kaldırır", "gönder", "gönderir", "öde", "öder", "ödeme yap", "satın al", "satın alır",
+    "sipariş ver", "onayla", "onaylar", "yayınla", "yayınlar", "sıfırla", "sıfırlar", "biçimlendir", "üzerine yaz",
+    "çıkış yap", "oturumu kapat", "çöpe at", "çöpü boşalt",
 ]
 
 /// Word-boundary, case-insensitive phrase containment (punctuation is space).
 public func containsPhrase(haystack: String, needle: String) -> Bool {
-    let normalized = String(haystack.lowercased().map { character -> Character in
+    let normalized = String(lowercase(haystack).map { character -> Character in
         character.isLetter || character.isNumber ? character : " "
     })
     .split(separator: " ", omittingEmptySubsequences: true)
     .joined(separator: " ")
-    return " \(normalized) ".contains(" \(needle) ")
+    // Capitals lose the dotless ı: "KALDIR" becomes "kaldir".
+    func dotted(_ text: String) -> String { text.replacingOccurrences(of: "ı", with: "i") }
+    return dotted(" \(normalized) ").contains(dotted(" \(needle) "))
 }
 
 /// True when the task or the picked label names an irreversible action.
@@ -791,6 +804,47 @@ func keyComboFromReply(_ reply: String) -> KeyCombo? {
         text = text.replacingOccurrences(of: glyph, with: machine)
     }
     return KeyCombo(machine: text).flatMap { $0.isPressable ? $0 : nil }
+}
+
+/// What a request says when it means a key that is pressed alone. "Go", "ok"
+/// and "tamam" are not here: Return sends messages, and "there you go" is said
+/// to people.
+private let keyNames: [String: Set<String>] = [
+    "return": ["return", "enter", "submit", "send", "confirm", "gönder", "onayla"],
+    "escape": ["escape", "esc", "cancel", "close", "dismiss", "exit", "leave", "iptal", "kapat", "vazgeç", "çık"],
+    "delete": ["delete", "backspace", "erase", "remove", "clear", "sil", "silme", "temizle"],
+    "space": ["space", "spacebar", "play", "pause", "stop", "boşluk", "boşluğa", "oynat", "duraklat", "durdur"],
+    "tab": ["tab", "field", "next", "previous", "sekme", "sonraki", "önceki"],
+    "up": ["up", "previous", "above", "yukarı", "üst", "önceki"],
+    "down": ["down", "next", "below", "aşağı", "alt", "sonraki"],
+    "left": ["left", "back", "previous", "sol", "sola", "geri"],
+    "right": ["right", "forward", "next", "sağ", "sağa", "ileri"],
+    "pageup": ["pageup", "page", "sayfa"],
+    "pagedown": ["pagedown", "page", "sayfa"],
+]
+
+/// Words of thanks, farewell and hesitation. A request made of them asks for
+/// no key.
+private let pleasantries: Set<String> = [
+    "thank", "thanks", "you", "very", "so", "much", "a", "lot", "ok", "okay", "yes", "yeah", "no", "well", "please",
+    "good", "great", "nice", "bye", "goodbye", "night", "morning", "see", "later", "there", "go", "welcome",
+    "mm", "mhm", "hmm", "hm", "uh", "um", "huh", "ah", "oh",
+    "teşekkür", "teşekkürler", "ederim", "ederiz", "çok", "sağ", "ol", "olun", "tamam", "evet", "hayır", "peki",
+    "güle", "hoşça", "kal", "görüşürüz", "iyi", "günler", "geceler",
+]
+
+/// Whether a key the model wrote down can be what was asked for. It writes one
+/// for anything: Return for "thank you", which sends a message, and ⌘Q for
+/// "bye". From PycKamil/skyfall b0c483c.
+func requestAllows(_ combo: KeyCombo, task: String) -> Bool {
+    let said = words(task)
+    guard !said.allSatisfy(pleasantries.contains) else { return false }
+    guard combo.modifiers.isEmpty || combo.modifiers == ["shift"] else {
+        // One word is no description of a shortcut.
+        return said.count >= 2
+    }
+    guard let names = keyNames[combo.key] else { return said.contains(combo.key.lowercased()) }
+    return said.contains(where: names.contains)
 }
 
 /// The open-type verbs: the open route may only produce `open` when the
@@ -1240,9 +1294,13 @@ public func shortcutCandidates(keymap: Keymap, frontApp: FrontAppInfo?) -> [Shor
 // The answer route's tree text
 // ---------------------------------------------------------------------------
 
-/// The tree-text answer route accepts tree text below this many characters of
-/// labels, and the route fails rather than falling back to a live capture.
+/// A screen with fewer characters of text may show a picture: the model may
+/// say that the text does not hold the answer, and the picture is looked at.
 public let TREE_ANSWER_MIN_CHARS = 120
+/// What an answer reads of a screen. The local engine holds 4096 tokens.
+private let TREE_ANSWER_MAX_CHARS = 6000
+/// The reply of a model that finds no answer in the text.
+private let NOT_IN_TEXT = "NOT_IN_TEXT"
 /// Answer conversations cap here: about 60 words of plain text.
 public let TREE_ANSWER_MAX_OUTPUT_TOKENS = 96
 
@@ -1255,30 +1313,59 @@ private final class FirstTextClock: @unchecked Sendable {
     func note(_ ms: Double) { lock.withLock { stored = stored ?? ms } }
 }
 
-/// Answer one request from the tree text: one generate call over the
-/// elements' summary, no screenshot. Throws when the tree carries too little
-/// text; the caller then falls back to a vision answer or asks.
-func treeTextAnswer(
-    _ elements: [Element], question: String, model: any Model, progress: ReplyProgress? = nil
-) throws -> AnswerResult {
-    let totalChars = elements.reduce(0) { $0 + $1.label.count }
-    guard totalChars >= TREE_ANSWER_MIN_CHARS else {
-        throw SkyfallError(
-            "answer route: the tree carries \(totalChars) chars of labels, below the \(TREE_ANSWER_MIN_CHARS) needed to answer from text"
-        )
+/// "What is in this picture": the question is about what only a look shows.
+func asksAboutPicture(_ task: String) -> Bool {
+    let pictures: Set<String> = [
+        "picture", "photo", "photograph", "image", "resim", "resimde", "resimdeki",
+        "fotoğraf", "fotoğrafta", "fotoğraftaki", "görsel", "görselde", "görseldeki",
+    ]
+    return !pictures.isDisjoint(with: words(task))
+}
+
+/// What the screen in front says, for an answer: the app, its window, the page
+/// and the text. With `windowPid` that is the window's own text in its order,
+/// otherwise the labels of the elements.
+func screenText(_ elements: [Element], frontApp: FrontAppInfo?, windowPid: Int32?) -> String {
+    var lines: [String] = []
+    if let frontApp {
+        lines.append("App: \(frontApp.name)")
+        if let title = frontApp.windowTitle, !title.isEmpty { lines.append("Window title: \(title)") }
+        if let url = frontApp.url, !url.isEmpty { lines.append("URL: \(url)") }
     }
-    let summary = routerSummary(elements, maxItems: 200, maxChars: 3000)
+    var body = ""
+    if let windowPid, !keepsSecrets(name: frontApp?.name, bundleId: frontApp?.bundleId) {
+        let reading = readWindow(pid: windowPid, elements: elements, limit: TREE_ANSWER_MAX_CHARS, budgetMs: 600)
+        body = listingLines(reading.items).joined(separator: "\n")
+    }
+    if body.isEmpty { body = routerSummary(elements, maxItems: 200, maxChars: TREE_ANSWER_MAX_CHARS) }
+    if !body.isEmpty { lines.append("Screen:\n\(body.prefix(TREE_ANSWER_MAX_CHARS))") }
+    return lines.joined(separator: "\n")
+}
+
+/// Answer one request from the screen's text: one generate call, no
+/// screenshot. `nil` when `mayPass` and the model finds no answer in it.
+func treeTextAnswer(
+    _ screen: String, question: String, model: any Model, mayPass: Bool, progress: ReplyProgress? = nil
+) throws -> AnswerResult? {
+    guard !screen.isEmpty else { throw SkyfallError("answer route: the screen has no text") }
     var prompt = "<|turn>system\n"
-    prompt += "You answer one request about a screen from its element list.\n"
-    prompt += "Screen: \(summary)\n"
+    prompt += "You answer one request about the screen of a Mac from its text.\n"
+    prompt += "\(screen)\n\n"
     prompt += "Request: \(question)\n"
+    prompt += "The title of a page is its window title. Search results are the links to other sites; the search engine's own tabs, tools and page numbers are not.\n"
     prompt += "Answer in at most 60 words of plain text. Nothing else.\n"
+    if mayPass { prompt += "If this text does not hold the answer, reply only \(NOT_IN_TEXT).\n" }
     prompt += "<turn|>\n"
     let started = DispatchTime.now()
     let first = FirstTextClock()
     let text = try model.generate(prompt, maxTokens: TREE_ANSWER_MAX_OUTPUT_TOKENS) { text in
         first.note(elapsedMsPublic(started))
-        progress?(text)
+        // The person must not read the code word.
+        if !mayPass { progress?(text) }
+    }
+    if mayPass, text.contains(NOT_IN_TEXT) { return nil }
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw SkyfallError("answer route: the model said nothing")
     }
     let totalMs = elapsedMsPublic(started)
     return AnswerResult(text: text, firstTokenMs: first.ms ?? totalMs, totalMs: totalMs)
@@ -1313,6 +1400,7 @@ public func cascadeRun(_ args: ActArgs, model: inout (any Model)?) throws -> Dec
         elements = screen.top
         args.overflow = screen.overflow
     }
+    args.windowPid = liveFront?.pid
     let frontApp = frontAppInfo(args: args, live: liveFront)
     if let pid = liveFront?.pid {
         if let decision = cascadeRules(
@@ -1357,8 +1445,23 @@ private func ruleStages(
     _ args: ActArgs, phrase: String, elements: [Element], frontApp: FrontAppInfo?,
     keymap: Keymap?, note: inout String?, timings: inout Timings, totalStarted: DispatchTime
 ) -> Decision? {
-    // Stage 0: the instant layer - grammar, keymap and app index, no model.
     let instantStarted = DispatchTime.now()
+    // "The first result" is a place in the page, not a name: a model that
+    // sees the elements ranked and shuffled cannot tell which one it is.
+    let parts = goalParts(args.task, payload: nil)
+    if let part = parts.first, opensFirstResult(part), let link = elements.first(where: isContentLink) {
+        timings.ruleMs = elapsedMsPublic(instantStarted)
+        let (x, y) = link.center
+        var decision = baseDecision(
+            task: args.task, stage: .rule, element: link, click: Click(x: x, y: y), p: 1.0,
+            timings: timings, note: "rule: first result \(debugQuote(link.label))"
+        )
+        decision.actions = [.click(element: link, x: x, y: y)]
+        decision.isFirstPart = parts.count > 1
+        return finish(decision, totalStarted: totalStarted, frontAppName: frontApp?.name)
+    }
+
+    // Stage 0: the instant layer - grammar, keymap and app index, no model.
     if !args.skipInstant, let plan = instantPlan(args, elements: elements, keymap: keymap, frontApp: frontApp) {
         timings.ruleMs = elapsedMsPublic(instantStarted)
         var decision = baseDecision(
@@ -1474,8 +1577,8 @@ private func ruleStages(
     // that refers back resolves against the previous decision and this tree.
     // Of "give it a star and open the issues" this is the first part; in "open the
     // invoice and forward it" the first part does not refer back at all.
-    let parts = goalParts(args.task, payload: typingPayload(args.task))
-    if let context = args.followUp, context.ageMs <= FOLLOW_UP_WINDOW_MS, let part = parts.first,
+    let askedParts = goalParts(args.task, payload: typingPayload(args.task))
+    if let context = args.followUp, context.ageMs <= FOLLOW_UP_WINDOW_MS, let part = askedParts.first,
         let steps = followUpPlan(context, task: part, elements: elements, frontApp: frontApp) {
         var decision = baseDecision(
             task: args.task, stage: .rule, element: nil, click: nil, p: 1.0,
@@ -1483,7 +1586,7 @@ private func ruleStages(
             note: "follow-up: refers back to \(debugQuote(context.task)) \(Int(context.ageMs)) ms ago"
         )
         decision.actions = steps
-        decision.isFirstPart = parts.count > 1
+        decision.isFirstPart = askedParts.count > 1
         if case .click(let element, let x, let y)? = steps.first {
             decision.element = element
             decision.click = Click(x: x, y: y)
@@ -1610,7 +1713,10 @@ private func decideStages(
             "\($0); router: \(route?.rawValue ?? "?") p = \(rustDoubleString(routeDecision.p))"
         } ?? "router: \(route?.rawValue ?? "?") p = \(rustDoubleString(routeDecision.p))"
 
-        guard let route, routeDecision.p >= args.routeThreshold else {
+        // An answer changes nothing: a likely one is better than the ⌘F the
+        // fallback finds for "how many links are there".
+        let likelyAnswer = routeDecision.route == .answer && routeDecision.p >= 0.5
+        guard let route, routeDecision.p >= args.routeThreshold || likelyAnswer else {
             // The router is unsure between routes: run both fallbacks - the
             // keymap description scoring and the strict element decision -
             // and take the one that clears the threshold. When both pass, a
@@ -1826,7 +1932,7 @@ func routeTurn(
             } ?? "shortcuts: answered none with p = \(rustDoubleString(shortcutDecision.p))"
         }
         let reply = try model.generate(routePrompt(route, task: args.task, summary: summary), maxTokens: 24)
-        if let combo = keyComboFromReply(reply) {
+        if let combo = keyComboFromReply(reply), requestAllows(combo, task: args.task) {
             var result = baseDecision(
                 task: args.task, stage: .model, element: nil, click: nil, p: nil,
                 timings: timings, note: note
@@ -1835,7 +1941,8 @@ func routeTurn(
             result.actions = [.press(combo)]
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
-        return ask("Which keys?")
+        let asksForKeys = words(args.task).contains { ["press", "hit", "push", "key", "keys", "bas", "tuşu", "tuşuna"].contains($0) }
+        return ask(asksForKeys ? "Which keys?" : unsureQuestion(args.task))
     case .type:
         // Typing: the payload gate and the field target. A request that only
         // mentions a field ("focus the search field") carries no text to
@@ -1983,11 +2090,7 @@ func routeTurn(
         }
         return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
     case .answer:
-        // Answer from the tree text first (faster, no image); a live capture
-        // only when the tree carries too little text.
-        if let answer = try? treeTextAnswer(
-            elements + args.overflow, question: args.task, model: model, progress: args.answerProgress
-        ) {
+        func answered(_ answer: AnswerResult) -> Decision {
             timings.answerMs = answer.totalMs
             timings.firstTextMs = elapsedMsPublic(totalStarted) - answer.totalMs + answer.firstTokenMs
             var result = baseDecision(
@@ -1998,31 +2101,42 @@ func routeTurn(
             result.actions = [.answer(text: answer.text)]
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
+        // Answer from the text first (faster, no image); a live capture only
+        // when there is little of it and the answer is not in there. The text
+        // of a browser is about everything but the picture it shows.
+        let screen = screenText(elements + args.overflow, frontApp: frontApp, windowPid: args.windowPid)
+        let aboutPicture = asksAboutPicture(args.task)
+        if !aboutPicture || args.noVision, let answer = try? treeTextAnswer(
+            screen, question: args.task, model: model, mayPass: screen.count < TREE_ANSWER_MIN_CHARS,
+            progress: aboutPicture ? nil : args.answerProgress
+        ) {
+            var result = answered(answer)
+            // A speculation without vision must not pass for the answer.
+            result.visionSkipped = aboutPicture
+            return result
+        }
         guard !args.noVision else {
             var blind = ask("What is on this page?")
             blind.visionSkipped = true
             return blind
         }
-        let source = try visionSource(args: args, timings: &timings)
-        defer { if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) } }
-        let answerKey = try VisionCache.key(imagePath: source.path, target: args.task)
-        let answer: AnswerResult
-        if let cached = args.visionCache?.answer(answerKey) {
+        do {
+            let source = try visionSource(args: args, timings: &timings)
+            defer { if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) } }
+            let answerKey = try VisionCache.key(imagePath: source.path, target: args.task)
             // The screen region is unchanged: reuse the answer.
-            answer = cached
-        } else {
-            answer = try model.answer(image: source.path, question: args.task, progress: args.answerProgress)
-            timings.answerMs = answer.totalMs
-            timings.firstTextMs = elapsedMsPublic(totalStarted) - answer.totalMs + answer.firstTokenMs
+            if let cached = args.visionCache?.answer(answerKey) { return answered(cached) }
+            let answer = try model.answer(image: source.path, question: args.task, progress: args.answerProgress)
             args.visionCache?.storeAnswer(answerKey, answer)
+            return answered(answer)
+        } catch {
+            // A text-only model refuses pictures: say what the text does say.
+            noteAppend(&note, "vision answer failed (\(error))")
+            guard let answer = try treeTextAnswer(
+                screen, question: args.task, model: model, mayPass: false, progress: args.answerProgress
+            ) else { throw error }
+            return answered(answer)
         }
-        var result = baseDecision(
-            task: args.task, stage: .model, element: nil, click: nil, p: nil,
-            timings: timings, note: note
-        )
-        result.route = route.rawValue
-        result.actions = [.answer(text: answer.text)]
-        return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
     case .decline:
         // The router reads the tree only and declines what the tree lacks.
         // An explicit "click the …" still deserves a look at the elements
@@ -2097,8 +2211,15 @@ func prepareModel(model: any Model, elements: [ModelElement], timings: inout Tim
     timings.prepareMs = try? model.prepare(elements)
 }
 
+/// Lowercase, with the Turkish "İ" as a plain "i": Swift makes it an "i" with
+/// a dot of its own (U+0307), which matches nothing. Only after an "i": in
+/// decomposed text the same dot is part of "ż".
+func lowercase(_ text: String) -> String {
+    text.lowercased().replacingOccurrences(of: "i\u{0307}", with: "i", options: .literal)
+}
+
 public func words(_ text: String) -> [String] {
-    String(text.lowercased().map { character -> Character in
+    String(lowercase(text).map { character -> Character in
         character.isLetter || character.isNumber ? character : " "
     })
     .split(separator: " ", omittingEmptySubsequences: true)

@@ -7,14 +7,14 @@ import SkyfallCore
 // Round 12: live control support
 //
 // - The local action log: every performed action with time, request, target,
-//   app and result, stored as JSONL under Application Support/Skyfall.
+//   app and result, stored as JSONL under Application Support/Yondu.
 // - Undo offers: typing (⌘Z), closing a tab (⌘⇧T), moving to Trash (Put Back).
 // - The live screen seam (fresh AX tree + notification counter) and pause
 //   latency metrics.
 // ---------------------------------------------------------------------------
 
 /// A local action-log row. Never leaves the Mac: written as JSONL under
-/// `~/Library/Application Support/Skyfall/action-log.jsonl`.
+/// `~/Library/Application Support/Yondu/action-log.jsonl`.
 public struct ActionLogEntry: Codable, Sendable, Equatable {
     public var timestamp: Date
     public var request: String
@@ -101,7 +101,7 @@ public final class ActionLog: @unchecked Sendable {
             ).first
                 ?? URL(fileURLWithPath: NSHomeDirectory())
                     .appendingPathComponent("Library/Application Support")
-            self.directory = base.appendingPathComponent("Skyfall")
+            self.directory = base.appendingPathComponent("Yondu")
         }
         self.fileURL = self.directory.appendingPathComponent("action-log.jsonl")
         let encoder = JSONEncoder()
@@ -114,6 +114,18 @@ public final class ActionLog: @unchecked Sendable {
     }
 
     public var logURL: URL { fileURL }
+
+    /// Move the history from the Skyfall folder beside this one, where it was
+    /// kept before. Only the app calls this, at launch: tests build a log on
+    /// the default folder too.
+    public func adoptOlderLog() {
+        lock.lock()
+        defer { lock.unlock() }
+        let older = directory.deletingLastPathComponent().appendingPathComponent("Skyfall/action-log.jsonl")
+        // moveItem never replaces a file, so a log that is already here stays.
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.moveItem(at: older, to: fileURL)
+    }
 
     /// Append one row to the local log.
     public func record(_ entry: ActionLogEntry) {

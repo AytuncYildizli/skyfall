@@ -11,7 +11,7 @@ import SkyfallSession
     /// asks for one; the demo target's app icon trips CGS_REQUIRE_INIT
     /// without it.
     private func initializeCoreGraphics() {
-        _ = NSApplication.shared
+        _ = CGMainDisplayID()
     }
 
     @Test("Timeline emits target, request, steps, waveform, proposal, done")

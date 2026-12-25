@@ -11,8 +11,10 @@ struct PrivacyTests {
         #expect(!isSecureField(role: "AXTextField", subrole: nil))
     }
 
-    @Test func typedRequestsAreNotRedacted() {
-        #expect(redactIfSecureSpeech("hunter2", spoken: false) == "hunter2")
+    @Test func onlySpeechIntoAPasswordFieldIsRedacted() {
+        #expect(redactIfSecureSpeech("hunter2", focused: FocusedField(role: SECURE_TEXT_ROLE, secure: true)) == PASSWORD_REDACTION)
+        #expect(redactIfSecureSpeech("click Search", focused: FocusedField(role: "AXTextField")) == "click Search")
+        #expect(redactIfSecureSpeech("click Search", focused: nil) == "click Search")
     }
 }
 
@@ -36,6 +38,7 @@ struct URLParseTests {
         #expect(validateHTTPURL("http://127.0.0.1:3000/") == "http://127.0.0.1:3000/")
         #expect(validateHTTPURL("192.168.1.10") == "https://192.168.1.10")
         #expect(validateHTTPURL("1.2") == nil)
+        #expect(validateHTTPURL("http://1.2.3.400/") == nil)
         #expect(validateHTTPURL("1.2.3.4.5") == nil)
     }
 

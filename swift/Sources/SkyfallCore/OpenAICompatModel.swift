@@ -358,6 +358,16 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         try decide(elements, task: task, shortlist: shortlist)
     }
 
+    /// Without it a text model presses ⌘F for "how many links are there".
+    private static let questionGuidance = """
+        A request that wants to know something is always answer, never press, click or type, even when it names a link, a search or a key: \
+        "nedir", "ne yazıyor", "kim", "kaç tane", "say" (Turkish: count), "başlığı ne", "özetle", "what is", "who", "how many", "count", "title", "summarize". \
+        A request to do something, such as "ilk bağlantıya tıkla" or "aşağı kaydır", is not.
+        """
+    private static let firstResultGuidance = """
+        "First link" or "first result" ("ilk bağlantı", "ilk sonuç") means the first link to content, never a tab, a tool, a page number or voice search.
+        """
+
     private func runDecide(
         prepared: (key: String, lines: String, indices: [Int], candidates: [(id: String, role: String, label: String)]),
         task: String,
@@ -368,6 +378,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
             You are Yondu, a macOS accessibility UI selector.
             The user request may be in Turkish or English; UI labels may be in English or Turkish.
             Given a list of UI elements formatted as "<id> <role> \"<label>\"" and a user request, pick the single element ID that directly performs the request, or "none" if no element matches.
+            \(Self.firstResultGuidance)
             Reply ONLY with compact JSON: {"id":"<id or none>","confidence":0.95}
             No markdown, no explanation.
             """
@@ -398,9 +409,10 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
             - type: type text into a field
             - scroll: scroll up or down
             - open: open or switch to an application
-            - answer: answer a question about the screen without clicking
+            - answer: say something about the screen: what it is or says, who, how many, its title, a summary
             - decline: nothing on screen can fulfil the request or it is impossible
             - ask: ambiguous request, need clarification from user
+            \(Self.questionGuidance)
             Reply ONLY with compact JSON: {"route":"<one of click|press|type|scroll|open|answer|decline|ask>","confidence":0.95}
             No markdown, no explanation.
             """
@@ -440,10 +452,12 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
             - type: type text into a field
             - scroll: scroll up or down
             - open: open or switch to an application
-            - answer: answer a question about the screen without clicking
+            - answer: say something about the screen: what it is or says, who, how many, its title, a summary
             - decline: nothing on screen can fulfil the request or it is impossible
             - ask: ambiguous request, need clarification from user
+            \(Self.questionGuidance)
             Reply ONLY with compact JSON: {"route":"click","confidence":0.95,"id":"<id or none>","element_confidence":0.95}
+            \(Self.firstResultGuidance)
             For non-click routes omit "id". No markdown, no explanation.
             """
         var user = ""

@@ -156,6 +156,16 @@ enum Snapshots {
             }
         }
 
+        try renderInWindow(
+            Form {
+                EnginesSection(engines: EngineLabels(
+                    loadedModel: "openai-compat(DeepSeek-V4.1-Flash-1214)", engine: .cloudSTT
+                ))
+            }
+            .formStyle(.grouped),
+            size: NSSize(width: SettingsTab.width, height: 140), dark: false, to: dir, name: "settings-engines"
+        )
+
         for (name, words) in [("empty", [:]), ("filled", ["get hub": "GitHub", "duck line": "Dockline"])] {
             try renderInWindow(
                 Form { SpeechCorrectionsSection(words: words) }.formStyle(.grouped),

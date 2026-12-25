@@ -149,6 +149,28 @@ struct PermissionsSection: View {
 
 // MARK: - Actions
 
+extension LiveSettings {
+    /// How the person takes over from Yondu or stops it.
+    var stopHint: String {
+        strictMouseTakeover
+            ? "Move the mouse or press a key to pause Yondu. Esc stops it."
+            : "You can keep using your mouse while Yondu works. Esc stops it."
+    }
+}
+
+struct TakeoverSection: View {
+    @Binding var strict: Bool
+
+    var body: some View {
+        Section("Your mouse and keyboard") {
+            Toggle(isOn: $strict) {
+                Text("Pause when I use the mouse or keyboard")
+                Text("When this is off, Yondu keeps working while you move the mouse. If an app needs the real pointer, Yondu borrows it for that step and puts it back.")
+            }
+        }
+    }
+}
+
 struct BlockedAppsSection: View {
     let apps: [String: String]
     let block: (_ bundleId: String, _ name: String) -> Void
@@ -461,6 +483,19 @@ struct ReplyVoiceRows: View {
         .onReceive(NotificationCenter.default.publisher(
             for: AVSpeechSynthesizer.availableVoicesDidChangeNotification
         ).receive(on: DispatchQueue.main)) { _ in choices = ReplyVoices.choices() }
+    }
+}
+
+// MARK: - Models
+
+struct EnginesSection: View {
+    let engines: EngineLabels
+
+    var body: some View {
+        Section("In use now") {
+            LabeledContent("Model", value: engines.model)
+            LabeledContent("Voice", value: engines.voice)
+        }
     }
 }
 

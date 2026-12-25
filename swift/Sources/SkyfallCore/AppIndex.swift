@@ -113,7 +113,8 @@ public struct AppIndex: Sendable {
         "Finder", "Notion", "Linear", "Figma", "Arc", "Claude", "ChatGPT",
     ]
 
-    private static let cacheVersion = 2
+    /// Raised when a scan finds other apps than before: 3 finds hidden ones.
+    private static let cacheVersion = 3
 
     /// Build the index. `scanDirs`/`running` exist for tests; `nil` uses the
     /// defaults (scan directories + NSWorkspace running applications).
@@ -126,12 +127,14 @@ public struct AppIndex: Sendable {
             }
         } else {
             for dir in dirs {
+                // Not `.skipsHiddenFiles`: macOS 27 marks /Applications/Safari.app,
+                // a link into the system, as hidden.
                 guard let entries = try? FileManager.default.contentsOfDirectory(
-                    at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+                    at: dir, includingPropertiesForKeys: [.isDirectoryKey]
                 ) else {
                     continue
                 }
-                for entry in entries {
+                for entry in entries where !entry.lastPathComponent.hasPrefix(".") {
                     if entry.pathExtension == "app" {
                         guard let app = AppIndex.readAppBundle(entry) else { continue }
                         if byBundle[app.bundleId] == nil { byBundle[app.bundleId] = app }

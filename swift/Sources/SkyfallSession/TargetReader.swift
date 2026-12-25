@@ -124,6 +124,20 @@ public enum TargetReader {
         return nil
     }
 
+    /// The web page the app's focused window shows.
+    static func pageAddress(pid: Int32) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, AXActions.messagingTimeout)
+        var window: CFTypeRef?
+        var document: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
+            let window, CFGetTypeID(window) == AXUIElementGetTypeID(),
+            AXUIElementCopyAttributeValue(window as! AXUIElement, kAXDocumentAttribute as CFString, &document) == .success,
+            let address = document as? String, address.hasPrefix("http")
+        else { return nil }
+        return address
+    }
+
     // MARK: Thumbnail
 
     static func thumbnail(pid: Int32, maxWidth: CGFloat = 320) async -> NSImage? {

@@ -46,7 +46,8 @@ public struct KeyCombo: Sendable, Equatable {
     /// in `KEY_MODIFIER_ORDER`.
     public var modifiers: [String]
     /// Canonical key name: a single character ("7", "t", "]", "=") or a word
-    /// ("return", "escape", "delete", "space", "up", "down", "left", "right", "tab").
+    /// ("return", "escape", "delete", "space", "up", "down", "left", "right", "tab",
+    /// "pageup", "pagedown").
     public var key: String
 
     public init(modifiers: [String], key: String) {
@@ -113,7 +114,7 @@ public struct KeyCombo: Sendable, Equatable {
 
     /// The keys with a name; every other key is one character.
     private static let namedKeys: Set<String> = [
-        "return", "escape", "delete", "space", "up", "down", "left", "right", "tab",
+        "return", "escape", "delete", "space", "up", "down", "left", "right", "tab", "pageup", "pagedown",
     ]
 
     /// False for words that are no key ("return please"): nothing would be
@@ -131,6 +132,8 @@ public struct KeyCombo: Sendable, Equatable {
         case "backspace", "delete": return "delete"
         case "space", "spacebar": return "space"
         case "up", "down", "left", "right", "tab": return token
+        case "pageup", "page up": return "pageup"
+        case "pagedown", "page down": return "pagedown"
         default:
             guard !token.isEmpty else { return nil }
             return token
@@ -169,6 +172,8 @@ public func keyGlyph(_ key: String) -> String {
     case "left": return "←"
     case "right": return "→"
     case "tab": return "⇥"
+    case "pageup": return "⇞"
+    case "pagedown": return "⇟"
     default:
         guard let first = key.first else { return key }
         return first.isLetter ? String(first).uppercased() : key
@@ -182,7 +187,7 @@ public func normalizeComboNotation(_ keys: String) -> String {
     for (glyph, machine) in [("⌘", "cmd+"), ("⇧", "shift+"), ("⌥", "opt+"), ("⌃", "ctrl+")] {
         text = text.replacingOccurrences(of: glyph, with: machine)
     }
-    for (glyph, word) in [("↩", "return"), ("⎋", "escape"), ("⌫", "delete"), ("␣", "space"), ("↑", "up"), ("↓", "down"), ("←", "left"), ("→", "right"), ("⇥", "tab")] {
+    for (glyph, word) in [("↩", "return"), ("⎋", "escape"), ("⌫", "delete"), ("␣", "space"), ("↑", "up"), ("↓", "down"), ("←", "left"), ("→", "right"), ("⇥", "tab"), ("⇞", "pageup"), ("⇟", "pagedown")] {
         text = text.replacingOccurrences(of: glyph, with: word)
     }
     guard let combo = KeyCombo(machine: text) else { return text.lowercased() }

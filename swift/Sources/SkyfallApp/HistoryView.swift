@@ -96,7 +96,7 @@ struct HistoryView: View {
                 labeled("Confirmed", confirmed == .click ? "By your click" : "By your yes")
             }
             labeled("Time", entry.timestamp.formatted(date: .abbreviated, time: .standard))
-            Text("Stored locally at ~/Library/Application Support/Skyfall/action-log.jsonl")
+            Text("Stored locally at \((ActionLog.shared.logURL.path as NSString).abbreviatingWithTildeInPath)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()

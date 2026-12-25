@@ -1,0 +1,43 @@
+# Safari with a page of Turkish Google results, 1440×900 points.
+# One element per line: role|label|x|y|w|h. In the order of the page.
+
+AXMenuBarItem|Apple|10|0|14|24
+AXMenuBarItem|Safari|30|0|46|24
+AXMenuBarItem|Dosya|82|0|40|24
+AXMenuBarItem|Düzen|128|0|42|24
+AXButton|Geri|120|62|18|32
+AXButton|İleri|168|62|18|32
+AXTextField|Google'da arayın veya adres girin|190|58|1061|41
+AXButton|Bu sayfayı yeniden yükle|1280|62|22|32
+
+AXLink|Ana içeriğe atla|20|110|120|16
+AXLink|Erişilebilirlik yardımı|150|110|140|16
+AXLink|Google|30|130|92|30
+AXTextField|Ara|190|126|560|44
+AXButton|Temizle|700|136|20|20
+AXButton|Sesle arama yapın|730|136|20|20
+AXButton|Görsel ile arama|755|136|20|20
+AXButton|Google uygulamaları|1330|130|32|32
+AXLink|Oturum aç|1370|130|60|32
+AXLink|Yapay Zeka Modu|190|190|90|20
+AXLink|Tümü|290|190|30|20
+AXLink|Görseller|330|190|50|20
+AXLink|Haberler|390|190|50|20
+AXLink|Videolar|450|190|50|20
+AXLink|Haritalar|510|190|50|20
+AXButton|Araçlar|620|190|50|20
+AXLink|İstanbul Hava Durumu - Meteoroloji Genel Müdürlüğü mgm.gov.tr|190|250|560|50
+AXButton|Bu sonuç hakkında|760|255|20|20
+AXLink|İstanbul 15 Günlük Hava Durumu - Hürriyet hurriyet.com.tr|190|350|560|50
+AXButton|Bu sonuç hakkında|760|355|20|20
+AXLink|İstanbul için saatlik tahmin - AccuWeather accuweather.com|190|450|560|50
+AXButton|Bu sonuç hakkında|760|455|20|20
+AXLink|İstanbul Hava Durumu - NTV Hava ntv.com.tr|190|550|560|50
+AXButton|Bu sonuç hakkında|760|555|20|20
+AXLink|2. sayfa|300|700|20|20
+AXLink|3. sayfa|330|700|20|20
+AXLink|Sonraki|360|700|60|20
+AXLink|Yardım|190|760|50|20
+AXLink|Geri bildirim gönder|250|760|100|20
+AXLink|Gizlilik|360|760|50|20
+AXLink|Şartlar|420|760|50|20

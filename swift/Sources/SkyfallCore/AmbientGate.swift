@@ -46,9 +46,8 @@ private let ambientActionVerbs: Set<String> = {
 }()
 
 private func ambientFold(_ text: String) -> String {
-    text.replacingOccurrences(of: "\u{0307}", with: "")
+    lowercase(text)
         .replacingOccurrences(of: "\u{2019}", with: "'")
-        .lowercased()
         .replacingOccurrences(of: "ı", with: "i")
         .replacingOccurrences(of: "ş", with: "s")
         .replacingOccurrences(of: "ğ", with: "g")

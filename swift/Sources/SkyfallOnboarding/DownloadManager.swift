@@ -413,7 +413,8 @@ public final class DownloadManager: @unchecked Sendable {
 // SHA-256 streaming, throttles progress, resumes from the partial's offset.
 // ---------------------------------------------------------------------------
 
-private final class DownloadTaskDelegate: NSObject, URLSessionDataDelegate {
+/// Unchecked: URLSession calls its delegate on one serial queue.
+private final class DownloadTaskDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let artifactID: String
     private let handle: FileHandle
     private var received: Int64

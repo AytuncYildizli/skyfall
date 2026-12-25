@@ -21,7 +21,7 @@ import SkyfallVoice
 
     @Test func presetSwitchingAndCustomValuesPersist() {
         let defaults = makeDefaults()
-        var settings = VoiceSettings(defaults: defaults)
+        let settings = VoiceSettings(defaults: defaults)
         settings.applyCloudPreset(.groq)
         settings.cloudLanguage = "tr"
         var read = VoiceSettings(defaults: defaults)

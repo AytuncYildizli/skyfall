@@ -35,9 +35,8 @@ private let turkishSearchEndings = [
 ]
 
 private func foldSearch(_ text: String) -> String {
-    text.replacingOccurrences(of: "\u{0307}", with: "")
+    lowercase(text)
         .replacingOccurrences(of: "\u{2019}", with: "'")
-        .lowercased()
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .trimmingCharacters(in: CharacterSet(charactersIn: ".?!,"))
 }

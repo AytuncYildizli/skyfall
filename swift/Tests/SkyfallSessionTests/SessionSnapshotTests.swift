@@ -61,6 +61,22 @@ import SkyfallSession
         #expect(snapshot.statusText == "screen walk failed")
     }
 
+    @Test("What came of a request stays on the status line as long as its card")
+    func resultStays() {
+        var snapshot = SessionSnapshot()
+        snapshot.apply(.requestStarted(id: "r1", text: "open Safari"))
+        snapshot.apply(.statusText("Done — opened Safari"))
+        snapshot.apply(.responseDone(.completed))
+        snapshot.apply(.state(.listening))
+        #expect(snapshot.shownStatus() == "Done — opened Safari")
+        #expect(snapshot.shownStatus(now: Date().addingTimeInterval(5)) == nil)
+
+        snapshot.apply(.statusText("Whistle → listening"))
+        #expect(snapshot.shownStatus(now: Date().addingTimeInterval(5)) == "Whistle → listening")
+        snapshot.apply(.state(.micMuted))
+        #expect(snapshot.shownStatus() == nil)
+    }
+
     @Test("A new request resets the previous request's state")
     func newRequestResets() {
         var snapshot = SessionSnapshot()

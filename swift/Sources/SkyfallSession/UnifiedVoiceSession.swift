@@ -27,8 +27,9 @@ public enum VoicePipelineEvent: Sendable {
     case partial(text: String, decodeMs: Double, startedAt: Double, settled: Bool = false)
     /// A speech segment closed. Timeline endpoints key off this.
     case endpoint(startSample: Int, endSample: Int)
-    /// A completed utterance transcript.
-    case final(text: String, decodeMs: Double, startedAt: Double)
+    /// A completed utterance transcript. `spoken`: from when to when it was
+    /// said, when a decode that waited for others comes later than that.
+    case final(text: String, decodeMs: Double, startedAt: Double, spoken: ClosedRange<Double>? = nil)
     /// A message for the status line (Cloud STT fallback or request error).
     case status(String)
 }
@@ -159,8 +160,9 @@ public final class UnifiedVoiceSession {
     private var appleTranscriptEvents = 0
     private var appleFinals: [String] = []
 
-    // Cloud STT state; `active` is Apple when Cloud STT has no key.
-    private var active: VoiceEngineKind = .parakeet
+    // Cloud STT state
+    /// The engine that listens: Apple's when Cloud STT has no key.
+    public private(set) var active: VoiceEngineKind
     private var cloudEngine: CloudSTTEngine?
     private var cloudSpeaking = false
     private var cloudSpeechStart = 0
@@ -446,6 +448,9 @@ public final class UnifiedVoiceSession {
         guard !samples.isEmpty, let engine = parakeetEngine else { return }
         let previous = decodeTail
         let generation = feeder.currentGeneration
+        let closed = uptimeMs()
+        // The segment starts with audio from before the speech.
+        let spoken = (closed - Double(max(0, samples.count - SpeechSegmenter.leadInSamples)) / 16)...closed
         decodeTail = Task { [weak self] in
             await previous?.value
             guard let self, self.isCurrent(generation) else { return }
@@ -460,7 +465,7 @@ public final class UnifiedVoiceSession {
             }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, self.isCurrent(generation) else { return }
-            self.emit(.final(text: trimmed, decodeMs: uptimeMs() - started, startedAt: started))
+            self.emit(.final(text: trimmed, decodeMs: uptimeMs() - started, startedAt: started, spoken: spoken))
         }
     }
 

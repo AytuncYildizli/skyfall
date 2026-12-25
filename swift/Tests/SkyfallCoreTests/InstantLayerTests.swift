@@ -201,6 +201,26 @@ struct AppIndexTests {
         #expect(index.resolve("no such app") == .none)
     }
 
+    @Test("An app macOS marks as hidden, like Safari, is found; a dot file is not")
+    func hiddenAppsAreFound() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skyfall-appindex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for name in ["Fake Browser", ".Fake Draft"] {
+            var bundle = dir.appendingPathComponent("\(name).app")
+            let contents = bundle.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleIdentifier": "com.fake.\(name.count)", "CFBundleName": name],
+                format: .xml, options: 0
+            ).write(to: contents.appendingPathComponent("Info.plist"))
+            var hidden = URLResourceValues()
+            hidden.isHidden = true
+            try bundle.setResourceValues(hidden)
+        }
+        #expect(AppIndex(scanDirs: [dir], running: []).apps.map(\.name) == ["Fake Browser"])
+    }
+
     @Test("An article is no app name, whatever is installed")
     func articlesNameNoApp() {
         let index = AppIndex(scanDirs: [], running: [
