@@ -25,6 +25,11 @@ public struct WavFile {
 
     /// 16-bit mono int16 PCM at the file's own rate.
     public func write(to url: URL) throws {
+        try data().write(to: url)
+    }
+
+    /// The same 16-bit mono PCM WAV as `write`, in memory (Cloud STT uploads it).
+    public func data() -> Data {
         var data = Data()
         func u32(_ value: UInt32) {
             var v = value.littleEndian
@@ -52,7 +57,7 @@ public struct WavFile {
             let clamped = max(-1.0, min(1.0, sample))
             u16(UInt16(bitPattern: Int16(clamped * 32767)))
         }
-        try data.write(to: url)
+        return data
     }
 
     /// Read a WAV: any of the RIFF PCM/WAVE_FORMAT formats the bench or a
