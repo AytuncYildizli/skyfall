@@ -20,7 +20,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-app="$root/build/Skyfall.app"
 bin="$root/swift/.build/release/SkyfallApp"
 
 release=0
@@ -38,6 +37,7 @@ if [[ $release -eq 1 ]]; then build_configuration=release; else build_configurat
 
 # shellcheck source=config/app.env
 source "$root/config/app.env"
+app="$root/build/${APP_NAME}.app"
 
 runtime="$root/build/runtime/lib"
 litert_dylib="$runtime/liblitert-lm.dylib"
@@ -110,7 +110,7 @@ fi
 echo "==> assembling $app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
-cp "$bin" "$app/Contents/MacOS/Skyfall"
+cp "$bin" "$app/Contents/MacOS/$APP_NAME"
 if [[ $have_runtime -eq 1 ]]; then
 	cp "$litert_dylib" "$app/Contents/Frameworks/liblitert-lm.dylib"
 	cp "$dispatch_dylib" "$app/Contents/Frameworks/libLiteRtDispatch_AppleCoreAI.dylib"
@@ -136,13 +136,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Skyfall</string>
+	<string>$APP_NAME</string>
 	<key>CFBundleDisplayName</key>
-	<string>Skyfall</string>
+	<string>$APP_NAME</string>
 	<key>CFBundleIdentifier</key>
 	<string>$BUNDLE_ID</string>
 	<key>CFBundleExecutable</key>
-	<string>Skyfall</string>
+	<string>$APP_NAME</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -167,14 +167,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<string>$build_configuration</string>
 	<!-- Microphone: local sherpa-onnx transcription of spoken requests. -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Skyfall listens for your spoken requests through the local voice stack. Audio is processed on this Mac and never leaves it.</string>
+	<string>Yondu listens for your spoken requests and whistle triggers through the local voice stack. Audio is processed on this Mac and never leaves it.</string>
 	<!-- Screen capture: window thumbnails and the vision fallback. -->
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Skyfall captures a small thumbnail of the target window for the target chip. Captures stay on this Mac.</string>
+	<string>Yondu captures a small thumbnail of the target window for the target chip. Captures stay on this Mac.</string>
 	<!-- Speech: SkyfallVoice links the Speech framework (the Apple SpeechAnalyzer
 	     voice benchmark candidate compiles into the binary). -->
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Skyfall transcribes your spoken requests with the local voice stack. Speech never leaves this Mac.</string>
+	<string>Yondu transcribes your spoken requests with the local voice stack. Speech never leaves this Mac.</string>
 </dict>
 </plist>
 PLIST
@@ -219,4 +219,4 @@ codesign "${sign_args[@]}" "$app"
 codesign --verify --verbose=1 "$app"
 
 echo "==> done: $app"
-echo "    executable sha256: $(shasum -a 256 "$app/Contents/MacOS/Skyfall" | cut -d' ' -f1)"
+echo "    executable sha256: $(shasum -a 256 "$app/Contents/MacOS/$APP_NAME" | cut -d' ' -f1)"

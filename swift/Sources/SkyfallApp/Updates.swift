@@ -255,7 +255,7 @@ final class UpdateController {
         host.sizingOptions = .preferredContentSize
         let panel = NSPanel(contentViewController: host)
         panel.styleMask = [.titled, .closable, .nonactivatingPanel, .fullSizeContentView]
-        panel.title = "Skyfall Update"
+        panel.title = "Yondu Update"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         for button in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] {

@@ -144,7 +144,7 @@ public final class OnboardingController {
                 styleMask: [.titled, .closable, .resizable],
                 backing: .buffered, defer: false
             )
-            window.title = "Set up Skyfall"
+            window.title = "Set up Yondu"
             window.titlebarAppearsTransparent = false
             window.isReleasedWhenClosed = false
             window.minSize = NSSize(width: 640, height: 500)

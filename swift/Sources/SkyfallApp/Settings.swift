@@ -74,6 +74,11 @@ final class SettingsController {
             if speakReplies != oldValue { onSpeakRepliesChange?() }
         }
     }
+    var whistleTrigger: Bool = VoiceSettings().whistleTrigger {
+        didSet {
+            VoiceSettings().whistleTrigger = whistleTrigger
+        }
+    }
     var confirmAppLaunches = UserDefaults.standard.bool(forKey: "skyfall.confirmAppLaunches") {
         didSet { UserDefaults.standard.set(confirmAppLaunches, forKey: "skyfall.confirmAppLaunches") }
     }
@@ -199,6 +204,10 @@ final class SettingsController {
                 // refresh the switch would not repaint and would snap back.
                 self.refresh()
             }),
+            whistleTrigger: Binding(get: { self.whistleTrigger }, set: {
+                self.whistleTrigger = $0
+                self.refresh()
+            }),
             confirmAppLaunches: Binding(get: { self.confirmAppLaunches }, set: {
                 self.confirmAppLaunches = $0
                 self.onConfirmationPreferencesChange?($0, self.confirmRoutineActions)
@@ -299,6 +308,7 @@ private struct SettingsPane: View {
     @Binding var threshold: Double
     @Binding var micEnabled: Bool
     @Binding var speakReplies: Bool
+    @Binding var whistleTrigger: Bool
     @Binding var confirmAppLaunches: Bool
     @Binding var confirmRoutineActions: Bool
     @Binding var policy: ActingPolicy
@@ -379,7 +389,7 @@ private struct SettingsPane: View {
         }
         Section("Suggestions") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Choose how readily Skyfall accepts a model suggestion.")
+                Text("Choose how readily Yondu accepts a model suggestion.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -399,7 +409,7 @@ private struct SettingsPane: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 42, alignment: .trailing)
                     }
-                    Text("Higher values make Skyfall ask or fall back more often.")
+                    Text("Higher values make Yondu ask or fall back more often.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -410,7 +420,7 @@ private struct SettingsPane: View {
                 ForEach(TypeShortcut.allCases, id: \.self) { Text($0.title).tag($0) }
             } label: {
                 Text("Type a request…")
-                Text("Works in every app. Other apps do not get this shortcut while Skyfall runs.")
+                Text("Works in every app. Other apps do not get this shortcut while Yondu runs.")
             }
             .pickerStyle(.menu)
             LabeledContent("Hold to talk", value: "⌥Space")
@@ -439,7 +449,7 @@ private struct SettingsPane: View {
             }
         } header: {
             Text("Demo")
-            Text("Sample apps Skyfall can open and control while you try it out.")
+            Text("Sample apps Yondu can open and control while you try it out.")
         }
     }
 
@@ -448,23 +458,23 @@ private struct SettingsPane: View {
     @ViewBuilder
     private var actions: some View {
         Section {
-            Picker("When Skyfall finds an action", selection: $policy) {
+            Picker("When Yondu finds an action", selection: $policy) {
                 ForEach(ActingPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
             if policy == .neverAsk {
                 Label(
-                    "Skyfall sends, deletes and buys without asking, also when it misheard you or picked the wrong button.",
+                    "Yondu sends, deletes and buys without asking, also when it misheard you or picked the wrong button.",
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.caption)
                 .foregroundStyle(.red)
             }
         } header: {
-            Text("When Skyfall finds an action")
+            Text("When Yondu finds an action")
         } footer: {
-            footnote("Move the mouse or press a key to pause Skyfall. ⇧⌘Esc stops it.", symbol: "hand.raised")
+            footnote("Move the mouse or press a key to pause Yondu. ⇧⌘Esc stops it.", symbol: "hand.raised")
         }
         if policy == .ask, !allowedApps.isEmpty {
             Section("Always allowed") {
@@ -488,7 +498,7 @@ private struct SettingsPane: View {
             Text("Also ask before")
         } footer: {
             if policy == .neverAsk {
-                footnote("Off, because Skyfall is set to never ask.", symbol: "lock.open")
+                footnote("Off, because Yondu is set to never ask.", symbol: "lock.open")
             } else {
                 footnote("Potentially irreversible actions always require confirmation, including deleting, sending, buying, or publishing. So do changing a default, giving a permission, or installing something you did not ask for.", symbol: "lock.shield")
             }
@@ -501,6 +511,11 @@ private struct SettingsPane: View {
     private var voice: some View {
         Section {
             Toggle("Voice input", isOn: $micEnabled)
+            Toggle(isOn: $whistleTrigger) {
+                Text("Islıkla Tetikle / Whistle Trigger")
+                Text("Whistle (1–3.2 kHz) to wake Yondu or stop an active action.")
+            }
+            .disabled(!micEnabled)
             MicrophoneRows(store: store, onChange: onInputDeviceChange)
         }
         ListeningSections(
@@ -522,7 +537,7 @@ private struct SettingsPane: View {
         Section("Replies") {
             Toggle(isOn: $speakReplies) {
                 Text("Speak replies")
-                Text("Skyfall reads its answers out loud.")
+                Text("Yondu reads its answers out loud.")
             }
             ReplyVoiceRows(speaks: speakReplies, preview: onPreviewVoice)
         }
@@ -546,7 +561,7 @@ private struct SettingsPane: View {
                 LabeledContent("Last response", value: duration(lastActionMs))
                 LabeledContent("Recent median", value: duration(medianActionMs))
             } else {
-                Text("Response times will appear after Skyfall handles a request.")
+                Text("Response times will appear after Yondu handles a request.")
                     .foregroundStyle(.secondary)
             }
         } header: {
@@ -569,7 +584,7 @@ private struct SettingsPane: View {
                     .frame(width: 56, height: 56)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Skyfall").font(.title2.weight(.semibold))
+                    Text("Yondu").font(.title2.weight(.semibold))
                     if let version = UpdateModel.installedVersion {
                         Text("Version \(version)").foregroundStyle(.secondary)
                     }
@@ -579,7 +594,7 @@ private struct SettingsPane: View {
         Section("Updates") {
             Toggle(isOn: $checksForUpdates) {
                 Text("Check for updates automatically")
-                Text("When it starts and once a day, Skyfall asks GitHub for a newer version. It installs one only when you say so.")
+                Text("When it starts and once a day, Yondu asks GitHub for a newer version. It installs one only when you say so.")
             }
             LabeledContent("Check for a new version") {
                 Button("Check Now") { onCheckForUpdates() }
@@ -651,7 +666,7 @@ private struct ModelsSections: View {
             Button("Cancel", role: .cancel) {}
         } message: { package in
             Text(package.kind == .language
-                 ? "Skyfall cannot understand most requests without it. Getting it back is a \(size(package.bytes)) download."
+                 ? "Yondu cannot understand most requests without it. Getting it back is a \(size(package.bytes)) download."
                  : "Parakeet speech recognition stops working. Getting it back is a \(size(package.bytes)) download.")
         }
     }
@@ -663,7 +678,7 @@ private struct ModelsSections: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title(package))
                     Text(package.kind == .language
-                         ? "Understands your requests. Skyfall needs it."
+                         ? "Understands your requests. Yondu needs it."
                          : "For the Parakeet speech engine. Apple SpeechAnalyzer needs no download.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -840,7 +855,7 @@ private struct OpenAICompatEndpointSection: View {
         } header: {
             Text("Local Model / OpenAI-Compatible Endpoint")
         } footer: {
-            Text("Presets switch instantly between Spark DeepSeek, OpenAI, xAI, or a custom endpoint. API keys are stored in macOS Keychain (com.aytunc.skyfall.api-key), never in UserDefaults. SKYFALL_API_BASE, SKYFALL_MODEL, and SKYFALL_API_KEY env vars override these values.")
+            Text("Presets switch instantly between Spark DeepSeek, OpenAI, xAI, or a custom endpoint. API keys are stored in macOS Keychain (com.aytunc.yondu.api-key), never in UserDefaults. SKYFALL_API_BASE, SKYFALL_MODEL, and SKYFALL_API_KEY env vars override these values.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

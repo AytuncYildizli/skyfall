@@ -28,8 +28,8 @@ struct ListeningSections: View {
             }
             if activation == .wakePhrase {
                 Toggle(isOn: $nameAlone) {
-                    Text("“Skyfall” alone is enough")
-                    Text("“Skyfall, open Safari” works without “hey”. It may also react when you talk about Skyfall.")
+                    Text("“Yondu” alone is enough")
+                    Text("“Yondu, open Safari” works without “hey”. It may also react when you talk about Yondu.")
                 }
                 Picker(selection: $staysAwakeSeconds) {
                     ForEach(VoiceSettings.staysAwakeChoices, id: \.self) { seconds in
@@ -58,7 +58,7 @@ struct ListeningSections: View {
     private func title(_ mode: VoiceActivation) -> String {
         switch mode {
         case .handsFree: "Always"
-        case .wakePhrase: "“Hey Skyfall”"
+        case .wakePhrase: "“Hey Yondu”"
         case .holdToTalk: "Hold ⌥Space"
         }
     }
@@ -115,7 +115,7 @@ struct ListeningSections: View {
             [Example(said: "Open Safari", does: "Opens Safari"),
              Example(said: "Can you open the window?", does: "Taken as a request, too")]
         case .wakePhrase:
-            [Example(said: nameAlone ? "Skyfall, open Safari" : "Hey Skyfall, open Safari", does: "Opens Safari"),
+            [Example(said: nameAlone ? "Yondu, open Safari" : "Hey Yondu, open Safari", does: "Opens Safari"),
              Example(said: "Can you open the window?", does: nil)]
         case .holdToTalk:
             [Example(said: "⌥Space + “Open Safari”", does: "Opens Safari"),

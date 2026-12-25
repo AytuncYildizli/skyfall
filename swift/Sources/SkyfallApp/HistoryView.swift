@@ -128,7 +128,7 @@ final class HistoryController {
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered, defer: true
         )
-        window.title = "Skyfall History"
+        window.title = "Yondu History"
         window.minSize = NSSize(width: 640, height: 420)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("SkyfallHistory")

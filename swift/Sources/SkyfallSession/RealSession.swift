@@ -587,6 +587,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Typed while another request ran; starts as soon as that one has ended.
     private var nextRequest: String?
     private var replyEcho = ReplyEcho()
+    private let whistleDetector = WhistleDetector()
     /// Until then speech needs no wake phrase.
     private var awakeUntilMs: Double = 0
     private var questionAskedMs: Double = 0
@@ -914,6 +915,20 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// "Speak replies" was switched: the microphone has to start again, with
     /// or without taking the Mac's own sound out.
     public func speakRepliesChanged() { inputDeviceChanged() }
+
+    private func handleWhistleTrigger() {
+        if let active = withLock({ request }) {
+            send(.statusText("Whistle → stopped"))
+            stop(active)
+            return
+        }
+        if voiceSettings.activation == .wakePhrase {
+            let awakeMs = max(voiceSettings.staysAwakeSeconds * 1000, 15_000)
+            stayAwake(forMs: awakeMs)
+        }
+        prefetchTree()
+        send(.statusText("Whistle → listening"))
+    }
 
     public func setHoldToTalkPressed(_ pressed: Bool) {
         guard voiceSettings.holdToTalk else { return }
@@ -1391,19 +1406,23 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let now = uptimeMs()
         let holdBlocked = voiceSettings.holdToTalk && !withLock({ holdToTalkPressed })
         let pointer = pointerNow()
-        let feeder = withLock { () -> VoiceAudioFeeder? in
+        let (feeder, whistled) = withLock { () -> (VoiceAudioFeeder?, Bool) in
             if let pointer { pointerTrail.note(pointer, atMs: now) }
             if now - lastLevelMs >= 33 {
                 lastLevelMs = now
                 send(.inputLevel(holdBlocked ? 0 : rms))
             }
-            guard voiceFeeder != nil else { return nil }
-            if holdBlocked { return nil }
+            let detected = voiceSettings.whistleTrigger && whistleDetector.process(samples)
+            guard voiceFeeder != nil else { return (nil, detected) }
+            if holdBlocked { return (nil, detected) }
             if timeline == nil {
                 timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
             }
             audioSamplesProcessed += samples.count
-            return voiceFeeder
+            return (voiceFeeder, detected)
+        }
+        if whistled {
+            handleWhistleTrigger()
         }
         feeder?.feed(samples)
     }

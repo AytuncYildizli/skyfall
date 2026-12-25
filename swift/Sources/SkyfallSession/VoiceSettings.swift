@@ -43,6 +43,7 @@ public struct VoiceSettings {
     public static let speechLanguageKey = "skyfall.speechLanguage"
     public static let replyVoiceKey = "skyfall.replyVoice"
     public static let replySpeedKey = "skyfall.replySpeed"
+    public static let whistleTriggerKey = "skyfall.whistleTrigger"
 
     public static let defaultSpeechLanguage = "en-US"
     /// Times the system's own speaking rate.
@@ -98,6 +99,12 @@ public struct VoiceSettings {
     public var voiceInput: Bool {
         get { defaults.object(forKey: Self.voiceInputKey) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Self.voiceInputKey) }
+    }
+
+    /// Wake Yondu or stop an active action with a narrowband whistle (1–3.2 kHz).
+    public var whistleTrigger: Bool {
+        get { defaults.object(forKey: Self.whistleTriggerKey) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Self.whistleTriggerKey) }
     }
 
     /// The UID of the microphone to use; nil follows the Sound settings.

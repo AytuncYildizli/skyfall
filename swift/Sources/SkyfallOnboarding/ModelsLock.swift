@@ -140,7 +140,7 @@ public struct ModelsLock: Equatable, Sendable {
 // ---------------------------------------------------------------------------
 
 public enum HFTokenStore {
-    public static let service = "com.aytunc.skyfall.huggingface-token"
+    public static let service = "com.aytunc.yondu.huggingface-token"
     private static let account = "skyfall"
 
     public static func save(_ token: String) throws {

@@ -1205,7 +1205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (driver as? RealSession)?.stopAgentTask(unlessAllowedBy: settings.agents)
         settings.agentsModel.apply(settings.agents) { [weak self] call in
             guard let self, let real = self.driver as? RealSession else {
-                return AgentReply("Skyfall is still starting.", isError: true)
+                return AgentReply("Yondu is still starting.", isError: true)
             }
             return await real.answer(call, settings: self.settings.agents)
         }
@@ -1353,7 +1353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func previewReplyVoice() {
         voicePreview?.cancel()
         if settings.micEnabled { session?.setMicEnabled(false) }
-        replySpeaker.speak("Hi, I'm Skyfall. This is how I sound.")
+        replySpeaker.speak("Hi, I'm Yondu. This is how I sound.")
         voicePreview = Task { [weak self] in
             // It takes a moment to start, and the room a moment to be quiet.
             repeat {
@@ -1651,7 +1651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func installMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Skyfall")
+        item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Yondu")
         let menu = NSMenu()
         menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
@@ -1766,7 +1766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Acting policy
 
-    private static let policyMenuTitle = "When Skyfall finds an action"
+    private static let policyMenuTitle = "When Yondu finds an action"
 
     private func requestPolicyChange(_ policy: ActingPolicy) {
         let current = store.snapshot.policy
@@ -1791,7 +1791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Never Ask").hasDestructiveAction = true
         } else {
-            alert.messageText = "Let Skyfall act in all apps?"
+            alert.messageText = "Let Yondu act in all apps?"
             alert.informativeText = """
             It will click and type without asking about each app. It still asks before sending, deleting or buying.
 
