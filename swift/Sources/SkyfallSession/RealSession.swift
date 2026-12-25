@@ -4107,7 +4107,19 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             // Starting the browser took its time.
             guard goesOn() else { return .interrupted }
-            let ok = liveURLOpener?(parsed) ?? NSWorkspace.shared.open(parsed)
+            var ok: Bool
+            if let liveURLOpener {
+                ok = liveURLOpener(parsed)
+            } else if let target = browser ?? frontBrowser(),
+                let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target.bundleId) {
+                // The named browser, or the browser in front: the default
+                // browser may be another one.
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                ok = (try? await NSWorkspace.shared.open([parsed], withApplicationAt: appURL, configuration: configuration)) != nil
+            } else {
+                ok = NSWorkspace.shared.open(parsed)
+            }
             if ok, active.agent != nil, liveURLOpener == nil { await followBrowser(action, active: active) }
             return LivePostResult(ok: ok, message: ok ? "opened \(url)" : "could not open \(url)")
         case .point, .highlight:
@@ -4115,6 +4127,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .answer, .decline, .ask:
             return LivePostResult(ok: true, message: "finished")
         }
+    }
+
+    /// The front app when it is a browser.
+    private func frontBrowser() -> AppRef? {
+        guard let front = NSWorkspace.shared.frontmostApplication, let id = front.bundleIdentifier,
+            ["com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser", "org.mozilla.firefox",
+             "com.microsoft.edgemac", "com.brave.Browser"].contains(id)
+        else { return nil }
+        return AppRef(bundleId: id, name: front.localizedName ?? id)
     }
 
     private func openApplication(_ app: AppRef) async -> LiveOpenedApp {
