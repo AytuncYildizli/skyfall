@@ -129,6 +129,9 @@ public func parseRequest(_ text: String) -> InstantParse? {
     if let url = parseOpenURL(trimmed) {
         return .single(.openURL(url: url.url, browser: url.browser))
     }
+    if let search = parseWebSearch(trimmed) {
+        return .single(.openURL(url: search.url, browser: search.browser))
+    }
     if let command = parseSingle(lowered, original: trimmed) {
         // An open request keeps its name list: the cascade resolves the names
         // left to right and the first unresolved name becomes the remainder.

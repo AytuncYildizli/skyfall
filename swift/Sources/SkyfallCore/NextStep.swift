@@ -66,7 +66,10 @@ let kindWords: Set<String> = [
     "conversation", "photo", "picture", "video",
 ]
 /// Verbs that name a control outright: only a click on it finishes the part.
-private let clickVerbs: Set<String> = ["click", "tap", "press", "hit", "push", "select", "run"]
+let clickVerbs: Set<String> = [
+    "click", "tap", "press", "hit", "push", "select", "run",
+    "tıkla", "tikla", "tıklar", "tıklayın", "tıklayabilir", "bas", "basar", "seç", "seçer",
+]
 
 private func mentions(_ goal: String, _ cues: [String]) -> Bool {
     let padded = " " + words(goal).joined(separator: " ") + " "
@@ -131,6 +134,19 @@ private func typedText(_ step: String) -> String? {
 /// A step on one of several controls with this name also says which one.
 private func hasClicked(_ label: String, _ done: [String]) -> Bool {
     done.contains { $0 == "click \(label)" || $0.hasPrefix("click \(label) (") }
+}
+
+/// "Click the Black and White filter" is one step with an "and" in its name:
+/// a click on that very name finishes it.
+private func clickedWholeName(goal: String, done: [String]) -> Bool {
+    done.contains { step in
+        guard step.hasPrefix("click ") else { return false }
+        let label = step.dropFirst(6).components(separatedBy: " (")[0]
+        guard goalParts(label, payload: nil).count > 1, let name = goal.range(of: label, options: .caseInsensitive)
+        else { return false }
+        let rest = goal.replacingCharacters(in: name, with: "it")
+        return goalParts(rest, payload: nil).count == 1 && words(rest).contains(where: clickVerbs.contains)
+    }
 }
 
 private func hasTyped(_ text: String, _ done: [String]) -> Bool {
@@ -310,7 +326,7 @@ func goalParts(_ goal: String, payload: String?) -> [String] {
         masked.replaceSubrange(range, with: String(repeating: "\u{1}", count: payload.count))
     }
     var parts = [masked]
-    for connector in [" and then ", " then ", " and ", ", "] {
+    for connector in [" and then ", " then ", " and ", " ve sonra ", " ve ", ", "] {
         parts = parts.flatMap { part -> [String] in
             var pieces: [String] = []
             var rest = part[...]
@@ -377,6 +393,7 @@ public func planNextStep(
     goal: String, done: [String], elements: [Element], appName: String?, model: any Model,
     threshold: Double? = nil, menus: () -> [Element] = { [] }
 ) throws -> PlannedStep {
+    if clickedWholeName(goal: goal, done: done) { return PlannedStep(step: .complete) }
     // Looking around is no progress: what it brings up has to be as clear as
     // a first step.
     let onlyLooked = done.allSatisfy(isExploring)
@@ -408,6 +425,12 @@ public func planNextStep(
     }
     let open = parts.enumerated().filter { index, part in
         if let combo = keyRequest(part) { return !hasPressed(combo, asOf: index) }
+        if opensFirstResult(part) {
+            // The link has a name of its own: its click is one no other part names.
+            let named = parts.filter { $0 != part && words($0).first.map(clickVerbs.contains) == true }
+            let taskWords = Set(named.flatMap(words))
+            return !done.contains { $0.hasPrefix("click ") && labelScore(String($0.dropFirst(6)), taskWords: taskWords) == 0 }
+        }
         guard let wanted = switchRequest(part) else {
             return !isFinished(part: part, payload: text(of: part), done: done, appName: appName)
         }
@@ -443,6 +466,9 @@ public func planNextStep(
         }
         // No control has to be found for a key.
         if let combo = keyRequest(part) { return PlannedStep(step: .press(combo)) }
+        if opensFirstResult(part), let link = usable.first(where: isContentLink) {
+            return PlannedStep(step: .click(link))
+        }
         let wanted = switchRequest(part)
         if let wanted, let element = switchNamed(wanted, in: elements, done: done, appName: appName) {
             // One click is all it gets: if that did not switch it, another

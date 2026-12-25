@@ -78,7 +78,7 @@ import Testing
         // The request's own spelling, not the model's.
         #expect(texts(harness) == ["text fresh milk"])
         #expect(harness.poster.events.contains("mouseDown 140,150"))
-        #expect(statuses(harness).last == "Done")
+        #expect(statuses(harness).last?.hasPrefix("Done — typed into") == true)
     }
 
     @Test(

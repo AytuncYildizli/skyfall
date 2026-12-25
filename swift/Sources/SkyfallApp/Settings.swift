@@ -70,7 +70,7 @@ final class SettingsController {
     var onSpeakRepliesChange: (() -> Void)?
     var speakReplies: Bool = VoiceSettings().speakReplies {
         didSet {
-            var settings = VoiceSettings()
+            let settings = VoiceSettings()
             settings.speakReplies = speakReplies
             if speakReplies != oldValue { onSpeakRepliesChange?() }
         }
@@ -107,7 +107,7 @@ final class SettingsController {
     }
     var voiceEngine: VoiceEngineKind = VoiceSettings().engine {
         didSet {
-            var settings = VoiceSettings()
+            let settings = VoiceSettings()
             settings.engine = voiceEngine
         }
     }
@@ -129,6 +129,8 @@ final class SettingsController {
     var onPreviewVoice: (() -> Void)?
     var onMicrophoneAllowed: (() -> Void)?
     var onOpenHistory: (() -> Void)?
+    /// The model and speech engine that run now.
+    var engines: (() -> EngineLabels?)?
     /// For the input level.
     var store = SnapshotStore()
     /// Setup and the downloaded models (nil when the app launched without
@@ -219,6 +221,10 @@ final class SettingsController {
                 self.onConfirmationPreferencesChange?(self.confirmAppLaunches, $0)
                 self.refresh()
             }),
+            strictMouseTakeover: Binding(get: { LiveSettings().strictMouseTakeover }, set: {
+                LiveSettings().strictMouseTakeover = $0
+                self.refresh()
+            }),
             policy: Binding(get: { self.policy }, set: { self.onPolicyChange?($0) }),
             cursor: Binding(get: { self.cursor }, set: {
                 self.cursor = $0
@@ -280,6 +286,7 @@ final class SettingsController {
             }),
             lastActionMs: lastActionMs,
             medianActionMs: medianActionMs,
+            engines: engines?(),
             demoMode: demoMode,
             library: models,
             store: store,
@@ -312,6 +319,7 @@ private struct SettingsPane: View {
     @Binding var whistleTrigger: Bool
     @Binding var confirmAppLaunches: Bool
     @Binding var confirmRoutineActions: Bool
+    @Binding var strictMouseTakeover: Bool
     @Binding var policy: ActingPolicy
     @Binding var cursor: CursorLook
     @Binding var pointing: PointingSettings
@@ -331,6 +339,7 @@ private struct SettingsPane: View {
     @Binding var voiceEngine: VoiceEngineKind
     let lastActionMs: Double?
     let medianActionMs: Double?
+    let engines: EngineLabels?
     let demoMode: Bool
     let library: OnboardingController?
     let store: SnapshotStore
@@ -475,8 +484,9 @@ private struct SettingsPane: View {
         } header: {
             Text("When Yondu finds an action")
         } footer: {
-            footnote("Move the mouse or press a key to pause Yondu. ⇧⌘Esc stops it.", symbol: "hand.raised")
+            footnote(LiveSettings().stopHint, symbol: "hand.raised")
         }
+        TakeoverSection(strict: $strictMouseTakeover)
         if policy == .ask, !allowedApps.isEmpty {
             Section("Always allowed") {
                 ForEach(allowedApps.sorted { $0.value < $1.value }, id: \.key) { bundleId, name in
@@ -555,6 +565,7 @@ private struct SettingsPane: View {
 
     @ViewBuilder
     private var models: some View {
+        if let engines { EnginesSection(engines: engines) }
         OpenAICompatEndpointSection()
         if let library {
             ModelsSections(controller: library, state: library.state)

@@ -40,7 +40,7 @@ import SkyfallCore
     @Test("A lone cursor update far from where the cursor was does not say you took over")
     func loneCursorUpdateIsNoTakeover() async throws {
         let harness = try makeFixtureHarness()
-        harness.enableLive()
+        harness.enableLive(strict: true)
         harness.autoAck = false
         harness.driver.settleTimeoutMs = 1_500
         // Before this request the cursor was seen somewhere else.
@@ -65,7 +65,7 @@ import SkyfallCore
     @Test("Real movement after that still pauses with you took over")
     func realMovementStillPauses() async throws {
         let harness = try makeFixtureHarness()
-        harness.enableLive()
+        harness.enableLive(strict: true)
         harness.autoAck = false
         harness.driver.settleTimeoutMs = 1_500
         harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 1256, y: 1357))
@@ -74,7 +74,7 @@ import SkyfallCore
             harness.poster.events.contains { $0.hasPrefix("mouseDown") }
         }
         harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 207, y: 174))
-        harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 260, y: 230))
+        harness.tap.firePhysical(type: .mouseMoved, location: CGPoint(x: 300, y: 250))
         try await harness.collector.waitUntil { events in
             events.contains { if case .livePaused = $0 { true } else { false } }
         }
@@ -85,7 +85,7 @@ import SkyfallCore
     @Test("A click or a key during the plan still pauses at once")
     func clickStillPauses() async throws {
         let harness = try makeFixtureHarness()
-        harness.enableLive()
+        harness.enableLive(strict: true)
         harness.autoAck = false
         harness.driver.settleTimeoutMs = 1_500
         harness.driver.submitRequest("Search")

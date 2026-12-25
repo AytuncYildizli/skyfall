@@ -94,6 +94,14 @@ func field(of element: Element) -> FocusedField {
     )
 }
 
+/// True for a password field. Safari and Mac apps say it with the role, Chrome
+/// only with the subrole.
+public func isSecret(_ element: Element) -> Bool {
+    isSecureField(
+        role: element.role, subrole: element.ref.flatMap { axString($0.element, kAXSubroleAttribute as String) }
+    )
+}
+
 /// True when a web area is among the elements around this one.
 private func isInPage(_ element: AXUIElement) -> Bool {
     var current = element
@@ -116,10 +124,9 @@ public func focusedFieldIsSecure(pid: pid_t? = nil) -> Bool {
 }
 
 /// Replace a transcript with the redaction when it was spoken into a password
-/// field. Typed requests are left alone: the user chose to type them.
-public func redactIfSecureSpeech(_ text: String, spoken: Bool, pid: pid_t? = nil) -> String {
-    guard spoken, focusedFieldIsSecure(pid: pid) else { return text }
-    return PASSWORD_REDACTION
+/// field. Typed requests do not come here: the user chose to type them.
+public func redactIfSecureSpeech(_ text: String, focused: FocusedField?) -> String {
+    focused?.secure == true ? PASSWORD_REDACTION : text
 }
 
 private func axString(_ element: AXUIElement, _ attribute: String) -> String? {

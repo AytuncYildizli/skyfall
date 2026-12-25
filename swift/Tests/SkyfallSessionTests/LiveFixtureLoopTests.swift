@@ -32,9 +32,10 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
     /// The fixture process and the values its window shows.
     private final class Fixture: @unchecked Sendable {
         let process = Process()
-        init() throws {
-            process.executableURL = SkyfallCore.repoRoot()
-                .appendingPathComponent("swift/.build/debug/SkyfallFixtureApp")
+        static let program = SkyfallCore.repoRoot().appendingPathComponent("swift/.build/debug/SkyfallFixtureApp")
+        init(_ arguments: String..., program: URL = Fixture.program) throws {
+            process.executableURL = program
+            process.arguments = arguments
             try process.run()
         }
         var pid: pid_t { process.processIdentifier }
@@ -46,7 +47,7 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
         func value(_ label: String) -> String {
             func find(_ element: AXUIElement, _ depth: Int) -> String? {
                 if attribute(element, kAXDescriptionAttribute) as? String == label,
-                    let value = attribute(element, kAXValueAttribute) as? String { return value }
+                    let value = attribute(element, kAXValueAttribute) { return "\(value)" }
                 guard depth < 12 else { return nil }
                 for child in attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
                     if let found = find(child, depth + 1) { return found }
@@ -111,6 +112,102 @@ private let liveLoopEnabled = ProcessInfo.processInfo.environment["SKYFALL_LIVE_
         #expect(collector.all.lastResponse() == .completed)
         #expect(fixture.value("Status") == "Exported Text…")
         #expect(poster.events.isEmpty)
+    }
+
+    /// Hands may stay on: nothing here moves the pointer or takes the focus.
+    @Test(
+        "An app behind other windows is clicked, typed into and scrolled while the mouse stays the person's",
+        .enabled(if: ProcessInfo.processInfo.environment["SKYFALL_LIVE_TESTS"] == "1")
+    )
+    func inBackground() async throws {
+        let fixture = try Fixture("--background")
+        defer { fixture.stop() }
+        var elements: [Element] = []
+        for _ in 0..<50 where !elements.contains(where: { $0.label == "Add One" }) {
+            try await Task.sleep(for: .milliseconds(100))
+            elements = (try? TreeFreshness().liveTree(frontPid: fixture.pid, excludePid: 0))?.tree.elements ?? []
+        }
+        func center(_ label: String) throws -> CGPoint {
+            let element = try #require(elements.first { $0.label == label })
+            return CGPoint(x: element.center.x, y: element.center.y)
+        }
+        func waitFor(_ label: String, _ holds: (String) -> Bool) async throws {
+            for _ in 0..<40 where !holds(fixture.value(label)) { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(holds(fixture.value(label)), "\(label): \(fixture.value(label))")
+        }
+        let poster = CGEventPoster()
+        let button = try center("Add One"), field = try center("Name Field")
+
+        #expect(poster.click(at: button, pid: fixture.pid))
+        try await waitFor("Result") { $0 == "Result: 1" }
+        #expect(CGEvent(source: nil)?.location != button)
+
+        #expect(poster.click(at: field, pid: fixture.pid))
+        poster.postText("çay ve süt", pid: fixture.pid)
+        try await waitFor("Name Field") { $0 == "çay ve süt" }
+
+        let list = CGPoint(x: field.x, y: button.y + 200)
+        #expect(poster.scroll(direction: .down, amount: 1, at: list, pid: fixture.pid))
+        try await waitFor("Scrolled") { (Double($0) ?? 0) > 0 }
+        #expect(CGEvent(source: nil)?.location != list)
+        #expect(!fixture.isFront)
+
+        // Off its window there is nothing to click; the window is still known.
+        let outside = CGPoint(x: button.x, y: button.y + 5000)
+        #expect(!poster.click(at: outside, pid: fixture.pid))
+        #expect(CGEventPoster.windowID(pid: fixture.pid, at: button) != nil)
+        #expect(CGEventPoster.windowID(pid: fixture.pid, at: outside) == CGEventPoster.windowID(pid: fixture.pid, at: button))
+    }
+
+    /// Takes the focus for a moment.
+    @Test(
+        "An app without a window, or with its only one in the Dock, shows it when it is opened",
+        .enabled(if: ProcessInfo.processInfo.environment["SKYFALL_LIVE_TESTS"] == "1")
+    )
+    func windowless() async throws {
+        let files = FileManager.default
+        let bundle = files.temporaryDirectory.appendingPathComponent("Fixture-\(UUID().uuidString).app")
+        let program = bundle.appendingPathComponent("Contents/MacOS/SkyfallFixtureApp")
+        try files.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: bundle) }
+        try files.copyItem(at: Fixture.program, to: program)
+        let id = "test.skyfall.fixture.\(UUID().uuidString)"
+        try PropertyListSerialization.data(
+            fromPropertyList: [
+                "CFBundleIdentifier": id, "CFBundleExecutable": "SkyfallFixtureApp", "CFBundlePackageType": "APPL",
+            ], format: .xml, options: 0
+        ).write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+
+        let before = NSWorkspace.shared.frontmostApplication
+        defer { before?.activate() }
+        let fixture = try Fixture("--windowless", program: program)
+        defer { fixture.stop() }
+        for _ in 0..<50 where NSRunningApplication(processIdentifier: fixture.pid)?.isFinishedLaunching != true {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(SkyfallCore.frontWindowFrame(pid: fixture.pid) == nil)
+
+        let driver = RealSession(micEnabled: false)
+        func open() async {
+            let opened = await driver.openApplication(AppRef(bundleId: id, name: "Fixture"))
+            #expect(opened.pid == fixture.pid, "\(opened.message)")
+            await driver.bringForward(fixture.pid)
+            #expect(SkyfallCore.frontWindowFrame(pid: fixture.pid) != nil)
+            #expect(fixture.isFront)
+        }
+        await open()
+
+        var windows: CFTypeRef?
+        AXUIElementCopyAttributeValue(
+            AXUIElementCreateApplication(fixture.pid), kAXWindowsAttribute as CFString, &windows
+        )
+        let window = try #require((windows as? [AXUIElement])?.first)
+        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        for _ in 0..<40 where SkyfallCore.frontWindowFrame(pid: fixture.pid) != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(SkyfallCore.frontWindowFrame(pid: fixture.pid) == nil)
+        await open()
     }
 
     private final class Log: @unchecked Sendable {

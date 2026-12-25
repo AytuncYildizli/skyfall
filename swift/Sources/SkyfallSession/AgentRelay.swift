@@ -278,7 +278,7 @@ public final class AgentRelay: @unchecked Sendable {
         lock.unlock()
         // `stop` and a cancellation must be heard while a task runs.
         let answer = UncheckedId(id)
-        Thread.detachNewThread { [self] in
+        Thread.detachNewThread { [self, call] in
             let result = connection.send(call, to: url)
             lock.lock()
             let wanted = running[key] === connection

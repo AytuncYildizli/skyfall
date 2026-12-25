@@ -200,7 +200,7 @@ import Testing
     @Test("Band actions and custom commands persist per band")
     func actionsPersistPerBand() {
         let defaults = freshDefaults()
-        var settings = VoiceSettings(defaults: defaults)
+        let settings = VoiceSettings(defaults: defaults)
         settings.setWhistleAction(.command, for: .low)
         settings.setWhistleCommand("Safari'yi aç", for: .low)
         settings.setWhistleAction(.none, for: .high)
@@ -217,7 +217,7 @@ import Testing
 
 @Suite struct WhistleDispatchTests {
     private func makeDriver() -> (SkyfallSession, RealSession, EventCollector) {
-        _ = NSApplication.shared
+        _ = CGMainDisplayID()
         let suiteName = NSTemporaryDirectory() + "yondu.whistle.dispatch.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)

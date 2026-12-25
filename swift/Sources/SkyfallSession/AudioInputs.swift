@@ -91,3 +91,28 @@ public enum AudioInputs {
         return value?.takeRetainedValue() as String?
     }
 }
+
+enum AudioOutputs {
+    /// Whether the microphone can hear what the Mac says: false on headphones.
+    /// Bluetooth is taken for them; anything unknown may be a speaker.
+    static func playAloud() -> Bool {
+        func value(
+            _ id: AudioObjectID, _ selector: AudioObjectPropertySelector,
+            _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+        ) -> UInt32? {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain
+            )
+            var value: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr ? value : nil
+        }
+        guard let device = value(AudioInputs.system, kAudioHardwarePropertyDefaultOutputDevice) else { return true }
+        switch value(device, kAudioDevicePropertyTransportType) {
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return false
+        default:
+            let headphones: UInt32 = 0x6864_706E // 'hdpn'
+            return value(device, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput) != headphones
+        }
+    }
+}

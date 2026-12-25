@@ -135,7 +135,7 @@ final class WavIOTests: XCTestCase {
                         UInt8(raw & 0xFF), UInt8((raw >> 8) & 0xFF), UInt8((raw >> 16) & 0xFF),
                     ])
                 case (1, 32):
-                    u32(UInt32(bitPattern: Int32((sample * 2147483647).rounded())))
+                    u32(UInt32(bitPattern: Int32((Double(sample) * 2147483647).rounded())))
                 case (3, 32):
                     u32(sample.bitPattern)
                 default:

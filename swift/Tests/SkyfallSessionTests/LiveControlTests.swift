@@ -13,11 +13,33 @@ import SkyfallCore
 final class RecordingPoster: InputPosting, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [String] = []
+    private var addressed: [pid_t] = []
 
     var events: [String] {
         lock.lock()
         defer { lock.unlock() }
         return stored
+    }
+
+    /// The apps that input went to directly, past the person's pointer.
+    var pids: [pid_t] { lock.withLock { addressed } }
+    /// False for an app that only the pointer can click.
+    var reachesApps = true
+
+    func keyDown(_ combo: KeyCombo, pid: pid_t) {
+        lock.withLock { addressed.append(pid) }
+        keyDown(combo)
+    }
+    func postText(_ text: String, pid: pid_t) {
+        lock.withLock { addressed.append(pid) }
+        postText(text)
+    }
+    func click(at point: CGPoint, pid: pid_t) -> Bool {
+        guard reachesApps else { return false }
+        lock.withLock { addressed.append(pid) }
+        mouseDown(at: point)
+        mouseUp(at: point)
+        return true
     }
 
     private func add(_ event: String) {
@@ -185,7 +207,7 @@ final class LiveHarness: @unchecked Sendable {
         tree: URL, elements: [Element], appName: String, pid: Int32 = 4242,
         model: FakeModel? = nil
     ) {
-        _ = NSApplication.shared
+        _ = CGMainDisplayID()
         // A path, not a name: a named suite leaves a file in ~/Library/Preferences
         // even after its domain is removed.
         defaultsSuite = NSTemporaryDirectory() + "skyfall.live.tests.\(UUID().uuidString)"
@@ -204,6 +226,8 @@ final class LiveHarness: @unchecked Sendable {
             liveSettings: LiveSettings(defaults: defaults),
             actionLog: log
         )
+        // Not the speakers of the Mac that runs the tests.
+        driver.playsAloud = { false }
         driver.treeFileOverride = tree
         driver.eventPosterOverride = poster
         driver.eventTapOverride = tap
@@ -224,7 +248,9 @@ final class LiveHarness: @unchecked Sendable {
         }
     }
 
-    func enableLive() {
+    /// `strict`: what the person does with the mouse or the keyboard pauses.
+    func enableLive(strict: Bool = false) {
+        driver.liveSettings.strictMouseTakeover = strict
         session.setActingPolicy(.always)
     }
 
@@ -296,7 +322,7 @@ final class LiveHarness: @unchecked Sendable {
     @Test("Untagged physical input pauses a plan and releases every held input")
     func physicalTakeoverPausesAndReleases() async throws {
         let harness = try makeFixtureHarness()
-        harness.enableLive()
+        harness.enableLive(strict: true)
         harness.autoAck = false
         harness.driver.settleTimeoutMs = 1_500
         let hold = KeyCombo(machine: "a")!
@@ -342,6 +368,7 @@ final class LiveHarness: @unchecked Sendable {
     func stopDuringPointerMovement() async throws {
         let harness = try makeFixtureHarness()
         harness.enableLive()
+        harness.poster.reachesApps = false
         harness.poster.onMove = { harness.session.globalStop() }
         harness.driver.submitRequest("Search")
         try await harness.collector.waitUntil { $0.lastResponse() != nil }
@@ -354,6 +381,7 @@ final class LiveHarness: @unchecked Sendable {
     func takeoverDuringPointerMovement() async throws {
         let harness = try makeFixtureHarness()
         harness.enableLive()
+        harness.poster.reachesApps = false
         harness.poster.onMove = { harness.tap.firePhysical(type: .leftMouseDown) }
         harness.driver.submitRequest("Search")
         try await harness.collector.waitUntil { self.paused($0) }
@@ -368,7 +396,7 @@ final class LiveHarness: @unchecked Sendable {
     @Test("Trackpad drift does not pause a plan; deliberate movement does")
     func driftDoesNotPause() async throws {
         let harness = try makeFixtureHarness()
-        harness.enableLive()
+        harness.enableLive(strict: true)
         harness.autoAck = false
         harness.driver.settleTimeoutMs = 1_500
         harness.driver.submitRequest("Search")
@@ -400,7 +428,7 @@ final class LiveHarness: @unchecked Sendable {
         var samples: [Double] = []
         for _ in 0..<21 {
             let harness = try makeFixtureHarness()
-            harness.enableLive()
+            harness.enableLive(strict: true)
             harness.autoAck = false
             harness.driver.settleTimeoutMs = 1_500
             harness.driver.submitRequest("Search")
@@ -910,7 +938,7 @@ final class LiveHarness: @unchecked Sendable {
     /// A plan confirmed by a click at (700, 60) and still running.
     private func confirmedByClick() async throws -> LiveHarness {
         let harness = try makeFixtureHarness()
-        harness.enableLive()
+        harness.enableLive(strict: true)
         harness.autoAck = false
         harness.driver.settleTimeoutMs = 1_500
         harness.driver.submitRequest("Click Move to Trash")
@@ -1239,6 +1267,36 @@ final class LiveHarness: @unchecked Sendable {
         #expect(log.logURL.path.contains("Application Support") || log.logURL.path.contains(dir.path))
     }
 
+    @Test("The action log is kept in the Yondu folder")
+    func actionLogFolder() {
+        #expect(ActionLog().logURL.path.hasSuffix("/Library/Application Support/Yondu/action-log.jsonl"))
+    }
+
+    @Test("The history from the Skyfall folder moves along once, never over a newer one")
+    func actionLogMovesAlong() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skyfall-log-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let older = ActionLog(directory: base.appendingPathComponent("Skyfall"))
+        let log = ActionLog(directory: base.appendingPathComponent("Yondu"))
+        func entry(_ request: String) -> ActionLogEntry {
+            ActionLogEntry(request: request, action: "press 1", target: nil, app: nil, result: "done")
+        }
+
+        log.adoptOlderLog()
+        #expect(log.entries().isEmpty)
+        older.record(entry("First"))
+        log.adoptOlderLog()
+        log.record(entry("Second"))
+        #expect(log.entries().map(\.request) == ["First", "Second"])
+        #expect(older.entries().isEmpty)
+
+        older.record(entry("Third"))
+        log.adoptOlderLog()
+        #expect(log.entries().map(\.request) == ["First", "Second"])
+        #expect(older.entries().map(\.request) == ["Third"])
+    }
+
     @Test("A log that cannot be opened for writing keeps what is in it")
     func actionLogKeepsItsEntries() throws {
         let dir = FileManager.default.temporaryDirectory
@@ -1308,6 +1366,32 @@ final class LiveHarness: @unchecked Sendable {
         }
         #expect(performed.first == .open)
         #expect(performed.filter { $0 == .key }.count == keys.count)
+    }
+
+    @Test("The person can go to another app: the plan goes on in its own")
+    func personGoesElsewhere() async throws {
+        let (finderURL, finderElements) = try finderTree()
+        let calculator = try calculatorTree().1
+        let harness = LiveHarness(tree: finderURL, elements: finderElements, appName: "Finder")
+        harness.enableLive()
+        harness.driver.liveAppOpener = { app in
+            harness.front.set(pid: 6001, name: app.name)
+            harness.probe.setElements(calculator)
+            harness.probe.ack()
+            return LiveOpenedApp(ok: true, pid: 6001, message: "opened")
+        }
+        harness.driver.liveEventPostedHook = { _, index, _ in
+            if index == 1 {
+                harness.tap.firePhysical(type: .leftMouseDown)
+                harness.front.set(pid: 77, name: "Mail")
+            }
+            harness.probe.ack()
+        }
+        harness.driver.submitRequest("open calculator and add 2 and 2")
+        try await harness.collector.waitUntil(timeout: 20) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.poster.events.contains("keyDown ="))
+        #expect(Set(harness.poster.pids) == [6001])
     }
 
     @Test("A screen-dependent request keeps going after the first live step")
@@ -1495,7 +1579,7 @@ final class LiveHarness: @unchecked Sendable {
         harness.driver.submitRequest("Copy the newest receipts into a folder")
         try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
         #expect(harness.collector.all.lastResponse() == .cancelled)
-        #expect(!harness.collector.all.contains { if case .statusText("Done") = $0 { return true }; return false })
+        #expect(!harness.collector.all.contains { if case .statusText(let text) = $0 { return text.hasPrefix("Done") }; return false })
         #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
     }
 

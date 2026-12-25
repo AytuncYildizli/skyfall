@@ -7,6 +7,10 @@ import AppKit
 // text field, a list, a delete action that asks for confirmation, and an undo
 // stack (⌘Z / Edit menu) for the delete and text edits. It has no network or
 // model code and is only a target, never a real user app.
+//
+// With --background it opens behind every other window, with a list to scroll,
+// and never comes to the front. With --windowless it runs without a window
+// until it is opened again.
 // ---------------------------------------------------------------------------
 
 @MainActor
@@ -22,7 +26,8 @@ final class FixtureAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var tableView: NSTableView!
     private let undoManagerForWindow = UndoManager()
 
-    private var items = ["Receipt 1", "Receipt 2", "Receipt 3"]
+    private let inBackground = CommandLine.arguments.contains("--background")
+    private lazy var items = (1...(inBackground ? 60 : 3)).map { "Receipt \($0)" }
     private var trash: [String] = []
     private var resultCount = 0
 
@@ -31,13 +36,20 @@ final class FixtureAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         buildWindow()
+        guard !inBackground else { return window.orderBack(nil) }
         NSApp.setActivationPolicy(.regular)
+        guard !CommandLine.arguments.contains("--windowless") else { return }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(nameField)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { window.makeKeyAndOrderFront(nil) }
+        return true
+    }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
         undoManagerForWindow
@@ -141,6 +153,7 @@ final class FixtureAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         let scroll = NSScrollView()
         scroll.documentView = tableView
         scroll.hasVerticalScroller = true
+        scroll.verticalScroller?.setAccessibilityLabel("Scrolled")
         scroll.borderType = .bezelBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
 

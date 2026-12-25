@@ -93,6 +93,8 @@ public struct SkyfallBarView: View {
     public var onResetPosition: () -> Void = {}
     /// Toggle microphone mute/unmute.
     public var onToggleMic: () -> Void = {}
+    /// The model and speech engine that run now, for the tooltips.
+    var engines: EngineLabels?
     /// A request is being typed: the status line makes room for the field,
     /// which RequestFieldController lays over it.
     var typing = false
@@ -128,8 +130,12 @@ public struct SkyfallBarView: View {
         } else {
             SkyfallOrbView(state: snapshot.state)
                 .onTapGesture(count: 2, perform: onResetPosition)
-                .help("Drag to move. Double-click to reset position.")
+                .help(withEngines("Drag to move. Double-click to reset position."))
         }
+    }
+
+    private func withEngines(_ help: String) -> String {
+        engines.map { "\($0.modelLine)\n\($0.voiceLine)\n\(help)" } ?? help
     }
 
     /// Identity: app icon orb with mic level waveform inside.
@@ -143,7 +149,7 @@ public struct SkyfallBarView: View {
         // The folded bar opens on the first click; waiting for a second one
         // would make it feel slow.
         .onTapGesture(count: folded ? 1 : 2, perform: folded ? onType : onResetPosition)
-        .help(folded ? "Click to type a request. Drag to move." : "Drag to move. Double-click to reset position.")
+        .help(withEngines(folded ? "Click to type a request. Drag to move." : "Drag to move. Double-click to reset position."))
         .accessibilityAddTraits(folded ? .isButton : [])
         .accessibilityAction { if folded { onType() } }
     }
@@ -167,7 +173,7 @@ public struct SkyfallBarView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 5) {
                         statusLine
-                        let isDone = snapshot.response != nil || snapshot.statusText == "Done"
+                        let isDone = snapshot.response != nil || snapshot.statusText?.hasPrefix("Done") == true
                         if !isDone, snapshot.progress != nil {
                             ProgressBarView(progress: snapshot.progress)
                                 .frame(width: 240, height: 3)
@@ -256,7 +262,7 @@ public struct SkyfallBarView: View {
     }
 
     private var statusWords: String {
-        if let text = snapshot.statusText { return text }
+        if let text = snapshot.shownStatus() { return text }
         return shownState == .listening && snapshot.awaitsPhrase
             ? "Say “Hey Yondu”" : DefaultStatus.text(for: shownState)
     }
@@ -673,7 +679,8 @@ public struct SkyfallCardView: View {
 
     var coveredStatus: String? {
         // The finished steps show that a request is done.
-        typing && snapshot.statusText != "Done" ? snapshot.statusText : nil
+        guard typing, let status = snapshot.shownStatus(), !status.hasPrefix("Done") else { return nil }
+        return status
     }
 
     /// Changes when a part comes or goes.
@@ -1365,11 +1372,11 @@ final class RippleStore: ObservableObject {
         if reduceMotion {
             // No expansion: a plain ring that fades out where it landed.
             withAnimation(.easeIn(duration: 0.4)) {
-                expanded.insert(mark.id)
+                _ = expanded.insert(mark.id)
             }
         } else {
             withAnimation(.easeOut(duration: 0.45)) {
-                expanded.insert(mark.id)
+                _ = expanded.insert(mark.id)
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {

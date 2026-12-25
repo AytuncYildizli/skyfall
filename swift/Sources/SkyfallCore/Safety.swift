@@ -84,7 +84,8 @@ public func isHighRisk(_ element: Element) -> Bool {
     }
     let label = element.label
     // British and Australian macOS call it the Bin; a folder named "bin" is none.
-    if label.lowercased().contains("trash") || label.split(whereSeparator: { !$0.isLetter }).contains("Bin") {
+    let lowered = lowercase(label)
+    if lowered.contains("trash") || lowered.contains("çöp") || label.split(whereSeparator: { !$0.isLetter }).contains("Bin") {
         return true
     }
     for word in IRREVERSIBLE where containsPhrase(haystack: label, needle: word) { return true }

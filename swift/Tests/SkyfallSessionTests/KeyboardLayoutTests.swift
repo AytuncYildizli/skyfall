@@ -7,6 +7,8 @@ struct KeyboardLayoutTests {
     @Test func namedKeysKeepFixedCodes() {
         #expect(KeyCodes.namedKeyCode(for: "return") == 36)
         #expect(KeyCodes.namedKeyCode(for: "escape") == 53)
+        #expect(KeyCodes.namedKeyCode(for: "pageup") == 116)
+        #expect(KeyCodes.namedKeyCode(for: "pagedown") == 121)
         #expect(KeyCodes.usKeyCode(for: "a") == 0)
         #expect(KeyCodes.keyCode(for: "return") == 36)
     }

@@ -105,7 +105,7 @@ final class FakeModel: Model, @unchecked Sendable {
     /// asks for one; the first CoreGraphics call (NSBitmapImageRep, NSImage)
     /// otherwise trips CGS_REQUIRE_INIT.
     private func initializeCoreGraphics() {
-        _ = NSApplication.shared
+        _ = CGMainDisplayID()
     }
 
     private func makeSession(model: FakeModel? = nil) -> (SkyfallSession, RealSession) {

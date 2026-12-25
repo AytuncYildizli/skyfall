@@ -122,6 +122,43 @@ import Testing
         #expect(keyComboFromReply("⌘T") == KeyCombo(machine: "cmd+t"))
     }
 
+    @Test("A key the model wrote down is pressed only when the request can mean it")
+    func inventedKeys() throws {
+        func allows(_ keys: String, _ task: String) throws -> Bool {
+            requestAllows(try #require(KeyCombo(machine: keys)), task: task)
+        }
+        for task in ["Thank you.", "Teşekkürler.", "Yeah.", "The.", "Hmm", "Tomorrow maybe"] {
+            #expect(try !allows("return", task), "\(task)")
+        }
+        #expect(try !allows("cmd+q", "Bye."))
+        #expect(try allows("return", "hit the enter key"))
+        #expect(try allows("return", "Mesajı gönder"))
+        #expect(try allows("escape", "İptal et"))
+        #expect(try allows("down", "bir aşağı in"))
+        #expect(try allows("cmd+plus", "make the text larger"))
+        #expect(try allows("7", "the 7 please"))
+    }
+
+    @Test("A hum the model answers with Return asks instead")
+    func humPressesNothing() throws {
+        let press = RouteTestModel()
+        press.routeDecision = RouteDecision(route: .press, p: 0.95)
+        press.generateReply = "press return"
+        var model: (any Model)? = press
+        var timings = Timings()
+        let decision = try cascadeDecide(
+            ActArgs(
+                task: "Thank you.", treeFile: nil, image: nil, threshold: 0.7, noVision: true, shortlist: nil,
+                model: URL(fileURLWithPath: "/nonexistent"), litertLib: nil, dispatchDir: nil
+            ),
+            elements: [], frontApp: nil, model: &model, timings: &timings, totalStarted: .now()
+        )
+        guard case .ask? = decision.actions.first else {
+            Issue.record("\(decision.actions)")
+            return
+        }
+    }
+
     @Test("A no is not read as a command", arguments: ["don't close this tab", "No, don't close this tab please"])
     func negated(_ task: String) {
         #expect(parseRequest(task) == nil)

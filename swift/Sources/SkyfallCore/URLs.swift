@@ -71,6 +71,8 @@ private func isValidHost(_ host: String) -> Bool {
     // 127.0.0.1
     if labels.count == 4, labels.allSatisfy({ $0.allSatisfy(\.isNumber) && UInt8($0) != nil }) { return true }
     let tld = labels.last!.lowercased()
+    // "1.2.3.400" and "3.5" are no addresses.
+    guard Int(tld) == nil else { return false }
     guard validTLDs.contains(tld) || tld.count >= 2 else { return false }
     return labels.allSatisfy { label in
         !label.isEmpty && label.count <= 63

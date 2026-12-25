@@ -20,7 +20,8 @@ enum RequestGate {
     static let fillers: [[String]] = [
         ["and", "then"], ["that", "s"], ["let", "s"], ["all", "right"],
         ["okay"], ["ok"], ["yeah"], ["yes"], ["no"], ["um"], ["uh"], ["hmm"],
-        ["mm"], ["so"], ["well"], ["alright"],
+        ["mm"], ["so"], ["well"], ["alright"], ["mhm"], ["ah"], ["oh"], ["er"], ["erm"],
+        ["thank", "you"], ["thanks"], ["teşekkür", "ederim"], ["teşekkürler"], ["sağ", "ol"], ["ııı"], ["eee"],
         // Not "right" here: it opens real commands ("right click the file",
         // "right arrow"). It is a filler only as its own sentence ("Right.",
         // "Right, delete it") - see `acknowledgedRight`.
@@ -33,6 +34,7 @@ enum RequestGate {
         "yes", "yeah", "yep", "yup", "no", "nope", "nah",
         "ok", "okay", "sure", "confirm", "confirmed", "approve", "approved",
         "correct",
+        "evet", "tamam", "olur", "onayla", "hayır",
     ]
 
     /// Words a final can end on and still be mid-phrase ("Show me", "And
@@ -158,7 +160,7 @@ enum RequestGate {
             .contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters))
     }
 
-    private static let negativeWords: Set<String> = ["no", "nope", "nah", "cancel", "dont"]
+    private static let negativeWords: Set<String> = ["no", "nope", "nah", "cancel", "dont", "hayır", "iptal", "vazgeç"]
     /// Tokens of "don't", "do not", "never mind" and "not now".
     private static let negativePairs = [["don", "t"], ["do", "not"], ["never", "mind"], ["not", "now"]]
 
@@ -172,6 +174,7 @@ enum RequestGate {
 
     private static let stopPhrases = SkyfallVoice.STOP_WORDS.map { [$0] }
         + [["abort"], ["hold", "on"], ["never", "mind"], ["nevermind"], ["forget", "it"]]
+        + [["dur"], ["durdur"], ["iptal"], ["iptal", "et"], ["vazgeç"]]
     /// What may stand around them and change nothing: "No, stop it please."
     /// As tokens: "oh" is also a digit, and becomes "0".
     private static let aroundStop = Set(

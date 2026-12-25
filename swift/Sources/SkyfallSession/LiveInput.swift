@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 import SkyfallCore
@@ -45,6 +46,31 @@ public protocol InputPosting: AnyObject, Sendable {
     func mouseDrag(to point: CGPoint)
     func mouseUp(at point: CGPoint)
     func scroll(direction: Direction, amount: Int, at point: CGPoint?)
+
+    // To one app. The person's pointer stays where it is, and what they type
+    // meanwhile goes where they type it.
+    func keyDown(_ combo: KeyCombo, pid: pid_t)
+    func keyUp(_ combo: KeyCombo, pid: pid_t)
+    func postText(_ text: String, pid: pid_t)
+    /// False when the app has no window at `point`; nothing is posted then.
+    func click(at point: CGPoint, pid: pid_t) -> Bool
+    func scroll(direction: Direction, amount: Int, at point: CGPoint, pid: pid_t) -> Bool
+}
+
+/// A poster without a real screen has one app only.
+extension InputPosting {
+    public func keyDown(_ combo: KeyCombo, pid: pid_t) { keyDown(combo) }
+    public func keyUp(_ combo: KeyCombo, pid: pid_t) { keyUp(combo) }
+    public func postText(_ text: String, pid: pid_t) { postText(text) }
+    public func click(at point: CGPoint, pid: pid_t) -> Bool {
+        mouseDown(at: point)
+        mouseUp(at: point)
+        return true
+    }
+    public func scroll(direction: Direction, amount: Int, at point: CGPoint, pid: pid_t) -> Bool {
+        scroll(direction: direction, amount: amount, at: point)
+        return true
+    }
 }
 
 /// Key codes for the action vocabulary. Named keys are fixed; character keys
@@ -61,6 +87,8 @@ public enum KeyCodes {
         case "down": return 125
         case "left": return 123
         case "right": return 124
+        case "pageup": return 116
+        case "pagedown": return 121
         default: return nil
         }
     }
@@ -119,64 +147,61 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
 
     public init() {
         source = CGEventSource(stateID: .privateState)
+        // Without it macOS holds the person's own mouse back after each event.
+        source?.localEventsSuppressionInterval = 0
     }
 
-    private func tag(_ event: CGEvent?) {
+    /// To everything, as if typed or clicked by hand, or to one app only.
+    private func post(_ event: CGEvent?, pid: pid_t = 0) {
         guard let event else { return }
         event.setIntegerValueField(.eventSourceUserData, value: SKYFALL_EVENT_TAG)
+        guard pid > 0 else { return event.post(tap: .cghidEventTap) }
+        event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
+        event.postToPid(pid)
     }
 
-    public func keyDown(_ combo: KeyCombo) {
+    public func keyDown(_ combo: KeyCombo) { key(combo, down: true, pid: 0) }
+    public func keyUp(_ combo: KeyCombo) { key(combo, down: false, pid: 0) }
+    public func keyDown(_ combo: KeyCombo, pid: pid_t) { key(combo, down: true, pid: pid) }
+    public func keyUp(_ combo: KeyCombo, pid: pid_t) { key(combo, down: false, pid: pid) }
+
+    private func key(_ combo: KeyCombo, down: Bool, pid: pid_t) {
         guard let code = KeyCodes.keyCode(for: combo.key) else { return }
-        let flags = KeyCodes.flags(for: combo)
-        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
-        event?.flags = flags
-        tag(event)
-        event?.post(tap: .cghidEventTap)
+        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+        event?.flags = KeyCodes.flags(for: combo)
+        // An app reached directly reads the character, not only the key.
+        if combo.modifiers.isEmpty, code == 36 || code == 48 {
+            event?.keyboardSetUnicodeString(stringLength: 1, unicodeString: [code == 36 ? 0x0D : 0x09])
+        }
+        // macOS itself answers ⌘Space or ⌘Tab: no app would.
+        post(event, pid: SystemShortcuts.contains(combo) ? 0 : pid)
     }
 
-    public func keyUp(_ combo: KeyCombo) {
-        guard let code = KeyCodes.keyCode(for: combo.key) else { return }
-        let flags = KeyCodes.flags(for: combo)
-        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
-        event?.flags = flags
-        tag(event)
-        event?.post(tap: .cghidEventTap)
-    }
+    public func postText(_ text: String) { postText(text, pid: 0) }
 
-    public func postText(_ text: String) {
-        guard !text.isEmpty else { return }
+    public func postText(_ text: String, pid: pid_t) {
         for chunk in text.chunkedForUnicodeEvents() {
             let units = Array(chunk.utf16)
-            let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
-            down?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-            tag(down)
-            down?.post(tap: .cghidEventTap)
-            let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
-            up?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-            tag(up)
-            up?.post(tap: .cghidEventTap)
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+                event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                post(event, pid: pid)
+            }
         }
+    }
+
+    private func mouseEvent(_ type: CGEventType, at point: CGPoint) -> CGEvent? {
+        CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
     }
 
     public func mouseMove(to point: CGPoint) {
         lock.withLock { lastMouse = point }
-        let event = CGEvent(
-            mouseEventSource: source, mouseType: .mouseMoved,
-            mouseCursorPosition: point, mouseButton: .left
-        )
-        tag(event)
-        event?.post(tap: .cghidEventTap)
+        post(mouseEvent(.mouseMoved, at: point))
     }
 
     public func mouseDown(at point: CGPoint) {
         lock.withLock { lastMouse = point }
-        let event = CGEvent(
-            mouseEventSource: source, mouseType: .leftMouseDown,
-            mouseCursorPosition: point, mouseButton: .left
-        )
-        tag(event)
-        event?.post(tap: .cghidEventTap)
+        post(mouseEvent(.leftMouseDown, at: point))
     }
 
     public func mouseDrag(to point: CGPoint) {
@@ -184,41 +209,37 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
             defer { lastMouse = point }
             return lastMouse
         }
-        let event = CGEvent(
-            mouseEventSource: source, mouseType: .leftMouseDragged,
-            mouseCursorPosition: point, mouseButton: .left
-        )
+        let event = mouseEvent(.leftMouseDragged, at: point)
         event?.setDoubleValueField(.mouseEventDeltaX, value: point.x - from.x)
         event?.setDoubleValueField(.mouseEventDeltaY, value: point.y - from.y)
         event?.setDoubleValueField(.mouseEventPressure, value: 1)
-        tag(event)
-        event?.post(tap: .cghidEventTap)
+        post(event)
     }
 
     public func mouseUp(at point: CGPoint) {
         lock.withLock { lastMouse = point }
-        let event = CGEvent(
-            mouseEventSource: source, mouseType: .leftMouseUp,
-            mouseCursorPosition: point, mouseButton: .left
-        )
-        tag(event)
-        event?.post(tap: .cghidEventTap)
+        post(mouseEvent(.leftMouseUp, at: point))
+    }
+
+    public func click(at point: CGPoint, pid: pid_t) -> Bool {
+        guard let window = AppWindow(of: pid, at: point), let down = window.event(.leftMouseDown, at: point),
+            let up = window.event(.leftMouseUp, at: point)
+        else { return false }
+        post(down, pid: pid)
+        post(up, pid: pid)
+        return true
     }
 
     public func scroll(direction: Direction, amount: Int, at point: CGPoint?) {
         if let point { mouseMove(to: point) }
         // Use .pixel units — modern apps (Calendar, Safari, etc.) often
-        // ignore .line scroll events. One unit pages ~half the height of the
-        // window being scrolled, so a single "scroll down" moves about half a
-        // page instead of a couple of pixels.
+        // ignore .line scroll events.
         // Use a combined-session source: some apps reject scroll events
         // from .privateState sources.
-        let scrollSource = CGEventSource(stateID: .combinedSessionState) ?? source
-        let delta = Int32(max(1, abs(amount)) * Self.scrollPagePixels())
-        let wheel = direction == .up ? delta : -delta
         let event = CGEvent(
-            scrollWheelEvent2Source: scrollSource, units: .pixel, wheelCount: 1,
-            wheel1: wheel, wheel2: 0, wheel3: 0
+            scrollWheelEvent2Source: CGEventSource(stateID: .combinedSessionState) ?? source,
+            units: .pixel, wheelCount: 1,
+            wheel1: Self.scrollPixels(direction, amount, windowHeight: Self.frontWindowHeight()), wheel2: 0, wheel3: 0
         )
         // The window server routes a scroll by the event's own location,
         // which defaults to the cursor position at creation - before the
@@ -226,22 +247,102 @@ public final class CGEventPoster: InputPosting, @unchecked Sendable {
         // for while the pointer rests elsewhere (the usual case for a voice
         // request) goes to whatever is under the old pointer position.
         if let point { event?.location = point }
-        tag(event)
-        event?.post(tap: .cghidEventTap)
+        post(event)
     }
 
-    /// Pixels per scroll unit: 50% of the frontmost window's height, falling
-    /// back to the main display's height, then a sane default. Kept at
-    /// least 50 px so tiny windows still scroll something. This runs on a
-    /// detached task from performLiveAction, so it uses CoreGraphics display
-    /// bounds (thread-safe) rather than the AppKit `NSScreen.main`.
-    private static func scrollPagePixels() -> Int {
+    public func scroll(direction: Direction, amount: Int, at point: CGPoint, pid: pid_t) -> Bool {
+        // A scroll event made by itself has no window: turn one that has.
+        guard let window = AppWindow(of: pid, at: point), let event = window.event(.mouseMoved, at: point)
+        else { return false }
+        let pixels = Self.scrollPixels(direction, amount, windowHeight: window.frame.height)
+        event.type = .scrollWheel
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: Int64(pixels / 10))
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(pixels))
+        post(event, pid: pid)
+        return true
+    }
+
+    /// One unit pages ~half the height of the window being scrolled, so a
+    /// single "scroll down" moves about half a page instead of a couple of
+    /// pixels. Tiny windows still scroll some.
+    private static func scrollPixels(_ direction: Direction, _ amount: Int, windowHeight: CGFloat) -> Int32 {
+        let pixels = Int32(max(1, abs(amount)) * Int(max(50, windowHeight * 0.5)))
+        return direction == .up ? pixels : -pixels
+    }
+
+    /// The frontmost window's height, falling back to the main display's,
+    /// then a sane default. This runs on a detached task from
+    /// performLiveAction, so it uses CoreGraphics display bounds
+    /// (thread-safe) rather than the AppKit `NSScreen.main`.
+    private static func frontWindowHeight() -> CGFloat {
         let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let screenHeight = (try? mainDisplayPoints()).map { CGFloat($0.1) }
-        let height = frontPid.flatMap { frontWindowFrame(pid: $0)?.height }
-            ?? screenHeight
+        return frontPid.flatMap { frontWindowFrame(pid: $0)?.height }
+            ?? (try? mainDisplayPoints()).map { CGFloat($0.1) }
             ?? 800
-        return Int(max(50, height * 0.5))
+    }
+}
+
+extension CGEventPoster {
+    /// The app's window at `point`, else its frontmost normal one.
+    public static func windowID(pid: pid_t, at point: CGPoint) -> CGWindowID? {
+        (AppWindow(of: pid, at: point) ?? AppWindow(of: pid)).map { CGWindowID($0.id) }
+    }
+}
+
+/// The window of one app that a click at a place would reach: a menu, too.
+private struct AppWindow {
+    let id: Int
+    let frame: CGRect
+
+    /// Without a place, its frontmost normal window.
+    init?(of pid: pid_t, at point: CGPoint? = nil) {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        for window in windows where window[kCGWindowOwnerPID as String] as? pid_t == pid {
+            guard window[kCGWindowAlpha as String] as? Double ?? 1 > 0,
+                let id = window[kCGWindowNumber as String] as? Int,
+                let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                point.map(frame.contains) ?? (window[kCGWindowLayer as String] as? Int == 0)
+            else { continue }
+            (self.id, self.frame) = (id, frame)
+            return
+        }
+        return nil
+    }
+
+    /// A mouse event for a place in this window. The window server, which
+    /// `postToPid` goes past, would say which window it is for. Without that
+    /// the app gives it to none, and a `CGEvent` has no public field for it:
+    /// AppKit's own event does. The app then takes the event's place on the
+    /// screen for the place in the window, so that is what goes in there.
+    func event(_ type: NSEvent.EventType, at point: CGPoint) -> CGEvent? {
+        let inWindow = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+        return NSEvent.mouseEvent(
+            with: type, location: CGPoint(x: inWindow.x, y: CGDisplayBounds(CGMainDisplayID()).height - inWindow.y),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: id, context: nil,
+            eventNumber: 0, clickCount: type == .mouseMoved ? 0 : 1, pressure: type == .leftMouseDown ? 1 : 0
+        )?.cgEvent
+    }
+}
+
+/// The key combinations macOS keeps for itself, as set in System Settings.
+enum SystemShortcuts {
+    static func contains(_ combo: KeyCombo) -> Bool {
+        guard let code = KeyCodes.keyCode(for: combo.key) else { return false }
+        let flags = KeyCodes.flags(for: combo)
+        let wanted = (flags.contains(.maskCommand) ? cmdKey : 0) | (flags.contains(.maskShift) ? shiftKey : 0)
+            | (flags.contains(.maskAlternate) ? optionKey : 0) | (flags.contains(.maskControl) ? controlKey : 0)
+        guard wanted & ~shiftKey != 0 else { return false }
+        var list: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&list) == noErr, let keys = list?.takeRetainedValue() as? [[String: Any]]
+        else { return false }
+        // The arrows come with the fn key's flag.
+        let fn = 1 << 17
+        return keys.contains {
+            $0[kHISymbolicHotKeyEnabled] as? Bool == true && $0[kHISymbolicHotKeyCode] as? Int == Int(code)
+                && ($0[kHISymbolicHotKeyModifiers] as? Int).map { (123...126).contains(code) ? $0 & ~fn : $0 } == wanted
+        }
     }
 }
 
@@ -507,7 +608,7 @@ public enum LiveClock {
 public final class LiveInputController: @unchecked Sendable {
     public let poster: InputPosting
     private let lock = NSLock()
-    private var heldKeys: [HeldInput: KeyCombo] = [:]
+    private var heldKeys: [HeldInput: (combo: KeyCombo, pid: pid_t)] = [:]
     private var heldButtons: Set<Int64> = []
     private var lastMousePoint = CGPoint.zero
 
@@ -528,35 +629,45 @@ public final class LiveInputController: @unchecked Sendable {
         poster.mouseMove(to: point)
     }
 
-    public func keyDown(_ combo: KeyCombo) {
+    /// `pid` 0 is whatever has the keyboard.
+    public func keyDown(_ combo: KeyCombo, pid: pid_t = 0) {
         guard let code = KeyCodes.keyCode(for: combo.key) else { return }
         let flags = KeyCodes.flags(for: combo)
         let input = HeldInput.key(code: code, flagsRaw: flags.rawValue)
         let newlyHeld = lock.withLock { () -> Bool in
             if heldKeys[input] != nil { return false }
-            heldKeys[input] = combo
+            heldKeys[input] = (combo, pid)
             return true
         }
         // Already held: posting again would be a second press.
         guard newlyHeld else { return }
-        poster.keyDown(combo)
+        poster.keyDown(combo, pid: pid)
     }
 
     public func keyUp(_ combo: KeyCombo) {
         guard let code = KeyCodes.keyCode(for: combo.key) else { return }
         let flags = KeyCodes.flags(for: combo)
         let input = HeldInput.key(code: code, flagsRaw: flags.rawValue)
-        let wasHeld = lock.withLock { heldKeys.removeValue(forKey: input) != nil }
-        if wasHeld { poster.keyUp(combo) }
+        if let held = lock.withLock({ heldKeys.removeValue(forKey: input) }) { poster.keyUp(combo, pid: held.pid) }
     }
 
-    public func press(_ combo: KeyCombo) {
-        keyDown(combo)
+    public func press(_ combo: KeyCombo, pid: pid_t = 0) {
+        keyDown(combo, pid: pid)
         keyUp(combo)
     }
 
-    public func postText(_ text: String) {
-        poster.postText(text)
+    public func postText(_ text: String, pid: pid_t = 0) {
+        poster.postText(text, pid: pid)
+    }
+
+    /// Click in one app without the pointer; false when it cannot be reached
+    /// that way.
+    public func click(at point: CGPoint, pid: pid_t) -> Bool {
+        pid > 0 && poster.click(at: point, pid: pid)
+    }
+
+    public func scroll(direction: Direction, amount: Int, at point: CGPoint, pid: pid_t) -> Bool {
+        pid > 0 && poster.scroll(direction: direction, amount: amount, at: point, pid: pid)
     }
 
     public func mouseDown(at point: CGPoint) {
@@ -575,49 +686,13 @@ public final class LiveInputController: @unchecked Sendable {
         if wasHeld { poster.mouseUp(at: point) }
     }
 
-    /// Glide the cursor to `point` in short steps so the movement is
-    /// visible, instead of teleporting. With a fake poster (tests) this is
-    /// the same single instant move as before.
-    ///
-    /// The person may stop or take over on the way: the pointer then stays
-    /// where it is once `goesOn` is false. Returns whether it still goes on.
+    /// Click with the person's own pointer. Returns false, without a click,
+    /// when `goesOn` is false by the time it is there.
     @discardableResult
-    public func easeMouseTo(_ point: CGPoint, while goesOn: () -> Bool = { true }) -> Bool {
-        guard poster is CGEventPoster else {
-            poster.mouseMove(to: point)
-            return goesOn()
-        }
-        let from = lock.withLock { lastMousePoint }
-        let distance = hypot(point.x - from.x, point.y - from.y)
-        guard distance > 4 else {
-            lock.withLock { lastMousePoint = point }
-            return goesOn()
-        }
-        let steps = 5
-        for step in 1...steps {
-            guard goesOn() else { return false }
-            let t = CGFloat(step) / CGFloat(steps)
-            poster.mouseMove(to: CGPoint(
-                x: from.x + (point.x - from.x) * t,
-                y: from.y + (point.y - from.y) * t
-            ))
-            if step < steps { Thread.sleep(forTimeInterval: 0.02) }
-        }
-        lock.withLock { lastMousePoint = point }
-        return goesOn()
-    }
-
-    /// Returns false, without a click, when `goesOn` is false by the time the
-    /// pointer is there. `atOnce` leaves out the way there.
-    @discardableResult
-    public func click(at point: CGPoint, atOnce: Bool = false, while goesOn: () -> Bool = { true }) -> Bool {
-        if atOnce {
-            guard goesOn() else { return false }
-            moveMouse(to: point)
-            guard goesOn() else { return false }
-        } else {
-            guard easeMouseTo(point, while: goesOn) else { return false }
-        }
+    public func click(at point: CGPoint, while goesOn: () -> Bool = { true }) -> Bool {
+        guard goesOn() else { return false }
+        moveMouse(to: point)
+        guard goesOn() else { return false }
         mouseDown(at: point)
         mouseUp(at: point)
         return true
@@ -681,7 +756,7 @@ public final class LiveInputController: @unchecked Sendable {
     /// holding; returns what was released. Safe to call from the tap callback.
     @discardableResult
     public func releaseAllHeld() -> [HeldInput] {
-        let snapshot = lock.withLock { () -> (keys: [KeyCombo], buttons: Set<Int64>, mouse: CGPoint) in
+        let snapshot = lock.withLock { () -> (keys: [(combo: KeyCombo, pid: pid_t)], buttons: Set<Int64>, mouse: CGPoint) in
             let keys = Array(heldKeys.values)
             let buttons = heldButtons
             let mouse = lastMousePoint
@@ -690,9 +765,9 @@ public final class LiveInputController: @unchecked Sendable {
             return (keys, buttons, mouse)
         }
         let currentMouse = snapshot.mouse
-        for combo in snapshot.keys { poster.keyUp(combo) }
+        for (combo, pid) in snapshot.keys { poster.keyUp(combo, pid: pid) }
         for _ in snapshot.buttons { poster.mouseUp(at: currentMouse) }
-        return snapshot.keys.compactMap { combo -> HeldInput? in
+        return snapshot.keys.compactMap { combo, _ -> HeldInput? in
             guard let code = KeyCodes.keyCode(for: combo.key) else { return nil }
             return .key(code: code, flagsRaw: KeyCodes.flags(for: combo).rawValue)
         } + snapshot.buttons.map { .leftMouse(button: $0) }
@@ -710,6 +785,7 @@ public struct LiveSettings {
     /// Up to 0.2.3: the on/off switch the policy replaced.
     public static let liveModeKey = "skyfall.liveMode"
     public static let explanationSeenKey = "skyfall.liveExplanationSeen"
+    public static let strictMouseTakeoverKey = "skyfall.strictMouseTakeover"
 
     private let defaults: UserDefaults
 
@@ -731,6 +807,13 @@ public struct LiveSettings {
             // An older version opened later must not act on a stale switch.
             defaults.set(newValue.actsEverywhere, forKey: Self.liveModeKey)
         }
+    }
+
+    /// Whether using the mouse or the keyboard pauses a running request. Off:
+    /// the person works on beside it, and only Esc or Stop ends it.
+    public var strictMouseTakeover: Bool {
+        get { defaults.bool(forKey: Self.strictMouseTakeoverKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.strictMouseTakeoverKey) }
     }
 
     /// The apps allowed for good: bundle identifier to name.

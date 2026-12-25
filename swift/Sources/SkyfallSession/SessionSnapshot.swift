@@ -30,6 +30,8 @@ public struct SessionSnapshot: Sendable {
     public var statusText: String?
     /// True when `statusText` is an error message (red).
     public var statusIsError: Bool = false
+    /// True when `statusText` says what came of the finished request.
+    public private(set) var statusIsResult = false
     public var target: TargetInfo?
     public var proposedAction: ProposedAction?
     /// The step being done, or done last; nil while one is only proposed.
@@ -90,6 +92,11 @@ public struct SessionSnapshot: Sendable {
         return now.timeIntervalSince(responseDoneAt) < stay
     }
 
+    /// The status line now: the result of a request goes with its card.
+    public func shownStatus(now: Date = Date()) -> String? {
+        statusIsResult && !statusIsError && !isActive(now: now) ? nil : statusText
+    }
+
     /// How long an "I'm not sure what to do about ..." card stays up.
     public static let unsureLinger: TimeInterval = 5
 
@@ -111,10 +118,10 @@ public struct SessionSnapshot: Sendable {
             } else if state == .micMuted {
                 micEnabled = false
             }
-            // On any state change (except errors), clear the custom status
-            // text so the default for the new state is shown. Errors stay
-            // until something replaces them.
-            if !statusIsError {
+            // On any state change, clear the custom status text so the default
+            // for the new state is shown. Errors stay until something replaces
+            // them, and what came of a request outlives the change that ends it.
+            if !statusIsError, !statusIsResult {
                 statusText = nil
             }
         case let .awaitsPhrase(awaits):
@@ -134,6 +141,7 @@ public struct SessionSnapshot: Sendable {
             progress = nil
             statusText = nil
             statusIsError = false
+            statusIsResult = false
             proposedAction = nil
             performing = nil
             partialAnswer = nil
@@ -157,6 +165,7 @@ public struct SessionSnapshot: Sendable {
         case let .statusText(text):
             statusText = text
             statusIsError = false
+            statusIsResult = false
         case let .target(target):
             self.target = target
         case let .proposedAction(action):
@@ -180,6 +189,7 @@ public struct SessionSnapshot: Sendable {
             confirmDetails = details
         case let .responseDone(status):
             response = status
+            statusIsResult = statusText != nil
             partialAnswer = nil
             responseDoneAt = Date()
             confirming = false

@@ -32,6 +32,7 @@ if arguments.first == "--mcp" { AgentRelay.run() }
 var demoMode = false
 var focusTest = false
 var snapshotsRequested = false
+var visualProofRequested = false
 var readmeFramesRequested = false
 var onboardingSnapshotsRequested = false
 var snapshotsDir: String? = nil
@@ -61,6 +62,12 @@ while index < arguments.count {
         lightAppearance = true
     case "--snapshots":
         snapshotsRequested = true
+        index += 1
+        if index < arguments.count, !arguments[index].hasPrefix("--") {
+            snapshotsDir = arguments[index]
+        }
+    case "--visual-proof":
+        visualProofRequested = true
         index += 1
         if index < arguments.count, !arguments[index].hasPrefix("--") {
             snapshotsDir = arguments[index]
@@ -108,6 +115,13 @@ if let realCheckWav {
         FileHandle.standardError.write(Data("real-check failed: \(error)\n".utf8))
         exit(1)
     }
+}
+
+if visualProofRequested {
+    let dir = URL(fileURLWithPath: snapshotsDir ?? "/tmp/yondu-visual-proof")
+    _ = NSApplication.shared
+    try Snapshots.renderVisualProof(to: dir)
+    exit(0)
 }
 
 if snapshotsRequested || readmeFramesRequested || onboardingSnapshotsRequested {

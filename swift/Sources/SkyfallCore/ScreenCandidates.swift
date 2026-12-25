@@ -70,6 +70,63 @@ func labelScore(_ label: String, taskWords: Set<String>) -> Int {
     return score
 }
 
+/// What a search engine or a site puts around its content: the links of every
+/// page, not of this one.
+private let pageChrome: Set<String> = [
+    "google", "bing", "duckduckgo", "gmail",
+    "all", "images", "videos", "short videos", "news", "maps", "shopping", "books", "flights", "finance",
+    "forums", "web", "more", "tools", "settings", "ai mode", "advanced search", "help", "feedback", "privacy", "terms",
+    "sign in", "log in", "home", "next", "previous", "search by voice", "about this result",
+    "tümü", "görseller", "videolar", "kısa videolar", "haberler", "haritalar", "alışveriş", "kitaplar",
+    "uçuşlar", "finans", "forumlar", "daha fazla", "diğer", "araçlar", "ayarlar", "yapay zeka modu", "ai modu",
+    "gelişmiş arama", "yardım", "geri bildirim", "gizlilik", "şartlar", "oturum aç", "giriş yap", "ana sayfa",
+    "sonraki", "önceki", "sesle arama yapın", "bu sonuç hakkında",
+]
+private let pageChromeOpenings = [
+    "skip to ", "accessibility ", "ana içeriğe ", "içeriğe ", "erişilebilirlik ", "about this result", "bu sonuç hakkında",
+]
+
+/// A link to something, not one that is on every page like "Images",
+/// "2. sayfa" or "Sign in".
+func isContentLink(_ element: Element) -> Bool {
+    guard element.role == "AXLink", element.enabled else { return false }
+    let label = normalizeLabel(element.label)
+    let said = words(label)
+    let isPageNumber = said.contains { Int($0) != nil }
+        && said.allSatisfy { Int($0) != nil || ["page", "sayfa", "go", "to"].contains($0) }
+    return !said.isEmpty && !isPageNumber && !pageChrome.contains(said.joined(separator: " "))
+        && !pageChromeOpenings.contains(where: label.hasPrefix)
+}
+
+/// Where a request says "first link" or "ilk arama sonucu", a place in the
+/// page. "The first NTV result", "the first three links" and "the first page
+/// of results" are something else.
+private func firstResultWords(_ said: [String]) -> Range<Int>? {
+    let results: Set<String> = [
+        "link", "result", "linki", "linke", "bağlantı", "bağlantıyı", "bağlantıya", "bağlantısı", "bağlantısını", "bağlantısına",
+        "sonuç", "sonucu", "sonuca", "sonucun", "sonucunu", "sonucuna",
+    ]
+    guard let first = said.firstIndex(where: { ["first", "ilk", "birinci"].contains($0) }) else { return nil }
+    let kind = said[(first + 1)...].prefix { ["search", "arama"].contains($0) }
+    let named = said[kind.endIndex...].prefix(while: results.contains)
+    return named.isEmpty ? nil : first..<named.endIndex
+}
+
+func namesFirstResult(_ task: String) -> Bool { firstResultWords(words(task)) != nil }
+
+/// A request to go there and nothing else: any word that is not part of asking
+/// for it makes it a question, a refusal or another result.
+func opensFirstResult(_ task: String) -> Bool {
+    let asking: Set<String> = [
+        "open", "follow", "visit", "go", "choose", "pick", "aç", "açar", "açın", "açabilir", "git", "gider", "gir", "girer",
+        "the", "very", "on", "in", "to", "of", "this", "page", "bu", "sayfada", "sayfadaki", "çıkan", "mısın", "misin",
+    ]
+    var said = words(withoutPoliteEnding(withoutPoliteOpening(task)))
+    guard let place = firstResultWords(said) else { return false }
+    said.removeSubrange(place)
+    return said.allSatisfy { asking.contains($0) || clickVerbs.contains($0) }
+}
+
 /// Rank a screen for one request. `top` fits the decide prompt with ids
 /// reassigned; `overflow` is everything else, still ranked. Fields get a
 /// small bonus: a typing or search request rarely names the field it needs.
@@ -77,6 +134,11 @@ public func screenCandidates(
     _ elements: [Element], task: String
 ) -> (top: [Element], overflow: [Element]) {
     let ids = elementIds()
+    if namesFirstResult(task) {
+        // In the order of the page, whatever its size.
+        let ranked = elements.filter(isContentLink) + elements.filter { !isContentLink($0) }
+        return (withIds(Array(ranked.prefix(maxModelIds)), ids), Array(ranked.dropFirst(maxModelIds)))
+    }
     guard elements.count > maxModelIds else {
         return (withIds(elements, ids), [])
     }
