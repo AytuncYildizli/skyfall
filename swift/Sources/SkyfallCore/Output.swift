@@ -69,8 +69,10 @@ public func act(
     // loads so the first request doesn't pay for the directory walk.
     AppIndex.prewarm()
     let modelPath = resolvedPaths(model: model)
-    guard FileManager.default.fileExists(atPath: modelPath.path) else {
-        throw SkyfallError("model not found: \(modelPath.path) (pass --model)")
+    if OpenAICompatConfig.shouldUseLiteRT(litertLib: litertLib, dispatchDir: dispatchDir) {
+        guard FileManager.default.fileExists(atPath: modelPath.path) else {
+            throw SkyfallError("model not found: \(modelPath.path) (pass --model)")
+        }
     }
 
     let tasks = try loadTasks(task: task, tasksFile: tasksFile)

@@ -26,8 +26,10 @@ public final class ModelPreparer: @unchecked Sendable {
     ) async throws -> Result {
         let modelURL = modelsRoot.appendingPathComponent(SkyfallCore.LITERT_MODEL_FILENAME)
         return try await Task.detached(priority: .userInitiated) {
-            progress("Loading the model (first run compiles the Core AI kernels)…")
-            let model = try FfiModel(model: modelURL, libOverride: nil, dispatchOverride: nil)
+            progress(OpenAICompatConfig.usesLiteRT
+                ? "Loading the model (first run compiles the Core AI kernels)…"
+                : "Connecting to local model endpoint (\(OpenAICompatConfig.resolved().apiBase))…")
+            let model = try spawnModel(model: modelURL, litertLib: nil, dispatchDir: nil)
             let loadMs = try model.ensureReady()
 
             progress("Running a warm-up request…")

@@ -148,7 +148,7 @@ enum OnboardingAutopilot {
 final class AutopilotModelServer: @unchecked Sendable {
     private let listener: NWListener
     private let body: Data
-    private let queue = DispatchQueue(label: "io.github.pyckamil.skyfall.autopilot")
+    private let queue = DispatchQueue(label: "com.aytunc.yondu.autopilot")
 
     /// The bound port, known once the listener is ready.
     var port: UInt16 { listener.port?.rawValue ?? 0 }

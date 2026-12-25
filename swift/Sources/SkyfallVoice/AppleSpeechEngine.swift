@@ -41,6 +41,59 @@ public enum AppleSpeechEngineError: Error {
     case notAvailable(String)
 }
 
+/// Resamples 16 kHz PCM buffers into the format SpeechAnalyzer expects.
+/// Uses `bestAvailableAudioFormat` + `AVAudioConverter` so it compiles and runs
+/// on both macOS 26 and macOS 27 SDKs without requiring macOS 27-only APIs.
+final class SpeechBufferConverter: @unchecked Sendable {
+    private let targetFormat: AVAudioFormat
+    private var converter: AVAudioConverter?
+
+    private init(targetFormat: AVAudioFormat) {
+        self.targetFormat = targetFormat
+    }
+
+    static func compatible(with modules: [any SpeechModule]) async throws -> SpeechBufferConverter {
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
+            throw AppleSpeechEngineError.notAvailable("no compatible SpeechAnalyzer audio format")
+        }
+        return SpeechBufferConverter(targetFormat: format)
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) throws -> [AnalyzerInput] {
+        if buffer.format == targetFormat {
+            return [AnalyzerInput(buffer: buffer)]
+        }
+        let conv: AVAudioConverter
+        if let existing = converter, existing.inputFormat == buffer.format {
+            conv = existing
+        } else {
+            guard let created = AVAudioConverter(from: buffer.format, to: targetFormat) else {
+                throw AppleSpeechEngineError.notAvailable("failed to create AVAudioConverter")
+            }
+            converter = created
+            conv = created
+        }
+        let ratio = targetFormat.sampleRate / buffer.format.sampleRate
+        let capacity = max(1, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16)
+        guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
+            return []
+        }
+        var fed = false
+        var convError: NSError?
+        conv.convert(to: out, error: &convError) { _, status in
+            if fed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        if let convError { throw convError }
+        return out.frameLength > 0 ? [AnalyzerInput(buffer: out)] : []
+    }
+}
+
 /// The Apple SpeechAnalyzer-based voice engine with native VAD.
 public final class AppleSpeechEngine: @unchecked Sendable {
     /// The analyzer takes 100 hints at most.
@@ -56,7 +109,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
     /// One analyzer and the phrase it listens for.
     private final class Run: @unchecked Sendable {
         let analyzer: SpeechAnalyzer
-        let converter: AnalyzerInputConverter
+        let converter: SpeechBufferConverter
         let input: AsyncStream<AnalyzerInput>.Continuation
         var tasks: [Task<Void, Never>] = []
         /// Everything fed to this analyzer.
@@ -64,7 +117,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         var heardWords = false
 
         init(
-            analyzer: SpeechAnalyzer, converter: AnalyzerInputConverter,
+            analyzer: SpeechAnalyzer, converter: SpeechBufferConverter,
             input: AsyncStream<AnalyzerInput>.Continuation
         ) {
             self.analyzer = analyzer
@@ -198,7 +251,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         let (sequence, input) = AsyncStream<AnalyzerInput>.makeStream()
         let new = Run(
             analyzer: analyzer,
-            converter: try await AnalyzerInputConverter.converter(compatibleWith: modules),
+            converter: try await SpeechBufferConverter.compatible(with: modules),
             input: input
         )
         new.tasks = [
@@ -301,7 +354,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         run.audio.append(contentsOf: samples)
         // Drop a chunk the converter cannot handle rather than stalling the
         // mic path.
-        for input in (try? run.converter.convert(buffer, at: nil)) ?? [] { run.input.yield(input) }
+        for input in (try? run.converter.convert(buffer)) ?? [] { run.input.yield(input) }
     }
 
     /// Stop the analyzer immediately.

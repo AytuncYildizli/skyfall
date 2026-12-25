@@ -343,8 +343,10 @@ public func benchEveryday(_ args: EverydayArgs) throws {
     }
     let cases = try loadCases(casesPath)
     let modelPath = resolvedPaths()
-    guard FileManager.default.fileExists(atPath: modelPath.path) else {
-        throw SkyfallError("model not found: \(modelPath.path) ")
+    if OpenAICompatConfig.usesLiteRT {
+        guard FileManager.default.fileExists(atPath: modelPath.path) else {
+            throw SkyfallError("model not found: \(modelPath.path) ")
+        }
     }
 
     // One warm model serves every case; the trees differ, so each case pays a
@@ -603,8 +605,10 @@ public func benchSpeed(_ args: SpeedArgs) throws {
         }
     }
     let modelPath = resolvedPaths()
-    guard FileManager.default.fileExists(atPath: modelPath.path) else {
-        throw SkyfallError("model not found: \(modelPath.path) ")
+    if OpenAICompatConfig.usesLiteRT {
+        guard FileManager.default.fileExists(atPath: modelPath.path) else {
+            throw SkyfallError("model not found: \(modelPath.path) ")
+        }
     }
 
     // One warm engine for the whole run; each scenario's tree change costs a

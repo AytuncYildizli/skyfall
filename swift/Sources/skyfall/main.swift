@@ -160,8 +160,17 @@ struct Act: ParsableCommand {
     @Option(name: .long, help: "Directory of the Core AI dispatch library (FFI backend).")
     var dispatchDir: String?
 
-    @Option(name: .long, help: "Model file.")
+    @Option(name: .long, help: "Model file (LiteRT backend only).")
     var model: String?
+
+    @Option(name: .long, help: "OpenAI-compatible API base URL (default: SKYFALL_API_BASE or http://127.0.0.1:8891/v1).")
+    var apiBase: String?
+
+    @Option(name: .long, help: "Model ID for OpenAI-compatible endpoint (auto-detected if omitted).")
+    var apiModel: String?
+
+    @Option(name: .long, help: "Optional Bearer API key for OpenAI-compatible endpoint.")
+    var apiKey: String?
 
     @Option(name: .long, help: "Frontmost app (name or bundle id) for the keymap and the router prompt.")
     var front: String?
@@ -173,6 +182,9 @@ struct Act: ParsableCommand {
     var routeThreshold: Double = ROUTE_THRESHOLD
 
     func run() throws {
+        if let apiBase, !apiBase.isEmpty { setenv("SKYFALL_API_BASE", apiBase, 1) }
+        if let apiModel, !apiModel.isEmpty { setenv("SKYFALL_MODEL", apiModel, 1) }
+        if let apiKey, !apiKey.isEmpty { setenv("SKYFALL_API_KEY", apiKey, 1) }
         try act(
             task: task,
             tasksFile: tasksFile.map { resolveRelative($0) ?? URL(fileURLWithPath: $0) },

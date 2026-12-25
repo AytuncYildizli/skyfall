@@ -5,23 +5,43 @@ import SkyfallLiteRT
 // Doctor / plan: the local LiteRT-LM server path
 // ---------------------------------------------------------------------------
 
-public let DEFAULT_ENDPOINT = "http://127.0.0.1:9379/v1"
-public let DEFAULT_SERVER_MODEL = "gemma4-e2b"
+public let DEFAULT_ENDPOINT = OpenAICompatConfig.defaultAPIBase
+public let DEFAULT_SERVER_MODEL = ""
 
-/// Build `{endpoint}/{suffix}`, rejecting non-loopback hosts and URLs with
-/// credentials, query, or fragment.
-public func localURL(endpoint: String, suffix: String) throws -> URL {
+/// True for loopback, RFC1918 private LAN, Tailscale CGNAT (100.64.0.0/10),
+/// and `.local` / `.ts.net` hosts.
+public func isPrivateOrLoopbackHost(_ rawHost: String) -> Bool {
+    let host = rawHost.lowercased()
+    if ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host) { return true }
+    if host.hasSuffix(".local") || host.hasSuffix(".ts.net") { return true }
+    let octets = host.split(separator: ".").compactMap { Int($0) }
+    if octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) {
+        if octets[0] == 10 { return true }
+        if octets[0] == 192 && octets[1] == 168 { return true }
+        if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
+        if octets[0] == 100 && (64...127).contains(octets[1]) { return true }
+    }
+    return false
+}
+
+/// Build `{endpoint}/{suffix}`. Allows loopback and private LAN/Tailscale hosts
+/// by default; arbitrary remote HTTP(S) hosts require `allowRemote: true`
+/// (`SKYFALL_ALLOW_REMOTE=1`). Always rejects embedded credentials, query, or fragment.
+public func localURL(
+    endpoint: String,
+    suffix: String,
+    allowRemote: Bool = OpenAICompatConfig.defaultAllowRemote
+) throws -> URL {
     guard let url = URL(string: endpoint) else { throw SkyfallError("invalid endpoint URL") }
     guard let host = url.host else { throw SkyfallError("invalid endpoint URL") }
-    let localHosts: Set<String> = ["127.0.0.1", "localhost", "::1", "[::1]"]
-    guard localHosts.contains(host) else {
-        throw SkyfallError("Skyfall only connects to a local inference server (127.0.0.1, localhost, or ::1)")
+    guard allowRemote || isPrivateOrLoopbackHost(host) else {
+        throw SkyfallError("endpoint host '\(host)' is not local/private; set SKYFALL_ALLOW_REMOTE=1 to allow remote APIs")
     }
     guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
         url.user == nil || (url.user?.isEmpty ?? true), url.password == nil,
         url.query == nil, url.fragment == nil
     else {
-        throw SkyfallError("endpoint must be a plain local HTTP(S) URL without credentials or query parameters")
+        throw SkyfallError("endpoint must be a plain HTTP(S) URL without embedded credentials or query parameters")
     }
     var basePath = url.path
     while basePath.hasSuffix("/") { basePath.removeLast() }
@@ -34,8 +54,8 @@ public func localURL(endpoint: String, suffix: String) throws -> URL {
     return result
 }
 
-/// A URLSession with environment proxies disabled: the local model request
-/// must not be forwarded.
+/// A URLSession with environment proxies disabled: local/private model requests
+/// must not be forwarded through a system proxy.
 func localSession() -> URLSession {
     let configuration = URLSessionConfiguration.default
     configuration.connectionProxyDictionary = [:]
@@ -60,6 +80,13 @@ func streamedText(in line: String) -> String? {
     guard line.hasPrefix("data:") else { return nil }
     return JSON.parseOptional(String(line.dropFirst(5)))?
         .get("choices")?[0]?.get("delta")?.get("content")?.stringValue
+}
+
+func sessionForEndpoint(_ url: URL) -> URLSession {
+    if let host = url.host, isPrivateOrLoopbackHost(host) {
+        return localSession()
+    }
+    return URLSession(configuration: .default)
 }
 
 /// PNG screenshot via `screencapture -x -t png` into a fresh temp directory

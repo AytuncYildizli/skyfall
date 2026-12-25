@@ -582,7 +582,7 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 10) {
             stepHeader(
                 "Grant access",
-                "Skyfall needs Accessibility and Screen Recording to read your screen. The microphone is optional: you can type requests instead."
+                "Yondu needs Accessibility and Screen Recording to read your screen. The microphone is optional: you can type requests instead."
             )
             .padding(.bottom, 6)
 
@@ -603,7 +603,7 @@ public struct OnboardingRootView: View {
                     screenRecordingRequested = true
                     controller.permissions.requestScreenRecording()
                 },
-                footnote: "Turn on Skyfall in Screen & System Audio Recording (if it is missing, click + and add Skyfall.app), then relaunch."
+                footnote: "Turn on Yondu in Screen & System Audio Recording (if it is missing, click + and add Yondu.app), then relaunch."
             )
             permissionRow(
                 title: "Microphone",
@@ -656,7 +656,7 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 16) {
             stepHeader(
                 "Try it",
-                "Run one practice request. Skyfall shows the action it would take in a preview above the Dock. Nothing is executed."
+                "Run one practice request. Yondu shows the action it would take in a preview above the Dock. Nothing is executed."
             )
             card {
                 VStack(alignment: .leading, spacing: 6) {
@@ -681,11 +681,11 @@ public struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 20) {
             stepHeader(
                 "You're set",
-                "Skyfall lives in the menu bar."
+                "Yondu lives in the menu bar."
             )
             VStack(alignment: .leading, spacing: 16) {
                 infoRow("sparkles", "Ask for something", "Press ⌃Space and type, or un-mute the microphone and speak.")
-                infoRow("cursorarrow.click", "You decide where it acts", "The first time it wants to click or type in an app, Skyfall asks. Allow it once, always, or have it just show you. Sending, deleting and buying always ask.")
+                infoRow("cursorarrow.click", "You decide where it acts", "The first time it wants to click or type in an app, Yondu asks. Allow it once, always, or have it just show you. Sending, deleting and buying always ask.")
                 infoRow("escape", "Cancel a request", "Press Esc twice, quickly.")
             }
             card {

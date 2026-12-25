@@ -234,7 +234,7 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
 
     @Test("Off means no answer at all")
     func off() async throws {
-        let setup = try Setup(AgentSettings())
+        let setup = try Setup(AgentSettings(isOn: false))
         setup.relay.receive(call(1, "look"))
         #expect(try await setup.lines.answer(1).isError)
         setup.relay.receive(call(2, "open", #"{"app":"Safari"}"#))
@@ -910,10 +910,12 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         #expect(!AgentLimits(apps: ["com.apple.Notes": "Notes"]).permits(bundleId: nil))
     }
 
-    @Test("Off until switched on, and an unknown access is the narrow one")
+    @Test("On until switched off (local fork), and an unknown access is the narrow one")
     func stored() throws {
         let defaults = try #require(UserDefaults(suiteName: NSTemporaryDirectory() + "skyfall.agents.\(UUID())"))
-        #expect(AgentSettings.load(from: defaults) == AgentSettings(isOn: false, access: .act, asksForEachApp: true, takesPictures: false))
+        #expect(AgentSettings.load(from: defaults) == AgentSettings(isOn: true, access: .act, asksForEachApp: true, takesPictures: false))
+        AgentSettings(isOn: false).save(to: defaults)
+        #expect(!AgentSettings.load(from: defaults).isOn)
         AgentSettings(isOn: true, access: .look, asksForEachApp: false).save(to: defaults)
         #expect(AgentSettings.load(from: defaults) == AgentSettings(isOn: true, access: .look, asksForEachApp: false))
         defaults.set("everything", forKey: "skyfall.agentAccess")

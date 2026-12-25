@@ -90,7 +90,7 @@ struct PermissionsSection: View {
 
     var body: some View {
         Section("Permissions") {
-            row("Accessibility", "Lets Skyfall read windows, click and type.", granted.accessibility) {
+            row("Accessibility", "Lets Yondu read windows, click and type.", granted.accessibility) {
                 Task { await permissions.requestAccessibility() }
             }
             row("Screen Recording", screenDetail, granted.screenRecording) {
@@ -104,7 +104,7 @@ struct PermissionsSection: View {
             }
             if askedForScreen, !granted.screenRecording {
                 LabeledContent("Allowed it already?") {
-                    Button("Relaunch Skyfall") { permissions.relaunch() }
+                    Button("Relaunch Yondu") { permissions.relaunch() }
                 }
             }
             row("Microphone", "Only for voice requests.", granted.microphone) {
@@ -128,7 +128,7 @@ struct PermissionsSection: View {
 
     private var screenDetail: String {
         askedForScreen && !granted.screenRecording
-            ? "Takes effect when Skyfall starts again." : "Lets Skyfall see what is on the screen."
+            ? "Takes effect when Yondu starts again." : "Lets Yondu see what is on the screen."
     }
 
     private func row(
@@ -167,7 +167,7 @@ struct BlockedAppsSection: View {
         } header: {
             Text("Never act in")
         } footer: {
-            Footnote("Skyfall never opens these apps, clicks or types in them, whatever is chosen above. It can still read them to answer a question.")
+            Footnote("Yondu never opens these apps, clicks or types in them, whatever is chosen above. It can still read them to answer a question.")
         }
     }
 }
@@ -231,7 +231,7 @@ struct MicrophoneRows: View {
             if let chosen, isMissing { Text("Not connected").tag(Optional(chosen)) }
         } label: {
             Text("Microphone")
-            if isMissing { Text("Not connected. Skyfall uses the system default until it is back.") }
+            if isMissing { Text("Not connected. Yondu uses the system default until it is back.") }
         }
         .pickerStyle(.menu)
         .task {
@@ -275,7 +275,7 @@ struct SpeechLanguageRow: View {
         } label: {
             Text("Language")
             Text(engine == .appleSpeechAnalyzer
-                 ? "macOS downloads a language the first time. Skyfall's instant commands and its check for risky buttons know English only."
+                 ? "macOS downloads a language the first time. Supports English (en-US) and Turkish (tr-TR) commands and replies."
                  : "Only for Apple SpeechAnalyzer.")
         }
         .pickerStyle(.menu)
@@ -283,9 +283,9 @@ struct SpeechLanguageRow: View {
         .task { languages = await AppleSpeechEngine.supportedLanguages() }
     }
 
-    /// The chosen one is there before the list has loaded.
+    /// English, Turkish (tr-TR), and the chosen locale are always available immediately.
     private var choices: [String] {
-        Set(languages + [chosen]).sorted {
+        Set(languages + [chosen, "en-US", "tr-TR"]).sorted {
             Self.name($0).localizedStandardCompare(Self.name($1)) == .orderedAscending
         }
     }
@@ -337,7 +337,7 @@ struct SpeechCorrectionsSection: View {
         Section {
             if !rows.isEmpty {
                 HStack(spacing: 8) {
-                    Text("When Skyfall hears").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("When Yondu hears").frame(maxWidth: .infinity, alignment: .leading)
                     arrow.hidden()
                     Text("You mean").frame(maxWidth: .infinity, alignment: .leading)
                     removeButton {}.hidden()
@@ -348,7 +348,7 @@ struct SpeechCorrectionsSection: View {
             }
             ForEach($rows) { $row in
                 HStack(spacing: 8) {
-                    TextField("When Skyfall hears", text: $row.heard, prompt: Text("get hub"))
+                    TextField("When Yondu hears", text: $row.heard, prompt: Text("get hub"))
                         .focused($focused, equals: row.id)
                     arrow
                     TextField("You mean", text: $row.meant, prompt: Text("GitHub"))
@@ -367,9 +367,9 @@ struct SpeechCorrectionsSection: View {
             .disabled(rows.count >= CustomWords.maxEntries)
         } header: {
             Text("Speech corrections")
-            Text("Does Skyfall keep mishearing a name? Add what it writes and what you really said. For example, “get hub” becomes “GitHub”.")
+            Text("Does Yondu keep mishearing a name? Add what it writes and what you really said. For example, “get hub” becomes “GitHub”.")
         } footer: {
-            Footnote("Matches whole words, in every request from now on. Text you ask Skyfall to type stays as you said it.")
+            Footnote("Matches whole words, in every request from now on. Text you ask Yondu to type stays as you said it.")
         }
         .onChange(of: rows) { try? CustomWords.save(SpeechCorrection.words(rows)) }
     }
@@ -397,7 +397,7 @@ enum ReplyVoices {
         voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices(),
         languages: [String] = Locale.preferredLanguages
     ) -> [Choice] {
-        let wanted = Set((["en"] + languages).compactMap { Locale(identifier: $0).language.languageCode })
+        let wanted = Set((["en", "tr"] + languages).compactMap { Locale(identifier: $0).language.languageCode })
         return voices
             .filter { voice in
                 !voice.voiceTraits.contains(.isNoveltyVoice)
@@ -484,7 +484,7 @@ struct HistorySections: View {
         Section {
             Toggle(isOn: Binding(get: { saves }, set: { saves = $0; settings.saves = $0 })) {
                 Text("Save history")
-                Text("Your requests and what Skyfall did. Turning it off keeps what is there.")
+                Text("Your requests and what Yondu did. Turning it off keeps what is there.")
             }
             Picker("Keep history", selection: Binding(get: { days }, set: keep)) {
                 Text("Forever").tag(Int?.none)

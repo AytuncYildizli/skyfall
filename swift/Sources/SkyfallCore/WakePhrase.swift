@@ -16,7 +16,7 @@ private let wakeGreetings: Set<String> = ["hey", "hay", "hi", "hello", "ok", "ok
 private let nearGreetings: Set<String> = ["they", "pay", "day"]
 /// Said before getting to the point.
 private let wakeHesitations: Set<String> = ["um", "uh", "so", "well", "oh"]
-private let wakeName = "skyfall"
+private let wakeNames = ["yondu", "skyfall"]
 
 /// What was said after the wake phrase, "" when nothing was; nil when `text`
 /// does not begin with it. `nameAlone`: "Skyfall, open Safari" counts as well.
@@ -38,7 +38,7 @@ public func afterWakePhrase(_ text: String, nameAlone: Bool = false) -> String? 
     if at < words.count, wakeGreetings.contains(words[at].word) {
         greeted = true
         at += 1
-    } else if at + 1 < words.count, nearGreetings.contains(words[at].word), words[at + 1].word == wakeName {
+    } else if at + 1 < words.count, nearGreetings.contains(words[at].word), wakeNames.contains(words[at + 1].word) {
         greeted = true
         at += 1
     }
@@ -58,7 +58,12 @@ public func afterWakePhrase(_ text: String, nameAlone: Bool = false) -> String? 
 }
 
 private func soundsLikeName(_ word: String, greeted: Bool) -> Bool {
-    word == wakeName || (
-        word.hasPrefix(greeted ? "s" : "sk") && word.count >= 6 && editDistance(word, wakeName) <= 2
-    )
+    if wakeNames.contains(word) { return true }
+    if word.hasPrefix(greeted ? "s" : "sk") && word.count >= 6 && editDistance(word, "skyfall") <= 2 {
+        return true
+    }
+    if word.hasPrefix(greeted ? "y" : "yo") && word.count >= 4 && editDistance(word, "yondu") <= 1 {
+        return true
+    }
+    return false
 }

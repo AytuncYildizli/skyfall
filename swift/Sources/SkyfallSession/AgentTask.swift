@@ -17,7 +17,8 @@ public struct AgentSettings: Equatable, Sendable {
         case look, act
     }
 
-    public var isOn = false
+    /// Local fork: coding agents are allowed unless turned off in Settings › Agents.
+    public var isOn = true
     public var access: Access = .act
     /// Ask each connected agent for each app, whatever the person allowed for
     /// their own requests.
@@ -49,7 +50,7 @@ public struct AgentSettings: Equatable, Sendable {
     private static let asksKey = "skyfall.agentsAskForEachApp"
 
     public init(
-        isOn: Bool = false, access: Access = .act, asksForEachApp: Bool = true, takesPictures: Bool = false,
+        isOn: Bool = true, access: Access = .act, asksForEachApp: Bool = true, takesPictures: Bool = false,
         asksSecondOpinion: Bool = true
     ) {
         self.asksSecondOpinion = asksSecondOpinion
@@ -61,7 +62,7 @@ public struct AgentSettings: Equatable, Sendable {
 
     public static func load(from defaults: UserDefaults = .standard) -> AgentSettings {
         var settings = AgentSettings(
-            isOn: defaults.bool(forKey: onKey),
+            isOn: defaults.object(forKey: onKey) as? Bool ?? true,
             // Something unknown must not come out as the wider one.
             access: defaults.string(forKey: accessKey).map { Access(rawValue: $0) ?? .look } ?? .act,
             asksForEachApp: defaults.object(forKey: asksKey) as? Bool ?? true,

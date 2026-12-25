@@ -439,10 +439,15 @@ public func modelRoot() -> URL {
 public let LITERT_MODEL_FILENAME = "gemma-4-E2B-skyfall_coreai_4k.litertlm"
 public let DEFAULT_LITERT_MODEL = "models/\(LITERT_MODEL_FILENAME)"
 
-/// Spawn the in-process FFI backend. `litertLib`/`dispatchDir` override the
-/// dylib and dispatch library locations.
+/// Spawn the active model backend. Defaults to `OpenAICompatModel` (pure Swift
+/// over `SKYFALL_API_BASE`, defaulting to `http://127.0.0.1:8891/v1`). Falls back
+/// to the legacy in-process LiteRT-LM FFI backend only when `SKYFALL_BACKEND=litert`
+/// or explicit `litertLib`/`dispatchDir` overrides are supplied.
 public func spawnModel(model: URL, litertLib: URL?, dispatchDir: URL?) throws -> any Model {
-    try FfiModel(model: model, libOverride: litertLib, dispatchOverride: dispatchDir)
+    if OpenAICompatConfig.shouldUseLiteRT(litertLib: litertLib, dispatchDir: dispatchDir) {
+        return try FfiModel(model: model, libOverride: litertLib, dispatchOverride: dispatchDir)
+    }
+    return OpenAICompatModel(config: OpenAICompatConfig.resolved())
 }
 
 // ---------------------------------------------------------------------------

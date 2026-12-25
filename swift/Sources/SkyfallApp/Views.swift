@@ -53,7 +53,7 @@ struct AppIconView: View {
     }
 
     private var accessibilityLabel: String {
-        var label = "Skyfall"
+        var label = "Yondu"
         if actsEverywhere { label += ", allowed in all apps" }
         if muted, !folded { label += ", microphone muted" }
         return label
@@ -239,7 +239,7 @@ public struct SkyfallBarView: View {
     private var statusWords: String {
         if let text = snapshot.statusText { return text }
         return shownState == .listening && snapshot.awaitsPhrase
-            ? "Say “Hey Skyfall”" : DefaultStatus.text(for: shownState)
+            ? "Say “Hey Yondu”" : DefaultStatus.text(for: shownState)
     }
 
     private var shownState: SessionState {
@@ -436,7 +436,7 @@ public struct SkyfallOrbView: View {
             .frame(width: 44, height: 44)
             .contentShape(Circle())
         .accessibilityElement()
-        .accessibilityLabel("Skyfall")
+        .accessibilityLabel("Yondu")
         .accessibilityValue(state == .listening ? "Listening" : "Idle")
     }
 }
@@ -713,8 +713,8 @@ public struct SkyfallCardView: View {
                     ActionBodyRow(
                         icon: "eye",
                         text: snapshot.policy == .showOnly
-                            ? "Shown only. To let Skyfall do it for you, change \u{201C}When Skyfall finds an action\u{201D} in Settings."
-                            : "Shown only. Skyfall did not do this step."
+                            ? "Shown only. To let Yondu do it for you, change \u{201C}When Yondu finds an action\u{201D} in Settings."
+                            : "Shown only. Yondu did not do this step."
                     )
                 }
             }
@@ -1569,7 +1569,7 @@ private struct SkyfallNotificationBanner: View {
             // Skyfall attribution: the orb and the app name.
             SkyfallMarkView(activity: .idle)
                 .frame(width: 24, height: 24)
-            Text("Skyfall")
+            Text("Yondu")
                 .font(.callout.weight(.semibold))
             Divider()
                 .frame(height: 18)
@@ -1588,7 +1588,7 @@ private struct SkyfallNotificationBanner: View {
             }
         }
         .accessibilityElement()
-        .accessibilityLabel("Skyfall notification: \(summary)")
+        .accessibilityLabel("Yondu notification: \(summary)")
     }
 
     private var summary: String {
