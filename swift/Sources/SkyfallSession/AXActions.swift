@@ -235,6 +235,28 @@ public enum AXActions {
     ]
 
     private static func elementOnScreen(at point: CGPoint) -> AXUIElement? {
+        // The hit can be one of Yondu's own SwiftUI panels (the bar, the
+        // card). AppKit answers that by laying the view out for
+        // accessibility, and SwiftUI traps when that happens off the main
+        // thread (crash 25 Dec 2026 17:29, queue skyfall.takeover). So the
+        // lookup runs on the main thread; if the main thread is busy it is
+        // skipped rather than waited on forever.
+        guard !Thread.isMainThread else { return copyElementOnScreen(at: point) }
+        let box = HitBox()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            box.element = copyElementOnScreen(at: point)
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 1.0) == .success else { return nil }
+        return box.element
+    }
+
+    private final class HitBox: @unchecked Sendable {
+        var element: AXUIElement?
+    }
+
+    private static func copyElementOnScreen(at point: CGPoint) -> AXUIElement? {
         let everything = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(everything, messagingTimeout)
         var hit: AXUIElement?

@@ -247,6 +247,9 @@ public struct SkyfallBarView: View {
                 .font(.callout)
                 .foregroundStyle(snapshot.statusIsError ? Color.red : .primary)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                // An ask puts its whole question here, quoted request and all.
+                .frame(maxWidth: BarMorph.statusMaxWidth, alignment: .leading)
         }
         .accessibilityElement()
         .accessibilityLabel(statusWords)
@@ -335,6 +338,10 @@ struct BarMorph: View, Animatable {
     static let padding: CGFloat = 16
     static let spacing: CGFloat = 14
     static let statusWidth: CGFloat = 250
+    /// The status line never grows past this, however long the text.
+    static let statusMaxWidth: CGFloat = 320
+    /// The unfolded bar never grows past this; the panel clamps to it too.
+    static let maxBarWidth: CGFloat = 760
     /// Where the status line starts: after the mark and the one-point divider.
     static let statusX = padding + markSide + spacing + 1 + spacing
     /// Half the orb, so the same corners make the orb's circle.
@@ -531,6 +538,8 @@ struct ProgressBarView: View {
 /// app icon, the app name and the focused window's location, and the ↗ arrow
 /// that brings that app forward (the only focus change Skyfall makes).
 struct TargetChipView: View {
+    /// Longest window title the chip shows before it truncates.
+    static let maxTitleWidth: CGFloat = 220
     var target: TargetInfo?
     var onReveal: () -> Void
 
@@ -558,6 +567,11 @@ struct TargetChipView: View {
                 Text(target?.location ?? target?.appName ?? "—")
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    // A browser window title is the tab title, which can be
+                    // hundreds of characters; the bar is `.fixedSize()`, so
+                    // without a cap it grew across the whole screen.
+                    .frame(maxWidth: Self.maxTitleWidth, alignment: .leading)
             }
             Button(action: onReveal) {
                 Image(systemName: "arrow.up.forward")
@@ -686,6 +700,8 @@ public struct SkyfallCardView: View {
                         }
                         Text("“\(snapshot.request?.text ?? "")”")
                             .font(.title3.weight(.semibold))
+                            .lineLimit(3)
+                            .truncationMode(.tail)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -924,6 +940,8 @@ private struct ActionBodyRow: View {
             Text(text)
                 .font(.callout)
                 .foregroundStyle(isError ? Color.red : .primary)
+                .lineLimit(4)
+                .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

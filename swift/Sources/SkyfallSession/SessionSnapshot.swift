@@ -77,8 +77,26 @@ public struct SessionSnapshot: Sendable {
         guard let responseDoneAt else { return true }
         // A question waits for its answer.
         // An action that was only shown stays while the person finds it.
-        let linger = proposedAction?.kind == .ask ? max(linger, 30) : (shownOnly ? max(linger, 10) : linger)
-        return now.timeIntervalSince(responseDoneAt) < linger
+        let stay: TimeInterval
+        if isUnsureQuestion {
+            // Nothing to answer: "I'm not sure what to do about ..." came from
+            // speech that was not a request, so it folds away like any result.
+            stay = Self.unsureLinger
+        } else if proposedAction?.kind == .ask {
+            stay = max(linger, 30)
+        } else {
+            stay = shownOnly ? max(linger, 10) : linger
+        }
+        return now.timeIntervalSince(responseDoneAt) < stay
+    }
+
+    /// How long an "I'm not sure what to do about ..." card stays up.
+    public static let unsureLinger: TimeInterval = 5
+
+    /// The model found nothing to do: the question asks for nothing back.
+    public var isUnsureQuestion: Bool {
+        proposedAction?.kind == .ask
+            && (proposedAction?.question ?? "").hasPrefix("I'm not sure what to do about")
     }
 
     /// Fold one event in. The single place events mutate state, shared by the

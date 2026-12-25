@@ -324,7 +324,10 @@ final class PanelController {
         let visible = screen.visibleFrame
 
         let orbSize = NSSize(width: BarMorph.orbSide, height: BarMorph.orbSide)
-        let barSize = barExpanded || foldTask != nil ? barSizer.fittingSize : orbSize
+        var barSize = barExpanded || foldTask != nil ? barSizer.fittingSize : orbSize
+        // Last line of defence: whatever the content, the bar stays compact
+        // and on the screen.
+        barSize.width = min(barSize.width, BarMorph.maxBarWidth, visible.width - 16)
         cardSizer.rootView = card
         let cardSize = cardSizer.fittingSize
         func place(_ size: NSSize, cardVisible: Bool) -> NSRect {
