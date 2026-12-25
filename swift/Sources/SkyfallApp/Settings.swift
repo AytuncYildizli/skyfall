@@ -1015,7 +1015,7 @@ struct CloudSTTRows: View {
     }
 
     private func commit() {
-        var settings = VoiceSettings()
+        let settings = VoiceSettings()
         let changed = settings.cloudEndpoint != endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
             || settings.cloudModel != model.trimmingCharacters(in: .whitespacesAndNewlines)
             || settings.cloudLanguage != language
