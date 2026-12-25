@@ -116,7 +116,10 @@ import Testing
     }
 
     @Test func slackTurkishSuffixResolvesToSlack() {
-        let index = AppIndex()
+        let index = AppIndex(scanDirs: [], running: [
+            AppRef(bundleId: "com.tinyspeck.slackmacgap", name: "Slack", url: "/Applications/Slack.app"),
+            AppRef(bundleId: "com.tinyspeck.slackmacgap.helper", name: "Slack Helper", url: "/Applications/Slack.app/Contents/Frameworks/Slack Helper.app"),
+        ])
         for phrase in ["slacki aç", "Slack'i aç", "slaki aç", "sleki aç"] {
             let parsed = parseRequest(phrase)
             guard case .openList(let names) = parsed, let first = names.first else {
