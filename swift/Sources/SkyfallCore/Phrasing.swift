@@ -9,14 +9,15 @@ import Foundation
 // ---------------------------------------------------------------------------
 
 private let politeOpenings = [
-    "hey skyfall", "ok skyfall", "okay skyfall", "skyfall", "hey", "hi", "okay", "ok", "so", "um", "uh",
+    "hey skyfall", "ok skyfall", "okay skyfall", "skyfall", "hey yondu", "ok yondu", "okay yondu", "yondu",
+    "lütfen", "lutfen", "hey", "hi", "okay", "ok", "so", "um", "uh",
     "please", "just", "can you", "could you", "would you", "will you", "can we", "could we",
     "i want to", "i want you to", "i wanna", "i need to", "i need you to", "i would like to",
     "i would like you to", "i'd like to", "i'd like you to", "i\u{2019}d like to", "i\u{2019}d like you to",
     "let's", "let\u{2019}s", "lets", "go ahead and",
 ].sorted { $0.count > $1.count }
 
-private let politeEndings = ["please", "for me", "thanks", "thank you", "right now"]
+private let politeEndings = ["please", "for me", "thanks", "thank you", "right now", "lütfen", "lutfen", "teşekkürler", "tesekkurler"]
 
 /// The request without the polite words before it. The rest keeps its words
 /// and case, so text to type is not touched.
