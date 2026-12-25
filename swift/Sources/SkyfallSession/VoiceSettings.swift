@@ -210,6 +210,17 @@ extension VoiceSettings {
         nonmutating set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.cloudModelKey) }
     }
 
+    /// The language sent with each Cloud STT request. An explicit "tr" or
+    /// "en" wins. "auto" follows the speech language ("tr-TR" gives "tr"):
+    /// left to detect, the model hears short Turkish commands as English
+    /// ("Slack'i aç" came back as "Smacke aç").
+    public var cloudRequestLanguage: String {
+        let chosen = cloudLanguage
+        if chosen != "auto" { return chosen }
+        let base = speechLanguage.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init)?.lowercased() ?? ""
+        return base.isEmpty ? "auto" : base
+    }
+
     /// "auto" (detect Turkish and English per utterance), "tr" or "en".
     public var cloudLanguage: String {
         get {

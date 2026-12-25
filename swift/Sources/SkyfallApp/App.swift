@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import AVFoundation
 import Combine
 import CoreGraphics
@@ -142,6 +143,7 @@ final class PanelController {
     let cardShadow: ShadowPanel<LiveCardShadow>
     let pointerPanel: OverlayPanel
     let ripplePanel: OverlayPanel
+    let yakaPanel: OverlayPanel
     let fieldPanel: RequestFieldPanel
 
     private let barHost: EventForwardingHostingView<FoldingBarView>
@@ -170,6 +172,13 @@ final class PanelController {
     private let pointerHost: EventForwardingHostingView<PointerPreviewView>
     private let rippleHost: EventForwardingHostingView<RippleOverlayView>
     let rippleStore = RippleStore()
+    let yakaStore = YakaStore()
+    private let yakaHost: EventForwardingHostingView<YakaOverlayView>
+    private let yakaSound = YakaSoundPlayer()
+    /// Called with the effect's length when the whistle plays, so the
+    /// microphone can ignore it.
+    var yakaSoundPlayed: ((Double) -> Void)?
+    private var lastYakaKey: String?
     let pointerTrack = PointerTrack()
 
     /// Target pid (for the screen choice), updated with each snapshot.
@@ -240,6 +249,9 @@ final class PanelController {
         pointerPanel.ignoresMouseEvents = true
         ripplePanel = OverlayPanel(content: rippleHost, allowCapture: allowCapture)
         ripplePanel.ignoresMouseEvents = true
+        yakaHost = EventForwardingHostingView(rootView: YakaOverlayView(store: yakaStore))
+        yakaPanel = OverlayPanel(content: yakaHost, allowCapture: allowCapture)
+        yakaPanel.ignoresMouseEvents = true
         fieldPanel = RequestFieldPanel(content: NSView(frame: .zero), allowCapture: allowCapture)
         hudOffset = Self.loadOffset(from: .standard)
 
@@ -356,6 +368,7 @@ final class PanelController {
         }
         // Ripples share the pointer preview's screen and coordinate space.
         ripplePanel.setFrame(frame, display: true)
+        yakaPanel.setFrame(frame, display: true)
         onLayout?()
     }
 
@@ -391,6 +404,38 @@ final class PanelController {
         ripplePanel.setFrame(targetScreen.frame, display: true)
         ripplePanel.orderFrontRegardless()
         rippleStore.addRipple(at: point)
+    }
+
+    /// The HUD orb's centre in the overlay's top-left coordinates.
+    var orbPoint: CGPoint {
+        let screen = targetScreen.frame
+        let orb = barPanel.frame
+        let size = BarMorph.orbSide
+        let centre = barExpanded
+            ? NSPoint(x: orb.minX + size / 2, y: orb.midY)
+            : NSPoint(x: orb.midX, y: orb.midY)
+        return CGPoint(x: centre.x - screen.minX, y: screen.maxY - centre.y)
+    }
+
+    /// Fly the Yaka arrow from the orb to a target, or zip it out of the orb
+    /// when there is no point, once per key.
+    func yaka(to target: CGPoint?, key: String) {
+        guard YakaEffects.isOn(), key != lastYakaKey else { return }
+        lastYakaKey = key
+        let frame = targetScreen.frame
+        yakaPanel.setFrame(frame, display: true)
+        yakaPanel.orderFrontRegardless()
+        let orb = orbPoint
+        if let target {
+            yakaStore.fire(YakaFlight(start: orb, end: target), launchOnly: false)
+        } else {
+            yakaStore.fire(YakaFlight.launch(from: orb, canvas: frame.size), launchOnly: true)
+        }
+        yakaSound.play()
+        yakaSoundPlayed?(YakaSound.duration)
+        Logger(subsystem: "com.aytunc.yondu", category: "yaka").info(
+            "yaka arrow \(target == nil ? "launch" : "flight", privacy: .public) key=\(key, privacy: .public) sound=played"
+        )
     }
 
     var isBarUnfolded: Bool { barExpanded && barPanel.isVisible }
@@ -1248,6 +1293,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             real.confirmRoutineActions = settings.confirmRoutineActions
             real.setVoiceActivation(settings.activation)
             // Click ripples: the live loop calls this off the main actor.
+            panels.yakaSoundPlayed = { [weak real] seconds in
+                real?.ignoreOwnSound(forSeconds: seconds)
+            }
             real.clickFeedback = { [weak self] point in
                 Task { @MainActor in
                     self?.panels.ripple(at: point)
@@ -1472,6 +1520,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Panels
 
+    /// One arrow per request and action: to the action's point, or out of the
+    /// orb for an app open.
+    private func noteYaka(snapshot: SessionSnapshot, pointer: ProposedAction?) {
+        guard snapshot.isActive(), let id = snapshot.request?.id else { return }
+        if let pointer {
+            switch pointer.kind {
+            case .click, .type, .scroll, .drag, .point, .highlight:
+                if let point = pointer.point {
+                    panels.yaka(to: point, key: "\(id)|\(pointer.kind)|\(Int(point.x)),\(Int(point.y))")
+                    return
+                }
+            default:
+                break
+            }
+        }
+        let action = snapshot.performing ?? snapshot.proposedAction
+        if let action, action.kind == .open || action.kind == .openURL {
+            panels.yaka(to: nil, key: "\(id)|open|\(action.app ?? action.label ?? "")")
+        }
+    }
+
     private func renderPanels(snapshot: SessionSnapshot) {
         var bar = SkyfallBarView(
             snapshot: snapshot,
@@ -1505,6 +1574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         let hasPointer = pointer != nil
+        noteYaka(snapshot: snapshot, pointer: pointer?.action)
         panels.update(
             bar: bar, card: card, pointer: pointer,
             targetPid: snapshot.target?.pid ?? 0, hasPointer: hasPointer
