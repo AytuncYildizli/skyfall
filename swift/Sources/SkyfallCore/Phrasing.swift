@@ -101,6 +101,6 @@ public func requestsQuit(of appName: String?, task: String) -> Bool {
     return names.contains { name in
         if name.lowercased() == appName.lowercased() { return true }
         guard let app else { return false }
-        return AppIndex.shared.resolve(name).singleApp == app
+        return AppIndex.shared.resolveToQuit(name) == app
     }
 }

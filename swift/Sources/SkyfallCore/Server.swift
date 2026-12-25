@@ -39,7 +39,27 @@ public func localURL(endpoint: String, suffix: String) throws -> URL {
 func localSession() -> URLSession {
     let configuration = URLSessionConfiguration.default
     configuration.connectionProxyDictionary = [:]
-    return URLSession(configuration: configuration)
+    return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+}
+
+/// Only the first address was checked to be on this Mac. A redirect could
+/// take the request, with the picture of the screen, anywhere.
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        nil
+    }
+}
+
+/// The text in one line of the streamed reply; nil when it has none. Every
+/// `data:` line is an event of its own: `lines` leaves out the blank ones
+/// that would end it.
+func streamedText(in line: String) -> String? {
+    guard line.hasPrefix("data:") else { return nil }
+    return JSON.parseOptional(String(line.dropFirst(5)))?
+        .get("choices")?[0]?.get("delta")?.get("content")?.stringValue
 }
 
 /// PNG screenshot via `screencapture -x -t png` into a fresh temp directory
@@ -117,7 +137,7 @@ public func plan(task: String, providedImage: URL?, endpoint: String, model: Str
         imagePath = path
         imageDir = dir
     }
-    _ = imageDir
+    defer { if let imageDir { try? FileManager.default.removeItem(at: imageDir) } }
     let imageBytes = try Data(contentsOf: imagePath)
     let mime = mimeGuess(imagePath)
     let dataUrl = "data:\(mime);base64,\(imageBytes.base64EncodedString())"
@@ -172,30 +192,18 @@ public func plan(task: String, providedImage: URL?, endpoint: String, model: Str
     var printedAny = false
     var firstToken: Double?
 
-    // Minimal SSE: `data:` lines accumulate until a blank line; `[DONE]` ends.
-    var dataLines: [String] = []
+    // Minimal SSE; `[DONE]` ends.
     for try await line in bytes.lines {
         if line == "[DONE]" || line.hasPrefix("data: [DONE]") { break }
-        if line.hasPrefix("data:") {
-            dataLines.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
-            continue
+        guard let content = streamedText(in: line) else { continue }
+        if firstToken == nil { firstToken = elapsedMsPublic(requestStarted) }
+        if !printedAny {
+            print("Proposed plan:")
+            printedAny = true
         }
-        if line.isEmpty {
-            guard !dataLines.isEmpty else { continue }
-            let data = dataLines.joined(separator: "\n")
-            dataLines = []
-            guard let value = JSON.parseOptional(data),
-                let content = value.get("choices")?[0]?.get("delta")?.get("content")?.stringValue
-            else { continue }
-            if firstToken == nil { firstToken = elapsedMsPublic(requestStarted) }
-            if !printedAny {
-                print("Proposed plan:")
-                printedAny = true
-            }
-            print(content, terminator: "")
-            fflush(__stdoutp)
-            responseText += content
-        }
+        print(content, terminator: "")
+        fflush(__stdoutp)
+        responseText += content
     }
 
     if !printedAny { throw SkyfallError("the local model returned no plan text") }

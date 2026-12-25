@@ -55,6 +55,9 @@ public func validateHTTPURL(_ raw: String) -> String? {
     if !text.contains("://") { text = "https://" + text }
     guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
         scheme == "http" || scheme == "https",
+        // "you@example.com" is a mail address, and with "google.com" before
+        // the "@" an address only looks like Google.
+        url.user == nil, url.password == nil,
         let host = url.host, isValidHost(host)
     else { return nil }
     return url.absoluteString
@@ -65,6 +68,8 @@ private func isValidHost(_ host: String) -> Bool {
     if host.contains("..") || host.hasPrefix(".") || host.hasSuffix(".") { return false }
     let labels = host.split(separator: ".")
     guard labels.count >= 2 else { return false }
+    // 127.0.0.1
+    if labels.count == 4, labels.allSatisfy({ $0.allSatisfy(\.isNumber) && UInt8($0) != nil }) { return true }
     let tld = labels.last!.lowercased()
     guard validTLDs.contains(tld) || tld.count >= 2 else { return false }
     return labels.allSatisfy { label in
@@ -155,10 +160,20 @@ public func parseOpenURL(_ text: String) -> OpenURLRequest? {
     if let known = wellKnownSites[rest], let url = validateHTTPURL(known) {
         return OpenURLRequest(url: url, browser: browser)
     }
-    if rest.contains("."), let url = validateHTTPURL(rest) {
+    if rest.contains("."), let url = validateHTTPURL(asWritten(rest, in: text)) {
         return OpenURLRequest(url: url, browser: browser)
     }
     return nil
+}
+
+/// The address the way `text` has it. Case says nothing in the name of a site,
+/// but all in what follows: "youtu.be/dQw4w9WgXcQ".
+private func asWritten(_ address: String, in text: String) -> String {
+    guard let range = text.range(of: address, options: .caseInsensitive) else { return address }
+    let written = text[range]
+    let site = written.range(of: "://")?.upperBound ?? written.startIndex
+    guard let path = written[site...].firstIndex(where: { "/?#".contains($0) }) else { return address }
+    return written[..<path].lowercased() + written[path...]
 }
 
 private func parseSearch(_ lowered: String) -> String? {
@@ -184,17 +199,22 @@ private func parseSearch(_ lowered: String) -> String? {
                     }
                     if query.hasPrefix("for ") { query = String(query.dropFirst(4)) }
                     guard !query.isEmpty else { return nil }
-                    let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-                    return String(format: template, encoded)
+                    return String(format: template, queryValue(query))
                 }
             }
             if rest.hasPrefix("\(name) for ") {
                 let query = String(rest.dropFirst("\(name) for ".count)).trimmingCharacters(in: .whitespaces)
                 guard !query.isEmpty else { return nil }
-                let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-                return String(format: template, encoded)
+                return String(format: template, queryValue(query))
             }
         }
     }
     return nil
+}
+
+/// The words as one value of an address: the "&" of "AT&T" would end it, and
+/// the plus signs of "c++" would be spaces.
+private func queryValue(_ words: String) -> String {
+    let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+="))
+    return words.addingPercentEncoding(withAllowedCharacters: allowed) ?? words
 }

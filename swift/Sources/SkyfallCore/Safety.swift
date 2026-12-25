@@ -83,7 +83,10 @@ public func isHighRisk(_ element: Element) -> Bool {
         if isInDock(y: element.y, on: REFERENCE_DISPLAY) { return true }
     }
     let label = element.label
-    if label.lowercased().contains("trash") { return true }
+    // British and Australian macOS call it the Bin; a folder named "bin" is none.
+    if label.lowercased().contains("trash") || label.split(whereSeparator: { !$0.isLetter }).contains("Bin") {
+        return true
+    }
     for word in IRREVERSIBLE where containsPhrase(haystack: label, needle: word) { return true }
     return false
 }
@@ -285,10 +288,13 @@ public func isHarmlessLabel(_ label: String) -> Bool {
 public func isDeniedTypedText(_ text: String) -> Bool {
     let lowered = text.lowercased()
     let needles = [
-        "sudo ", "rm -rf", "rm -fr", "curl | sh", "curl|sh", "wget | sh",
+        "sudo ", "sudo\t", "sudo\n", "rm -rf", "rm -fr", "curl | sh", "curl|sh", "wget | sh",
         "wget|sh", ":(){", "mkfs", "dd if=",
     ]
-    return needles.contains { lowered.contains($0) }
+    if needles.contains(where: { lowered.contains($0) }) { return true }
+    // A download piped to a shell, whatever its address and the shell's path.
+    let download = #"(curl|wget)\b[^\n]*\|\s*(\S*/)?(env\s+)?(ba|z)?sh\b"#
+    return lowered.range(of: download, options: .regularExpression) != nil
 }
 
 public func isTerminalApp(_ name: String?) -> Bool {

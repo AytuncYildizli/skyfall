@@ -147,7 +147,9 @@ import Testing
         for name in ["space", "tab", "Return", "\u{2318}T", "cmd+shift+z", "ctrl+tab"] {
             #expect(agentKeyRefusal(try #require(agentKeys(name))) == nil)
         }
-        #expect(agentKeys("return please") == nil)
+        for name in ["return please", "\r", "\n", "\u{7F}", "shift+\r"] {
+            #expect(agentKeys(name) == nil)
+        }
     }
 
     @Test("Only the very control is found again")

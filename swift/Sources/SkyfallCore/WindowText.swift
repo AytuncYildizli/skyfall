@@ -155,7 +155,9 @@ public func isOffLimitsForAgents(name: String?, bundleId: String?) -> Bool {
     if isTerminalApp(name) || keepsSecrets(name: name, bundleId: bundleId)
         || SystemPrompts.owns(bundleId: bundleId, name: name) { return true }
     let id = bundleId?.lowercased() ?? "", name = name?.lowercased() ?? ""
+    // By id first: macOS translates the names of its own apps.
     return ["com.apple.systempreferences", "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
+        "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty", "org.alacritty",
         "com.mitchellh.ghostty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby"].contains(id)
         || ["ghostty", "wezterm", "hyper", "tabby", "script editor", "automator", "shortcuts", "system settings"]
             .contains(name)

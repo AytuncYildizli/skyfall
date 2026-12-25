@@ -77,21 +77,36 @@ public enum CustomWords {
         return result
     }
 
+    /// The first one with spaces around it: in "arrow = ->" the other is the
+    /// replacement, and in "e=mc2 -> E=mc²" part of what was heard.
     private static func separatorRange(in line: String) -> Range<String.Index>? {
-        if let range = line.range(of: "->") { return range }
-        if let range = line.range(of: "=") { return range }
-        return nil
+        [" -> ", " = "].compactMap { line.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }
+            ?? line.range(of: "->") ?? line.range(of: "=")
     }
 
     private static func cap(_ text: String) -> String {
         String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxLength))
     }
 
-    /// Whole words only: "no" is not part of "now".
+    /// A request is corrected in more than one place, so doing it again changes
+    /// nothing: the "code" of a "Visual Studio Code" that is there stays.
     private static func replaceInsensitive(_ text: String, pattern: String, with replacement: String) -> String {
-        guard !pattern.isEmpty else { return text }
+        let done = wholeWords(replacement, in: text)
         var result = ""
         var copied = text.startIndex
+        for range in wholeWords(pattern, in: text) where !done.contains(where: {
+            $0 != range && $0.lowerBound <= range.lowerBound && range.upperBound <= $0.upperBound
+        }) {
+            result += text[copied..<range.lowerBound] + replacement
+            copied = range.upperBound
+        }
+        return result + text[copied...]
+    }
+
+    /// Whole words only: "no" is not part of "now".
+    private static func wholeWords(_ pattern: String, in text: String) -> [Range<String.Index>] {
+        guard !pattern.isEmpty else { return [] }
+        var found: [Range<String.Index>] = []
         var search = text.startIndex
         while let range = text.range(of: pattern, options: .caseInsensitive, range: search..<text.endIndex) {
             let startsWord = range.lowerBound == text.startIndex
@@ -102,11 +117,10 @@ public enum CustomWords {
                 search = text.index(after: range.lowerBound)
                 continue
             }
-            result += text[copied..<range.lowerBound] + replacement
-            copied = range.upperBound
+            found.append(range)
             search = range.upperBound
         }
-        return result + text[copied...]
+        return found
     }
 
     /// Whether no word ends between two neighboring characters. Languages that

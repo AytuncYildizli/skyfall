@@ -197,6 +197,68 @@ struct ModelPromptTests {
             ) == "abcd")
         #expect(try textFromMessage(#"{"role": "model"}"#) == "")
     }
+
+    @Test(
+        "Any text comes back from JSON as it went in",
+        arguments: ["\u{FE0F}x", "\u{301}", "e\u{301}", "👩‍👩‍👧 \"a\\b\"", "a\r\nb\t\u{1}", ""]
+    )
+    func jsonKeepsText(_ text: String) throws {
+        let value = JSONValue.object([(text, .array([.string(text), .int(-7), .number(0.5), .bool(true), .null]))])
+        #expect(try JSON.parse(JSON.stringify(value)) == value)
+        #expect(try JSON.parse(JSON.prettyString(value)) == value)
+    }
+
+    @Test
+    func jsonWholeNumbers() throws {
+        #expect(try JSON.parse("[2.0]")[0]?.intValue == 2)
+        #expect(try JSON.parse("[2.5]")[0]?.intValue == nil)
+        #expect(try JSON.parse("[1e300]")[0]?.intValue == nil)
+        #expect(try JSON.parse(#""\ud83d\ude00""#).stringValue == "😀")
+        #expect(throws: SkyfallError.self) { try JSON.parse("[½]") }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The local server: it stays on this Mac, and its streamed reply is read
+// ---------------------------------------------------------------------------
+
+@Suite
+struct LocalServerTests {
+    @Test("Only an address on this Mac is accepted")
+    func localAddresses() throws {
+        #expect(try localURL(endpoint: "http://127.0.0.1:9379/v1/", suffix: "models").absoluteString
+            == "http://127.0.0.1:9379/v1/models")
+        for endpoint in [
+            "http://example.com/v1", "http://127.0.0.1.example.com/v1", "http://127.0.0.1:you@example.com/v1",
+            "http://user@localhost/v1", "http://localhost/v1?x=1", "ftp://localhost/v1",
+        ] {
+            #expect(throws: SkyfallError.self) { try localURL(endpoint: endpoint, suffix: "models") }
+        }
+    }
+
+    @Test("A redirect is not followed")
+    func noRedirect() async throws {
+        let session = localSession()
+        defer { session.invalidateAndCancel() }
+        let delegate = try #require(session.delegate as? NoRedirects)
+        let here = try localURL(endpoint: DEFAULT_ENDPOINT, suffix: "chat/completions")
+        let elsewhere = try #require(URL(string: "https://example.com/"))
+        let response = try #require(HTTPURLResponse(url: here, statusCode: 307, httpVersion: nil, headerFields: nil))
+        let next = await delegate.urlSession(
+            session, task: session.dataTask(with: here), willPerformHTTPRedirection: response,
+            newRequest: URLRequest(url: elsewhere)
+        )
+        #expect(next == nil)
+    }
+
+    @Test("Each line of the reply gives its text")
+    func streamedReply() {
+        #expect(streamedText(in: #"data: {"choices":[{"delta":{"content":"click 5 7"}}]}"#) == "click 5 7")
+        #expect(streamedText(in: #"data:{"choices":[{"delta":{"content":"\n"}}]}"#) == "\n")
+        for line in [#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#, "data: [DONE]", ": ping", "event: x"] {
+            #expect(streamedText(in: line) == nil)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

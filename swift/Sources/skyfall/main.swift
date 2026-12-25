@@ -23,7 +23,7 @@ struct Skyfall: AsyncParsableCommand {
 // skyfall doctor
 // ---------------------------------------------------------------------------
 
-struct Doctor: ParsableCommand {
+struct Doctor: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "doctor",
         abstract: "Check that the local LiteRT-LM server is reachable"
@@ -41,7 +41,7 @@ struct Doctor: ParsableCommand {
 // skyfall plan
 // ---------------------------------------------------------------------------
 
-struct Plan: ParsableCommand {
+struct Plan: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "plan",
         abstract: "Capture the screen and stream a proposed plan from the local server"

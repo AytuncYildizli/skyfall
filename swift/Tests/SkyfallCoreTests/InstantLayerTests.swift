@@ -67,6 +67,22 @@ struct GrammarTests {
         #expect(parseRequest("scroll down then press cmd+t") == .compound([.scroll(.down, amount: 1), .press(KeyCombo(machine: "cmd+t")!)]))
     }
 
+    @Test("Each part of a compound is read from its own words")
+    func compoundKeepsTheTextOfEachPart() {
+        let tab = Command.press(KeyCombo(machine: "tab")!)
+        #expect(parseRequest("press tab and type Berlin") == .compound([tab, .type(text: "Berlin")]))
+        #expect(parseRequest("Scroll down and press tab and type Hello World")
+            == .compound([.scroll(.down, amount: 1), tab, .type(text: "Hello World")]))
+        #expect(parseRequest("scroll down and open github.com")
+            == .compound([.scroll(.down, amount: 1), .openURL(url: "https://github.com", browser: nil)]))
+    }
+
+    @Test("A huge number of pages is a scroll that can be done")
+    func scrollAmountIsLimited() {
+        #expect(parseRequest("scroll down by 100000000") == .single(.scroll(.down, amount: 20)))
+        #expect(parseRequest("scroll up by -3") == .single(.scroll(.up, amount: 1)))
+    }
+
     @Test func compoundNeedsEveryPartToParse() {
         #expect(parseRequest("scroll down and do the dishes") == nil)
     }
@@ -74,6 +90,8 @@ struct GrammarTests {
     @Test func openListKeepsTheRemainder() {
         // Name tokens split on " and " / ",": the remainder keeps its words.
         #expect(parseRequest("open calculator and add 2 and 2") == .openList(names: ["calculator", "add 2", "2"]))
+        // Also their case: the rest can be text to type.
+        #expect(parseRequest("Open Notes and type Buy Milk") == .openList(names: ["Notes", "type Buy Milk"]))
         // A voice transcript's punctuation still gets the calculator plan.
         let calculator = try! parseTreeFile(repoRoot().appendingPathComponent("bench/everyday/calculator_tree.txt"))
         #expect(arithmeticInstantPlan("Add 2 and 2.", elements: calculator) != nil)
@@ -192,6 +210,27 @@ struct AppIndexTests {
         for word in ["the", "The", "a", "an", "my"] { #expect(index.resolve(word) == .none) }
         #expect(index.resolve("the unarchiver").singleApp?.name == "The Unarchiver")
         #expect(index.resolve("unarchiver").singleApp?.name == "The Unarchiver")
+    }
+
+    @Test("The start of an app's name opens it, but does not quit it")
+    func quittingNeedsTheName() {
+        let index = AppIndex(scanDirs: [], running: [
+            AppRef(bundleId: "com.apple.MobileSMS", name: "Messages", url: nil),
+            AppRef(bundleId: "com.apple.Notes", name: "Notes", url: nil),
+            AppRef(bundleId: "com.microsoft.Outlook", name: "Microsoft Outlook", url: nil),
+            AppRef(bundleId: "com.fake.unarchiver", name: "The Unarchiver", url: nil),
+            AppRef(bundleId: "com.apple.mail", name: "Mail", url: nil),
+            AppRef(bundleId: "com.googlecode.iterm2", name: "iTerm2", url: nil),
+        ])
+        #expect(index.resolve("the message").singleApp?.name == "Messages")
+        for name in ["the message", "message", "the note"] { #expect(index.resolveToQuit(name) == nil) }
+        #expect(index.resolveToQuit("the messages")?.name == "Messages")
+        #expect(index.resolveToQuit("iMessage")?.name == "Messages")
+        #expect(index.resolveToQuit("Notes")?.name == "Notes")
+        #expect(index.resolveToQuit("outlook")?.name == "Microsoft Outlook")
+        #expect(index.resolveToQuit("the unarchiver")?.name == "The Unarchiver")
+        #expect(index.resolveToQuit("my e-mail")?.name == "Mail")
+        #expect(index.resolveToQuit("iTerm")?.name == "iTerm2")
     }
 
     @Test("Helpers that run inside other apps are not apps to open")
@@ -345,6 +384,10 @@ struct SafetyTests {
 
     @Test func highRiskElements() {
         #expect(isHighRisk(element("1", role: "AXButton", label: "Trash", y: 100)))
+        #expect(isHighRisk(element("1", role: "AXMenuItem", label: "Move to Bin", y: 100)))
+        for label in ["Combine", "bin", "/usr/local/bin"] {
+            #expect(!isHighRisk(element("1", role: "AXRow", label: label, y: 100)), "\(label)")
+        }
         #expect(isHighRisk(element("2", role: "AXMenuBarItem", label: "Status", x: 1200)))
         #expect(isHighRisk(element("3", role: "AXDockItem", label: "Finder", y: 850)))
         #expect(!isHighRisk(element("4", role: "AXButton", label: "Search", y: 100)))

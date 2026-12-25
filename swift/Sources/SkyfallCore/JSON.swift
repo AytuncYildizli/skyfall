@@ -60,7 +60,8 @@ extension JSONValue {
     public var intValue: Int? {
         switch self {
         case .int(let value): return value
-        case .number(let value) where value == value.rounded(): return Int(value)
+        // nil when it is not whole, or larger than an Int.
+        case .number(let value): return Int(exactly: value)
         default: return nil
         }
     }
@@ -206,15 +207,21 @@ public enum JSON {
 }
 
 private struct Parser {
-    let text: [Character]
+    /// Not characters: a string that starts with a combining mark or a
+    /// variation selector makes one character with the quote before it.
+    let text: [Unicode.Scalar]
     var index = 0
 
     init(_ text: String) {
-        self.text = Array(text)
+        self.text = Array(text.unicodeScalars)
+    }
+
+    func string(_ range: Range<Int>) -> String {
+        String(String.UnicodeScalarView(text[range]))
     }
 
     mutating func skipWhitespace() {
-        while index < text.count, text[index].isWhitespace { index += 1 }
+        while index < text.count, text[index].properties.isWhitespace { index += 1 }
     }
 
     mutating func parseValue() throws -> JSONValue {
@@ -242,8 +249,8 @@ private struct Parser {
     }
 
     mutating func expect(_ word: String) throws {
-        for character in word {
-            guard index < text.count, text[index] == character else {
+        for scalar in word.unicodeScalars {
+            guard index < text.count, text[index] == scalar else {
                 throw SkyfallError("expected \(word) at offset \(index)")
             }
             index += 1
@@ -313,11 +320,11 @@ private struct Parser {
         var out = ""
         while true {
             guard index < text.count else { throw SkyfallError("unterminated string") }
-            let character = text[index]
+            let next = text[index]
             index += 1
-            if character == "\"" { return out }
-            if character != "\\" {
-                out.append(character)
+            if next == "\"" { return out }
+            if next != "\\" {
+                out.unicodeScalars.append(next)
                 continue
             }
             guard index < text.count else { throw SkyfallError("unterminated escape") }
@@ -334,7 +341,7 @@ private struct Parser {
             case "t": out += "\t"
             case "u":
                 guard index + 4 <= text.count else { throw SkyfallError("short \\u escape") }
-                let hex = String(text[index..<index + 4])
+                let hex = string(index..<index + 4)
                 guard let scalarValue = UInt32(hex, radix: 16) else {
                     throw SkyfallError("bad \\u escape \(hex)")
                 }
@@ -345,7 +352,7 @@ private struct Parser {
                 if scalarValue >= 0xD800, scalarValue <= 0xDBFF,
                     index + 6 <= text.count, text[index] == "\\", text[index + 1] == "u"
                 {
-                    let lowHex = String(text[index + 2..<index + 6])
+                    let lowHex = string(index + 2..<index + 6)
                     if let low = UInt32(lowHex, radix: 16), low >= 0xDC00, low <= 0xDFFF {
                         let pair =
                             0x10000
@@ -355,7 +362,7 @@ private struct Parser {
                         index += 6
                     }
                 }
-                out.append(Character(scalar))
+                out.unicodeScalars.append(scalar)
             default:
                 throw SkyfallError("unknown escape '\\\(escape)'")
             }
@@ -365,13 +372,8 @@ private struct Parser {
     mutating func parseNumber() throws -> JSONValue {
         let start = index
         if index < text.count, text[index] == "-" || text[index] == "+" { index += 1 }
-        while index < text.count, text[index].isNumber || text[index] == "."
-            || text[index] == "e" || text[index] == "E" || text[index] == "-"
-            || text[index] == "+"
-        {
-            index += 1
-        }
-        let token = String(text[start..<index])
+        while index < text.count, "0123456789.eE+-".unicodeScalars.contains(text[index]) { index += 1 }
+        let token = string(start..<index)
         if token.isEmpty { throw SkyfallError("expected a value at offset \(start)") }
         if !token.contains(".") && !token.contains("e") && !token.contains("E"),
             let integer = Int(token)
