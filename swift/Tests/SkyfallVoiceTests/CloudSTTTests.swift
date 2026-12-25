@@ -174,4 +174,79 @@ import Testing
             #expect(error.description.contains("401"))
         }
     }
+
+    private final class Attempts: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var count = 0
+        let failures: Int
+        let status: Int
+        init(failures: Int, status: Int = 200) {
+            self.failures = failures
+            self.status = status
+        }
+        func next(_ request: URLRequest) throws -> (Data, URLResponse) {
+            lock.lock()
+            count += 1
+            let n = count
+            lock.unlock()
+            if n <= failures { throw URLError(.networkConnectionLost) }
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/2", headerFields: nil)!
+            return (Data(#"{"text":"merhaba"}"#.utf8), response)
+        }
+    }
+
+    @Test func requestDoesNotAssumeHTTP3() throws {
+        let request = try CloudSTTRequest.make(wav: Data("RIFF".utf8), config: CloudSTTConfig(apiKey: "k"))
+        #expect(request.assumesHTTP3Capable == false)
+    }
+
+    @Test func connectionLostIsRetriedOnceAndSucceeds() async throws {
+        let attempts = Attempts(failures: 1)
+        let engine = CloudSTTEngine(config: CloudSTTConfig(apiKey: "k")) { try attempts.next($0) }
+        let text = try await engine.transcribe(tone(ms: 500))
+        #expect(text == "merhaba")
+        #expect(attempts.count == 2)
+    }
+
+    @Test func connectionLostTwiceSurfacesNetworkError() async throws {
+        let attempts = Attempts(failures: 5)
+        let engine = CloudSTTEngine(config: CloudSTTConfig(apiKey: "k")) { try attempts.next($0) }
+        do {
+            _ = try await engine.transcribe(tone(ms: 500))
+            Issue.record("expected network error")
+        } catch let error as CloudSTTError {
+            guard case .network = error else {
+                Issue.record("expected .network, got \(error)")
+                return
+            }
+        }
+        #expect(attempts.count == 2)
+    }
+
+    @Test func httpErrorsAreNotRetried() async throws {
+        for status in [401, 429, 400] {
+            let attempts = Attempts(failures: 0, status: status)
+            let engine = CloudSTTEngine(config: CloudSTTConfig(apiKey: "k")) { try attempts.next($0) }
+            do {
+                _ = try await engine.transcribe(tone(ms: 500))
+                Issue.record("expected HTTP \(status) to fail")
+            } catch is CloudSTTError {}
+            #expect(attempts.count == 1)
+        }
+    }
+
+    @Test func otherTransportErrorsAreNotRetried() async throws {
+        let counter = Attempts(failures: 0)
+        let engine = CloudSTTEngine(config: CloudSTTConfig(apiKey: "k")) { request in
+            _ = try counter.next(request)
+            throw URLError(.timedOut)
+        }
+        do {
+            _ = try await engine.transcribe(tone(ms: 500))
+            Issue.record("expected timeout")
+        } catch let error as CloudSTTError {
+            #expect(error == .timeout)
+        }
+        #expect(counter.count == 1)
+    }
 }

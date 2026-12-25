@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC
 
 // ---------------------------------------------------------------------------
 // CloudSTT — OpenAI-compatible speech-to-text over HTTPS (OpenAI, Groq, …)
@@ -145,6 +146,9 @@ public enum CloudSTTRequest {
         request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = multipartBody(wav: wav, config: config)
+        // Stay on HTTP/2 over TCP. Over HTTP/3 (QUIC, UDP 443) Yondu's uploads
+        // to OpenAI failed with "Message too long" and surfaced as -1005.
+        request.assumesHTTP3Capable = false
         return request
     }
 
@@ -344,6 +348,8 @@ public final class CloudSTTEngine: @unchecked Sendable {
     private var generation = 0
     private let transport: Transport
     private let session: URLSession
+    /// False when a test injected its own transport.
+    private let usesOwnSession: Bool
 
     /// Called in utterance order with the transcript, or with the error to show.
     public var onTranscript: (@Sendable (String) async -> Void)?
@@ -359,9 +365,27 @@ public final class CloudSTTEngine: @unchecked Sendable {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 15
         configuration.httpMaximumConnectionsPerHost = 2
+        Self.disableHTTP3(configuration)
         let session = URLSession(configuration: configuration)
         self.session = session
+        self.usesOwnSession = transport == nil
         self.transport = transport ?? { request in try await session.data(for: request) }
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    /// Keep this session on HTTP/2 over TCP. Setting assumesHTTP3Capable to
+    /// false is not enough: once the Alt-Svc cache knows api.openai.com speaks
+    /// h3, new sessions still connect over QUIC, where the upload failed with
+    /// -1005. set_allowsHTTP3: is a private setter, so it is only called when
+    /// the runtime still responds to it.
+    static func disableHTTP3(_ configuration: URLSessionConfiguration) {
+        let setter = NSSelectorFromString("set_allowsHTTP3:")
+        guard configuration.responds(to: setter) else { return }
+        typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(configuration.method(for: setter), to: SetBool.self)(configuration, setter, false)
     }
 
     /// Feed 16 kHz mono audio. Closed utterances are sent for transcription.
@@ -401,12 +425,31 @@ public final class CloudSTTEngine: @unchecked Sendable {
         let wav = WavFile(sampleRate: 16000, samples: samples).data()
         let request = try CloudSTTRequest.make(wav: wav, config: config)
         do {
-            let (data, response) = try await transport(request)
-            guard let http = response as? HTTPURLResponse else { throw CloudSTTError.malformedResponse }
-            return try CloudSTTRequest.transcript(status: http.statusCode, body: data)
+            return try await send(request, via: transport)
+        } catch let error as URLError where error.code == .networkConnectionLost {
+            // The connection dropped under the upload. CFNetwork does not
+            // resend a POST itself, so try once more on a new connection.
+            do {
+                if usesOwnSession {
+                    let freshConfiguration = URLSessionConfiguration.ephemeral
+                    Self.disableHTTP3(freshConfiguration)
+                    let fresh = URLSession(configuration: freshConfiguration)
+                    defer { fresh.finishTasksAndInvalidate() }
+                    return try await send(request) { try await fresh.data(for: $0) }
+                }
+                return try await send(request, via: transport)
+            } catch {
+                throw CloudSTTRequest.mapTransportError(error)
+            }
         } catch {
             throw CloudSTTRequest.mapTransportError(error)
         }
+    }
+
+    private func send(_ request: URLRequest, via transport: Transport) async throws -> String {
+        let (data, response) = try await transport(request)
+        guard let http = response as? HTTPURLResponse else { throw CloudSTTError.malformedResponse }
+        return try CloudSTTRequest.transcript(status: http.statusCode, body: data)
     }
 
     private func enqueue(_ samples: [Float]) {
