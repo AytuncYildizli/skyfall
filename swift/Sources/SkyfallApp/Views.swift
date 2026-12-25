@@ -13,25 +13,49 @@ import SkyfallSession
 // step, progress and the pointer preview.
 // ---------------------------------------------------------------------------
 
+// MARK: - Yondu Icon
+
+/// The approved Yondu icon (blue head, red arrow) on its dark rounded tile,
+/// bundled as `hud_icon.png` (512 px, from assets/app_icon.png).
+struct YonduHUDIcon: View {
+    var side: CGFloat
+
+    static let image: NSImage? = {
+        guard let url = Bundle.module.url(forResource: "hud_icon", withExtension: "png") else { return nil }
+        return NSImage(contentsOf: url)
+    }()
+
+    var body: some View {
+        Group {
+            if let image = Self.image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+            } else {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+            }
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - App Icon
 
-/// The app icon's mark, live: its sound ribbons follow the mic input level
-/// (SkyfallMarkView). Replaces both the wordmark and the separate waveform
-/// next to the mic.
+/// The Yondu icon on the bar, with the all-apps badge.
 struct AppIconView: View {
     /// Skyfall may act in every app without asking.
     let actsEverywhere: Bool
-    let level: Double
     let muted: Bool
-    var working: Bool = false
-    /// The bar is folded: the mark stands still, in full color.
+    /// The bar is folded: the mute state is not announced.
     var folded: Bool = false
     var side: CGFloat = BarMorph.markSide
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            SkyfallMarkView(activity: activity, rms: level)
-                .frame(width: side, height: side)
+            YonduHUDIcon(side: side)
 
             if actsEverywhere {
                 Circle()
@@ -44,12 +68,6 @@ struct AppIconView: View {
         }
         .accessibilityElement()
         .accessibilityLabel(accessibilityLabel)
-    }
-
-    private var activity: SkyfallMarkView.Activity {
-        if folded { return .idle }
-        if working { return .working }
-        return muted ? .muted : .listening
     }
 
     private var accessibilityLabel: String {
@@ -118,9 +136,7 @@ public struct SkyfallBarView: View {
     func icon(folded: Bool = false, side: CGFloat = BarMorph.markSide) -> some View {
         AppIconView(
             actsEverywhere: snapshot.policy.actsEverywhere,
-            level: snapshot.inputLevel,
             muted: !snapshot.micEnabled,
-            working: snapshot.state == .acting || snapshot.state == .stopping,
             folded: folded,
             side: side
         )
@@ -430,10 +446,9 @@ public struct SkyfallOrbView: View {
     }
 
     public var body: some View {
-        // The app icon's mark, still: it is its own dark orb, so it needs
+        // The Yondu icon, still: its own dark tile, so it needs
         // no panel fill behind it.
-        SkyfallMarkView(activity: .idle)
-            .frame(width: 44, height: 44)
+        YonduHUDIcon(side: 44)
             .contentShape(Circle())
         .accessibilityElement()
         .accessibilityLabel("Yondu")
@@ -1567,8 +1582,7 @@ private struct SkyfallNotificationBanner: View {
     var body: some View {
         HStack(spacing: 12) {
             // Skyfall attribution: the orb and the app name.
-            SkyfallMarkView(activity: .idle)
-                .frame(width: 24, height: 24)
+            YonduHUDIcon(side: 24)
             Text("Yondu")
                 .font(.callout.weight(.semibold))
             Divider()
