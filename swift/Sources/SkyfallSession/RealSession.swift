@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Foundation
+import os
 import SkyfallCore
 import SkyfallVoice
 
@@ -1955,6 +1956,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             holdFragment(stripped)
             return
         }
+        Logger(subsystem: "com.aytunc.yondu", category: "voice").info("route text=\(stripped, privacy: .public) parsed=\(String(describing: parseRequest(stripped)), privacy: .public)")
         submitRequest(stripped)
     }
 

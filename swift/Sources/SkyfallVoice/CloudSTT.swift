@@ -1,4 +1,5 @@
 import Foundation
+import os
 import ObjectiveC
 
 // ---------------------------------------------------------------------------
@@ -488,11 +489,20 @@ public final class CloudSTTEngine: @unchecked Sendable {
                 let text = try await self.transcribe(samples)
                 guard self.isCurrent(generation) else { return }
                 let prompt = self.withLock { self.config.prompt }
-                if !text.isEmpty, !CloudSTTRequest.isPromptEcho(text, prompt: prompt) {
+                let echo = CloudSTTRequest.isPromptEcho(text, prompt: prompt)
+                let peak = Self.peakRMS(samples)
+                let seconds = Double(samples.count) / 16000
+                CloudSTTLog.logger.info("utterance seconds=\(seconds, format: .fixed(precision: 2)) peakRMS=\(peak, format: .fixed(precision: 4)) transcript=\(text, privacy: .public) echo=\(echo)")
+                if text.isEmpty {
+                    CloudSTTLog.logger.info("drop reason=empty")
+                } else if echo {
+                    CloudSTTLog.logger.info("drop reason=prompt-echo")
+                } else {
                     await self.onTranscript?(text)
                 }
             } catch {
                 guard self.isCurrent(generation) else { return }
+                CloudSTTLog.logger.error("stt error=\(String(describing: CloudSTTRequest.mapTransportError(error)), privacy: .public)")
                 await self.onError?(CloudSTTRequest.mapTransportError(error))
             }
         }
@@ -507,5 +517,27 @@ public final class CloudSTTEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return body()
+    }
+}
+
+
+enum CloudSTTLog {
+    static let logger = Logger(subsystem: "com.aytunc.yondu", category: "voice")
+}
+
+extension CloudSTTEngine {
+    static func peakRMS(_ samples: [Float]) -> Float {
+        let slice = 320
+        var peak: Float = 0
+        var i = 0
+        while i < samples.count {
+            let end = min(i + slice, samples.count)
+            var sum: Float = 0
+            for s in samples[i..<end] { sum += s * s }
+            let rms = (sum / Float(end - i)).squareRoot()
+            if rms > peak { peak = rms }
+            i = end
+        }
+        return peak
     }
 }

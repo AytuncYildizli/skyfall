@@ -50,6 +50,34 @@ public struct AppIndex: Sendable {
         "my text": "messages",
         "browser": "safari",
         // Turkish spoken app names
+        "slaki": "slack",
+        "sleki": "slack",
+        "slek": "slack",
+        "vatsabı": "whatsapp",
+        "vatsabi": "whatsapp",
+        "krom": "google chrome",
+        "kromu": "google chrome",
+        "körsır": "cursor",
+        "korsir": "cursor",
+        "kursor": "cursor",
+        "fayndır": "finder",
+        "fayndir": "finder",
+        "spotifay": "spotify",
+        "diskord": "discord",
+        "noşın": "notion",
+        "nosin": "notion",
+        "klod": "claude",
+        "klodu": "claude",
+        "çetgipiti": "chatgpt",
+        "cetgipiti": "chatgpt",
+        "zumu": "zoom",
+        "zum": "zoom",
+        "önizleme": "preview",
+        "onizleme": "preview",
+        "ekran görüntüsü": "screenshot",
+        "ekran goruntusu": "screenshot",
+        "etkinlik monitörü": "activity monitor",
+        "etkinlik monitoru": "activity monitor",
         "ayarlar": "system settings",
         "sistem ayarları": "system settings",
         "sistem ayarlari": "system settings",
@@ -226,7 +254,10 @@ public struct AppIndex: Sendable {
     /// window to open: "Trackpad (System Settings)", or the
     /// "ThemeWidgetControlViewService" of an app that is open.
     static func isHelper(_ bundleURL: URL?) -> Bool {
-        ["appex", "xpc"].contains(bundleURL?.pathExtension ?? "")
+        if ["appex", "xpc"].contains(bundleURL?.pathExtension ?? "") { return true }
+        // Nested apps such as Slack Helper live inside another app bundle.
+        let path = bundleURL?.path ?? ""
+        return path.contains(".app/Contents/")
     }
 
     private static func runningApplications() -> [AppRef] {
@@ -286,11 +317,14 @@ public struct AppIndex: Sendable {
 
     public func resolve(_ raw: String) -> AppResolution {
         let direct = resolveExactOrPartial(raw)
-        if direct != .none { return direct }
+        if case .found = direct { return direct }
+        // "slacki" is a prefix-extension of both Slack and Slack Helper.
+        // The Turkish stem "slack" is the exact app name, so prefer that.
         for stem in AppIndex.turkishStemCandidates(raw).dropFirst() {
             let hit = resolveExactOrPartial(stem)
-            if hit != .none { return hit }
+            if case .found = hit { return hit }
         }
+        if direct != .none { return direct }
         return .none
     }
 
@@ -346,7 +380,16 @@ public struct AppIndex: Sendable {
         switch best.count {
         case 0: return .none
         case 1: return .found(best[0])
-        default: return .ambiguous(best)
+        default:
+            // Two installed apps can share a display name, such as ChatGPT
+            // and ChatGPT Classic. Prefer the bundle whose file name is the query.
+            let named = best.filter { app in
+                guard let url = app.url else { return false }
+                let file = URL(fileURLWithPath: url).deletingPathExtension().lastPathComponent.lowercased()
+                return file == query || file == joinedQuery
+            }
+            if named.count == 1 { return .found(named[0]) }
+            return .ambiguous(best)
         }
     }
 

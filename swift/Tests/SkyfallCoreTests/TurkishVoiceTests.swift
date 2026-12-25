@@ -114,4 +114,99 @@ import Testing
         #expect(parseRequest("Slack'i kapatır mısın") == .single(.quitApp(name: "slack'i")))
         #expect(parseRequest("Slack'i kapatabilir misin") == .single(.quitApp(name: "slack'i")))
     }
+
+    @Test func slackTurkishSuffixResolvesToSlack() {
+        let index = AppIndex(scanDirs: [], running: [
+            AppRef(bundleId: "com.tinyspeck.slackmacgap", name: "Slack", url: "/Applications/Slack.app"),
+            AppRef(bundleId: "com.tinyspeck.slackmacgap.helper", name: "Slack Helper", url: "/Applications/Slack.app/Contents/Frameworks/Slack Helper.app"),
+        ])
+        for phrase in ["slacki aç", "Slack'i aç", "slaki aç", "sleki aç"] {
+            let parsed = parseRequest(phrase)
+            guard case .openList(let names) = parsed, let first = names.first else {
+                Issue.record("did not parse \(phrase): \(String(describing: parsed))")
+                continue
+            }
+            guard case .found(let app) = index.resolveHeard(first) else {
+                Issue.record("did not resolve \(phrase) from \(first): \(String(describing: index.resolveHeard(first)))")
+                continue
+            }
+            #expect(app.bundleId == "com.tinyspeck.slackmacgap")
+        }
+    }
+
+    @Test func hardcoreTurkishAppMatrixResolves() {
+        let apps = [
+            AppRef(bundleId: "net.whatsapp.WhatsApp", name: "WhatsApp", url: "/Applications/WhatsApp.localized/WhatsApp.app"),
+            AppRef(bundleId: "com.tinyspeck.slackmacgap", name: "Slack", url: "/Applications/Slack.app"),
+            AppRef(bundleId: "com.tinyspeck.slackmacgap.helper", name: "Slack Helper", url: "/Applications/Slack.app/Contents/Frameworks/Slack Helper.app"),
+            AppRef(bundleId: "com.apple.Safari", name: "Safari", url: "/Applications/Safari.app"),
+            AppRef(bundleId: "com.google.Chrome", name: "Google Chrome", url: "/Applications/Google Chrome.app"),
+            AppRef(bundleId: "com.todesktop.230313mzl4w4u92", name: "Cursor", url: "/Applications/Cursor.app"),
+            AppRef(bundleId: "com.apple.Terminal", name: "Terminal", url: "/System/Applications/Utilities/Terminal.app"),
+            AppRef(bundleId: "com.apple.finder", name: "Finder", url: "/System/Library/CoreServices/Finder.app"),
+            AppRef(bundleId: "com.spotify.client", name: "Spotify", url: "/Applications/Spotify.app"),
+            AppRef(bundleId: "com.hnc.Discord", name: "Discord", url: "/Applications/Discord.app"),
+            AppRef(bundleId: "com.anthropic.claudefordesktop", name: "Claude", url: "/Applications/Claude.app"),
+            AppRef(bundleId: "com.openai.codex", name: "ChatGPT", url: "/Applications/ChatGPT.app"),
+            AppRef(bundleId: "com.openai.chat", name: "ChatGPT", url: "/Applications/ChatGPT Classic.app"),
+            AppRef(bundleId: "us.zoom.xos", name: "zoom.us", url: "/Applications/zoom.us.app"),
+            AppRef(bundleId: "com.apple.systempreferences", name: "System Settings", url: "/System/Applications/System Settings.app"),
+            AppRef(bundleId: "com.apple.Notes", name: "Notes", url: "/System/Applications/Notes.app"),
+            AppRef(bundleId: "com.apple.MobileSMS", name: "Messages", url: "/System/Applications/Messages.app"),
+            AppRef(bundleId: "com.apple.iCal", name: "Calendar", url: "/System/Applications/Calendar.app"),
+            AppRef(bundleId: "com.apple.calculator", name: "Calculator", url: "/System/Applications/Calculator.app"),
+            AppRef(bundleId: "com.apple.mail", name: "Mail", url: "/System/Applications/Mail.app"),
+            AppRef(bundleId: "com.apple.Preview", name: "Preview", url: "/System/Applications/Preview.app"),
+            AppRef(bundleId: "com.apple.screenshot.launcher", name: "Screenshot", url: "/System/Applications/Utilities/Screenshot.app"),
+            AppRef(bundleId: "com.apple.ActivityMonitor", name: "Activity Monitor", url: "/System/Applications/Utilities/Activity Monitor.app"),
+            AppRef(bundleId: "notion.id", name: "Notion", url: "/Applications/Notion.app"),
+        ]
+        let index = AppIndex(scanDirs: [], running: apps)
+        let cases: [(String, String)] = [
+            ("slacki aç", "com.tinyspeck.slackmacgap"),
+            ("Slack'i aç", "com.tinyspeck.slackmacgap"),
+            ("slaki aç", "com.tinyspeck.slackmacgap"),
+            ("sleki aç", "com.tinyspeck.slackmacgap"),
+            ("Slack açar mısın", "com.tinyspeck.slackmacgap"),
+            ("vatsabı aç", "net.whatsapp.WhatsApp"),
+            ("WhatsApp açar mısın", "net.whatsapp.WhatsApp"),
+            ("kromu aç", "com.google.Chrome"),
+            ("körsır aç", "com.todesktop.230313mzl4w4u92"),
+            ("fayndır aç", "com.apple.finder"),
+            ("klod aç", "com.anthropic.claudefordesktop"),
+            ("çetgipiti aç", "com.openai.codex"),
+            ("ChatGPT'yi aç", "com.openai.codex"),
+            ("zumu aç", "us.zoom.xos"),
+            ("noşın aç", "notion.id"),
+            ("önizleme aç", "com.apple.Preview"),
+            ("ekran görüntüsü aç", "com.apple.screenshot.launcher"),
+            ("etkinlik monitörü aç", "com.apple.ActivityMonitor"),
+            ("Ayarları aç", "com.apple.systempreferences"),
+            ("Bana Safari'yi açar mısın", "com.apple.Safari"),
+            ("Open Slack", "com.tinyspeck.slackmacgap"),
+            ("Slack’i aç", "com.tinyspeck.slackmacgap"),
+        ]
+        for (phrase, bundle) in cases {
+            guard case .openList(let names) = parseRequest(phrase), let first = names.first else {
+                Issue.record("parse failed for (phrase)")
+                continue
+            }
+            guard case .found(let app) = index.resolveHeard(first) else {
+                Issue.record("resolve failed for (phrase) name (first): (String(describing: index.resolveHeard(first)))")
+                continue
+            }
+            #expect(app.bundleId == bundle, "(phrase)")
+        }
+        #expect(parseRequest("Slack'i gizle") == .compound([
+            .open(names: ["slack'i"]),
+            .press(KeyCombo(machine: "cmd+h")!),
+        ]))
+        #expect(parseRequest("Slack'i küçült") == .compound([
+            .open(names: ["slack'i"]),
+            .press(KeyCombo(machine: "cmd+m")!),
+        ]))
+        #expect(parseRequest("sesi aç") == nil)
+        #expect(parseRequest("sesi kapat") == nil)
+        #expect(parseRequest("Slack ve WhatsApp'ı aç") == .openList(names: ["slack", "whatsapp'ı"]))
+    }
 }
