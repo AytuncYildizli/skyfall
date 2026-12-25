@@ -10,7 +10,7 @@ import Foundation
 
 private let politeOpenings = [
     "hey skyfall", "ok skyfall", "okay skyfall", "skyfall", "hey yondu", "ok yondu", "okay yondu", "yondu",
-    "lütfen", "lutfen", "hey", "hi", "okay", "ok", "so", "um", "uh",
+    "lütfen", "lutfen", "bana", "hey", "hi", "okay", "ok", "so", "um", "uh",
     "please", "just", "can you", "could you", "would you", "will you", "can we", "could we",
     "i want to", "i want you to", "i wanna", "i need to", "i need you to", "i would like to",
     "i would like you to", "i'd like to", "i'd like you to", "i\u{2019}d like to", "i\u{2019}d like you to",

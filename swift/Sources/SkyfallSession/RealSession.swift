@@ -646,6 +646,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// the endpoint's silence threshold plus one cadence tick after it, so
     /// the stabilizing partials (the text stops changing in the tail) still
     /// land. Idle listening - no recent speech - decodes nothing.
+    private var speechHudGeneration = 0
+    /// The last time the VAD was inside speech: partials keep running for
+    /// the endpoint's silence threshold plus one cadence tick after it, so
+    /// the stabilizing partials (the text stops changing in the tail) still
+    /// land. Idle listening - no recent speech - decodes nothing.
     private var lastSpeakingMs: Double = 0
     /// Speech has been buffered since the last endpoint: the trim that keeps
     /// idle listening bounded must not eat the earlier words of a paused
@@ -1396,9 +1401,31 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+
+    /// Unfold the HUD while speech is captured, and keep it unfolded until the
+    /// cloud transcript arrives. A dropped prompt echo never produces a final,
+    /// so the indicator folds itself after a short wait.
+    private func noteSpeechActivity(_ speaking: Bool) {
+        let generation = withLock { () -> Int in
+            speechHudGeneration += 1
+            return speechHudGeneration
+        }
+        if speaking {
+            send(.speechActive(true))
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard let self else { return }
+            let current = self.withLock { self.speechHudGeneration }
+            if current == generation { self.send(.speechActive(false)) }
+        }
+    }
+
     private func handleVoiceEvent(_ event: VoicePipelineEvent) {
         switch event {
         case .activity(let speaking):
+            noteSpeechActivity(speaking)
             if speaking {
                 // Not for every word said in the room.
                 if voiceSettings.activation != .wakePhrase || withLock({ awakeUntilMs }) > uptimeMs() { prefetchTree() }

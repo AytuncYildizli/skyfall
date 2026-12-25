@@ -15,6 +15,8 @@ public struct SessionSnapshot: Sendable {
     public var awaitsPhrase = false
     /// Latest `inputLevel` value.
     public var inputLevel: Double = 0
+    /// True while speech is being captured, and briefly until its transcript lands.
+    public var speechActive = false
     /// Latest partial transcript (live speech).
     public var transcript: String = ""
 
@@ -101,6 +103,8 @@ public struct SessionSnapshot: Sendable {
             awaitsPhrase = awaits
         case let .inputLevel(level):
             inputLevel = level
+        case let .speechActive(active):
+            speechActive = active
         case let .transcriptPartial(text):
             transcript = text
         case .transcriptFinal:

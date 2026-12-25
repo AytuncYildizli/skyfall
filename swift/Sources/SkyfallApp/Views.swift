@@ -117,7 +117,7 @@ public struct SkyfallBarView: View {
     var isExpanded: Bool {
         // On but not listening yet: starting. Folding for that moment would
         // only flicker.
-        typing || snapshot.isActive() || snapshot.state == .listening || snapshot.micEnabled
+        typing || snapshot.isActive() || snapshot.speechActive
             || snapshot.policy.actsEverywhere
     }
 
