@@ -53,7 +53,7 @@ import Testing
         let listing = agentListing(app: "A", window: "W", reading: reading, isLoading: true)
         #expect(listing.count < 13_000)
         #expect(listing.contains("more lines. Call look with `find`"))
-        #expect(listing.contains("more than Skyfall read"))
+        #expect(listing.contains("more than Yondu read"))
         #expect(listing.contains("still loading"))
         let endless = agentListing(
             app: "A", window: nil, reading: WindowReading(items: [.text(String(repeating: "x", count: 15_000))])

@@ -38,11 +38,11 @@ public struct AgentLimits: Codable, Equatable, Sendable {
     }
 
     static let endedMessage =
-        "The time the person gave this agent has ended. They can change that in Skyfall, Settings \u{203A} Agents."
+        "The time the person gave this agent has ended. They can change that in Yondu, Settings \u{203A} Agents."
 
     /// Does not say which app it was: the agent may not know what is in front.
     var appRefusal: String {
-        "The person has not given this agent that app (Skyfall, Settings \u{203A} Agents). It may use "
+        "The person has not given this agent that app (Yondu, Settings \u{203A} Agents). It may use "
             + (appNames.isEmpty ? "no apps." : "only: \(appNames.joined(separator: ", ")).")
     }
 }

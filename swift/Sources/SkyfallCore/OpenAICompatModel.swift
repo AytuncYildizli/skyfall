@@ -362,7 +362,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
     ) throws -> ModelDecision {
         let validIDs = prepared.candidates.map { $0.id }
         let system = """
-            You are Skyfall, a macOS accessibility UI selector.
+            You are Yondu, a macOS accessibility UI selector.
             The user request may be in Turkish or English; UI labels may be in English or Turkish.
             Given a list of UI elements formatted as "<id> <role> \"<label>\"" and a user request, pick the single element ID that directly performs the request, or "none" if no element matches.
             Reply ONLY with compact JSON: {"id":"<id or none>","confidence":0.95}
@@ -389,7 +389,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         lock.unlock()
 
         let system = """
-            You are Skyfall's action router for macOS. The user request may be in Turkish or English. Classify the user request into exactly one route:
+            You are Yondu's action router for macOS. The user request may be in Turkish or English. Classify the user request into exactly one route:
             - click: click a visible UI element on screen
             - press: press a keyboard shortcut or key
             - type: type text into a field
@@ -429,7 +429,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         let validIDs = prepared.candidates.map { $0.id }
 
         let system = """
-            You are Skyfall, a macOS action router and accessibility UI selector.
+            You are Yondu, a macOS action router and accessibility UI selector.
             The user request may be in Turkish or English; UI labels may be in English or Turkish.
             Classify the user request into one route: click, press, type, scroll, open, answer, decline, or ask.
             - click: click a visible UI element on screen (also pick its single element ID from Elements, or "none" if no element matches)
@@ -509,7 +509,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
     public func generate(_ prompt: String, maxTokens: Int, progress: ReplyProgress?) throws -> String {
         let (system, user) = OpenAICompatParser.splitGemmaTurns(prompt)
         let (text, _) = try chat(
-            system: (system ?? "You are Skyfall, a concise macOS assistant. Follow the instructions exactly and reply with no extra commentary.")
+            system: (system ?? "You are Yondu, a concise macOS assistant. Follow the instructions exactly and reply with no extra commentary.")
                 + " Always reply in the same language the user used (Turkish if Turkish, English if English).",
             user: user,
             maxTokens: max(16, maxTokens),
@@ -526,7 +526,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
 
     public func answer(image: URL, question: String, progress: ReplyProgress?) throws -> AnswerResult {
         let (text, ms) = try chat(
-            system: "You are Skyfall, a concise macOS screen assistant. Answer the user's question directly based on the screenshot. Always reply in the same language the user used (Turkish if Turkish, English if English).",
+            system: "You are Yondu, a concise macOS screen assistant. Answer the user's question directly based on the screenshot. Always reply in the same language the user used (Turkish if Turkish, English if English).",
             user: question,
             maxTokens: Int(ANSWER_MAX_OUTPUT_TOKENS),
             image: image.resolvingSymlinksInPath(),

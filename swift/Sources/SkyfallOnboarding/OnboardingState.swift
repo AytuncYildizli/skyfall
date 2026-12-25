@@ -30,7 +30,7 @@ public enum OnboardingStep: Int, CaseIterable, Identifiable, Sendable {
     /// The step's one-line purpose (the rail's caption).
     public var caption: String {
         switch self {
-        case .welcome: return "What Skyfall is"
+        case .welcome: return "What Yondu is"
         case .download: return "Choose models"
         case .prepare: return "Warm it up"
         case .permissions: return "Grant access"

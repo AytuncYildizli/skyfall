@@ -34,6 +34,29 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
     }
 }
 
+/// What Yondu does when a whistle in a band is heard.
+public enum WhistleAction: String, Codable, CaseIterable, Sendable {
+    /// Wake and listen for the next voice command.
+    case wake
+    /// Confirm the pending action (same rules as a spoken "yes").
+    case confirm
+    /// Stop or cancel the current action.
+    case stop
+    /// Submit the band's custom command text as a request.
+    case command
+    case none
+
+    public var title: String {
+        switch self {
+        case .wake: return "Wake / listen"
+        case .confirm: return "Confirm"
+        case .stop: return "Stop"
+        case .command: return "Run command"
+        case .none: return "Do nothing"
+        }
+    }
+}
+
 public struct VoiceSettings {
     public static let activationKey = "skyfall.voiceActivation"
     public static let engineKey = "skyfall.voiceEngine"
@@ -106,6 +129,32 @@ public struct VoiceSettings {
         get { defaults.object(forKey: Self.whistleTriggerKey) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Self.whistleTriggerKey) }
     }
+
+    /// What a whistle in one pitch band does.
+    public func whistleAction(for band: WhistleBand) -> WhistleAction {
+        let fallback: WhistleAction = switch band {
+        case .low: .stop
+        case .mid: .wake
+        case .high: .confirm
+        }
+        return defaults.string(forKey: Self.whistleActionKey(band)).flatMap(WhistleAction.init(rawValue:)) ?? fallback
+    }
+
+    public func setWhistleAction(_ action: WhistleAction, for band: WhistleBand) {
+        defaults.set(action.rawValue, forKey: Self.whistleActionKey(band))
+    }
+
+    /// The request submitted when the band's action is `.command`.
+    public func whistleCommand(for band: WhistleBand) -> String {
+        defaults.string(forKey: Self.whistleCommandKey(band)) ?? ""
+    }
+
+    public func setWhistleCommand(_ command: String, for band: WhistleBand) {
+        defaults.set(command, forKey: Self.whistleCommandKey(band))
+    }
+
+    static func whistleActionKey(_ band: WhistleBand) -> String { "skyfall.whistle.\(band.rawValue).action" }
+    static func whistleCommandKey(_ band: WhistleBand) -> String { "skyfall.whistle.\(band.rawValue).command" }
 
     /// The UID of the microphone to use; nil follows the Sound settings.
     public var inputDevice: String? {

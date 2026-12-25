@@ -107,8 +107,8 @@ public final class Permissions: @unchecked Sendable {
     /// and does not list an app before it is added.
     static func accessibilitySteps(isSplit: Bool = AccessibilityAccess.isSplit) -> String {
         isSplit
-            ? "In System & App Protection Override, click + and choose Skyfall. If macOS asks how much access to give, choose Override System Protections. Then click OK next to every item and Allow. Access to only some apps is not enough."
-            : "macOS lists this as Device Control and Data Access. Turn on Skyfall there. If it is missing, click + and add Skyfall.app; if it is on but not detected, remove it with − and add it again."
+            ? "In System & App Protection Override, click + and choose Yondu. If macOS asks how much access to give, choose Override System Protections. Then click OK next to every item and Allow. Access to only some apps is not enough."
+            : "macOS lists this as Device Control and Data Access. Turn on Yondu there. If it is missing, click + and add Yondu.app; if it is on but not detected, remove it with − and add it again."
     }
 
     public func openAccessibilitySettings() {

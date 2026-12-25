@@ -230,7 +230,7 @@ public func pointerDecision(
     case .click where control.pid != frontPid && frontPid > 0:
         decision.element = nil
         decision.actions = [.decline(
-            reason: "That is in \(control.appName). Skyfall clicks only in the app in front."
+            reason: "That is in \(control.appName). Yondu clicks only in the app in front."
         )]
     case .click where !element.enabled:
         decision.actions = [.decline(reason: control.spokenDescription)]

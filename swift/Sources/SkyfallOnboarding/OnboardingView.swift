@@ -192,7 +192,7 @@ public struct OnboardingRootView: View {
                     .interpolation(.high)
                     .frame(width: 22, height: 22)
                     .accessibilityHidden(true)
-                Text("Skyfall")
+                Text("Yondu")
                     .font(.system(size: 15, weight: .semibold))
             }
             .padding(.horizontal, 10)
@@ -336,7 +336,7 @@ public struct OnboardingRootView: View {
                     .frame(width: 64, height: 64)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to Skyfall")
+                    Text("Welcome to Yondu")
                         .font(.system(size: 24, weight: .bold))
                         .accessibilityAddTraits(.isHeader)
                     Text("Your local-first computer-use agent")
@@ -344,7 +344,7 @@ public struct OnboardingRootView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text("Ask for something by voice or text. Skyfall reads the screen, works out what you want with models installed on this Mac, and shows you the action it would take.")
+            Text("Ask for something by voice or text. Yondu reads the screen, works out what you want with models installed on this Mac, and shows you the action it would take.")
                 .font(.system(size: 13))
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 16) {
@@ -372,7 +372,7 @@ public struct OnboardingRootView: View {
                     .accessibilityAddTraits(.isHeader)
                 voiceChoice(
                     title: "Parakeet",
-                    detail: "Recommended · best result in Skyfall’s voice benchmark · \(voiceDownloadSize)",
+                    detail: "Recommended · best result in Yondu’s voice benchmark · \(voiceDownloadSize)",
                     selected: state.includeVoice && state.voiceEngine == .parakeet
                 ) {
                     state.setIncludeVoice(true)

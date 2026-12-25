@@ -252,7 +252,7 @@ public func agentListing(
     if let window { out.append("Window: \(window)") }
     if isLoading { out.append("The page is still loading: this may be the old page or a part of the new one.") }
     let all = listingLines(reading.items, frame: frame, id: id)
-    let partial = "The window has more than Skyfall read. Scroll or open a part of it to see the rest."
+    let partial = "The window has more than Yondu read. Scroll or open a part of it to see the rest."
     if let find = find?.trimmingCharacters(in: .whitespacesAndNewlines), !find.isEmpty {
         let found = lines(all, about: find)
         out.append(found.isEmpty

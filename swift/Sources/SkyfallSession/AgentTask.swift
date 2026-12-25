@@ -177,12 +177,12 @@ final class AgentTask: @unchecked Sendable {
             if !performed.isEmpty, changed == false { parts.append("Nothing on the screen changed.") }
             if !performed.isEmpty, case .drag? = plan.last {
                 parts.append(
-                    "The mouse moved along the lines. Skyfall cannot tell whether the app drew them: that needs a pen "
+                    "The mouse moved along the lines. Yondu cannot tell whether the app drew them: that needs a pen "
                         + "chosen in an open drawing toolbar. A `screenshot` shows it, if pictures are allowed."
                 )
             }
             if let said, !said.isEmpty { parts.append(said) }
-            if shownOnly { parts.append("Skyfall showed the step to the person and did not do it.") }
+            if shownOnly { parts.append("Yondu showed the step to the person and did not do it.") }
             if response == .failed || (response == .cancelled && said == nil) {
                 parts.append("Not finished: \(status ?? "stopped").")
             }
@@ -218,7 +218,7 @@ private let promptNotice = """
 extension RealSession {
     /// Answer one call of a coding agent.
     public func answer(_ call: AgentCall, settings: AgentSettings) async -> AgentReply {
-        guard settings.isOn else { return AgentReply("Coding agents are turned off in Skyfall.", isError: true) }
+        guard settings.isOn else { return AgentReply("Coding agents are turned off in Yondu.", isError: true) }
         let memory = agentMemories.memory(of: call.session)
         let limits = settings.limits(for: call.client)
         if limits.hasEnded(), call.tool != .connect, call.tool != .stop {
@@ -238,14 +238,14 @@ extension RealSession {
         case .screenshot:
             guard settings.takesPictures else {
                 return AgentReply(
-                    "Pictures are turned off. The person can turn them on in Skyfall, Settings \u{203A} Agents.", isError: true
+                    "Pictures are turned off. The person can turn them on in Yondu, Settings \u{203A} Agents.", isError: true
                 )
             }
             return await picture(of: call.app, limits: limits)
         case .click, .type, .press, .scroll, .drag, .open:
             guard settings.access == .act, !limits.readsOnly else {
                 return AgentReply(
-                    "The person lets \(limits.readsOnly ? "this agent" : "coding agents") read the screen only (Skyfall, Settings \u{203A} Agents).", isError: true
+                    "The person lets \(limits.readsOnly ? "this agent" : "coding agents") read the screen only (Yondu, Settings \u{203A} Agents).", isError: true
                 )
             }
             guard !isSystemPromptShowing() else { return AgentReply(promptNotice, isError: true) }
@@ -266,7 +266,7 @@ extension RealSession {
         await withTaskCancellationHandler {
             if !submit(agent) {
                 agent.end(with: AgentReply(
-                    "Skyfall is busy with another request. Try again when it has finished.", isError: true
+                    "Yondu is busy with another request. Try again when it has finished.", isError: true
                 ))
             }
             if agent.stopped { stopAgentTask(agent) }
@@ -427,7 +427,7 @@ extension RealSession {
         let bundleId = NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier
         guard !SystemPrompts.owns(bundleId: bundleId, name: target.appName) else { throw Refusal(promptNotice) }
         guard !keepsSecrets(name: target.appName, bundleId: bundleId) else {
-            throw Refusal("\(target.appName) holds passwords. Skyfall does not read it for agents.")
+            throw Refusal("\(target.appName) holds passwords. Yondu does not read it for agents.")
         }
         guard limits.permits(bundleId: bundleIdentifier(pid: target.pid)) else { throw Refusal(limits.appRefusal) }
         return target
@@ -441,7 +441,7 @@ extension RealSession {
             return AgentReply((error as? Refusal)?.text ?? "\(error)", isError: true)
         }
         guard CGPreflightScreenCaptureAccess() else {
-            return AgentReply("Skyfall has no Screen Recording permission. The person can give it in System Settings.", isError: true)
+            return AgentReply("Yondu has no Screen Recording permission. The person can give it in System Settings.", isError: true)
         }
         guard let picture = await windowPicture(pid: target.pid) else {
             return AgentReply("\(target.appName) shows no window.", isError: true)
@@ -460,7 +460,7 @@ extension RealSession {
             return AgentReply((error as? Refusal)?.text ?? "\(error)", isError: true)
         }
         guard let screen = await readWindow(target) else {
-            return AgentReply("Skyfall could not read \(target.appName).", isError: true)
+            return AgentReply("Yondu could not read \(target.appName).", isError: true)
         }
         // The title of a page that arrived in the meantime.
         let window = targetOverride == nil ? TargetReader.windowTitle(pid: target.pid) : target.location

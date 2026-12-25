@@ -327,7 +327,7 @@ struct CursorSections: View {
             }
             .frame(height: 196)
         }
-        Section("While Skyfall works") {
+        Section("While Yondu works") {
             HStack(spacing: 0) {
                 CursorTile(look: look, words: CursorWords(tag: "Clicking")) {
                     RoundedRectangle(cornerRadius: 5).fill(.quaternary).frame(width: 54, height: 20)

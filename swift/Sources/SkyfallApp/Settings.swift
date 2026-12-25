@@ -513,9 +513,12 @@ private struct SettingsPane: View {
             Toggle("Voice input", isOn: $micEnabled)
             Toggle(isOn: $whistleTrigger) {
                 Text("Islıkla Tetikle / Whistle Trigger")
-                Text("Whistle (1–3.2 kHz) to wake Yondu or stop an active action.")
+                Text("Whistle (1–3.2 kHz). Each pitch band can do something different.")
             }
             .disabled(!micEnabled)
+            if whistleTrigger && micEnabled {
+                WhistleBandRows()
+            }
             MicrophoneRows(store: store, onChange: onInputDeviceChange)
         }
         ListeningSections(
@@ -800,7 +803,7 @@ private struct ModelsSections: View {
     }
 
     private func title(_ package: ModelPackage) -> String {
-        package.kind == .language ? "Gemma 4 E2B Skyfall" : "Parakeet"
+        package.kind == .language ? "Gemma 4 E2B Yondu" : "Parakeet"
     }
 
     private func size(_ bytes: Int64) -> String {
@@ -891,5 +894,43 @@ private struct OpenAICompatEndpointSection: View {
         APIKeyStore.delete()
         UserDefaults.standard.removeObject(forKey: "skyfall.apiKey")
         keyStatus = "Key removed from Keychain."
+    }
+}
+
+/// Per-band whistle actions: Pes < 1.55 kHz, Orta 1.55–2.15 kHz, Tiz > 2.15 kHz.
+private struct WhistleBandRows: View {
+    @State private var actions: [WhistleBand: WhistleAction] = Dictionary(
+        uniqueKeysWithValues: WhistleBand.allCases.map { ($0, VoiceSettings().whistleAction(for: $0)) }
+    )
+    @State private var commands: [WhistleBand: String] = Dictionary(
+        uniqueKeysWithValues: WhistleBand.allCases.map { ($0, VoiceSettings().whistleCommand(for: $0)) }
+    )
+
+    private func label(_ band: WhistleBand) -> String {
+        switch band {
+        case .low: return "Pes · Low < 1.55 kHz"
+        case .mid: return "Orta · Mid 1.55–2.15 kHz"
+        case .high: return "Tiz · High > 2.15 kHz"
+        }
+    }
+
+    var body: some View {
+        ForEach(WhistleBand.allCases, id: \.self) { band in
+            Picker(label(band), selection: Binding(
+                get: { actions[band] ?? .none },
+                set: { actions[band] = $0; VoiceSettings().setWhistleAction($0, for: band) }
+            )) {
+                ForEach(WhistleAction.allCases, id: \.self) { action in
+                    Text(action.title).tag(action)
+                }
+            }
+            .pickerStyle(.menu)
+            if actions[band] == .command {
+                TextField("Command, e.g. Safari'yi aç", text: Binding(
+                    get: { commands[band] ?? "" },
+                    set: { commands[band] = $0; VoiceSettings().setWhistleCommand($0, for: band) }
+                ))
+            }
+        }
     }
 }

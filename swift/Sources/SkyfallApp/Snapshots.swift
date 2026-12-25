@@ -179,7 +179,7 @@ enum Snapshots {
         var doubtSnapshot = modelSnapshot
         doubtSnapshot.apply(.requestedBy("Claude Code"))
         var doubtful = ConfirmationDetails(action: "Click", target: "\u{201C}Proceed\u{201D}", app: "Safari")
-        doubtful.doubt = "Skyfall is not sure this step is harmless. It may spend, send, delete or change something."
+        doubtful.doubt = "Yondu is not sure this step is harmless. It may spend, send, delete or change something."
         doubtSnapshot.apply(.confirmDetails(doubtful))
         doubtSnapshot.apply(.confirmRequest)
         try renderInWindow(

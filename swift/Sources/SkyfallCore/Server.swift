@@ -175,7 +175,7 @@ public func plan(task: String, providedImage: URL?, endpoint: String, model: Str
         ("max_tokens", .int(120)),
         ("messages", .array([
             .object([
-                ("content", .string("You are Skyfall, a local computer-use planner. Inspect the attached screenshot and plan only the next useful actions for the user's task. Reply with one action per line, using exactly this grammar: click X Y | type TEXT | press KEY | scroll up|down [COUNT] | done. Click coordinates use a 0-1000 grid over the image. Keep the plan short. Never claim an action was performed. Do not include markdown or commentary.")),
+                ("content", .string("You are Yondu, a local computer-use planner. Inspect the attached screenshot and plan only the next useful actions for the user's task. Reply with one action per line, using exactly this grammar: click X Y | type TEXT | press KEY | scroll up|down [COUNT] | done. Click coordinates use a 0-1000 grid over the image. Keep the plan short. Never claim an action was performed. Do not include markdown or commentary.")),
                 ("role", .string("system")),
             ]),
             .object([

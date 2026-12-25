@@ -916,12 +916,36 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// or without taking the Mac's own sound out.
     public func speakRepliesChanged() { inputDeviceChanged() }
 
-    private func handleWhistleTrigger() {
-        if let active = withLock({ request }) {
+    /// Runs the action configured for the whistle's pitch band.
+    public func handleWhistle(_ event: WhistleEvent) {
+        let settings = voiceSettings
+        switch settings.whistleAction(for: event.band) {
+        case .wake:
+            wakeFromWhistle()
+        case .stop:
             send(.statusText("Whistle → stopped"))
-            stop(active)
-            return
+            globalStop()
+        case .confirm:
+            let pending = withLock({ request })?.withLock({ $0.pendingConfirm }) ?? false
+            if !pending {
+                send(.statusText("Whistle → nothing to confirm"))
+            } else {
+                _ = confirmPendingRequestByVoice()
+            }
+        case .command:
+            let text = settings.whistleCommand(for: event.band).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                send(.statusText("Whistle → no command set"))
+                return
+            }
+            send(.statusText("Whistle → \(text)"))
+            submitRequest(text)
+        case .none:
+            break
         }
+    }
+
+    private func wakeFromWhistle() {
         if voiceSettings.activation == .wakePhrase {
             let awakeMs = max(voiceSettings.staysAwakeSeconds * 1000, 15_000)
             stayAwake(forMs: awakeMs)
@@ -1406,13 +1430,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let now = uptimeMs()
         let holdBlocked = voiceSettings.holdToTalk && !withLock({ holdToTalkPressed })
         let pointer = pointerNow()
-        let (feeder, whistled) = withLock { () -> (VoiceAudioFeeder?, Bool) in
+        let (feeder, whistled) = withLock { () -> (VoiceAudioFeeder?, WhistleEvent?) in
             if let pointer { pointerTrail.note(pointer, atMs: now) }
             if now - lastLevelMs >= 33 {
                 lastLevelMs = now
                 send(.inputLevel(holdBlocked ? 0 : rms))
             }
-            let detected = voiceSettings.whistleTrigger && whistleDetector.process(samples)
+            let detected = voiceSettings.whistleTrigger ? whistleDetector.detect(samples) : nil
             guard voiceFeeder != nil else { return (nil, detected) }
             if holdBlocked { return (nil, detected) }
             if timeline == nil {
@@ -1421,8 +1445,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             audioSamplesProcessed += samples.count
             return (voiceFeeder, detected)
         }
-        if whistled {
-            handleWhistleTrigger()
+        if let whistled {
+            handleWhistle(whistled)
         }
         feeder?.feed(samples)
     }
@@ -2251,7 +2275,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if agent.limits.hasEnded() { return AgentLimits.endedMessage }
         guard let app = permissionApp(for: action, expectedName: appName, expectedPid: pid) else { return nil }
         if isOffLimitsForAgents(name: app.name, bundleId: app.bundleId) {
-            return "Coding agents can\u{2019}t use \(app.name) through Skyfall."
+            return "Coding agents can\u{2019}t use \(app.name) through Yondu."
         }
         return agent.limits.permits(bundleId: app.bundleId) ? nil : agent.limits.appRefusal
     }
@@ -2277,9 +2301,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         ) else { return nil }
         guard let model = await readyModel(),
             let score = try? modelWork.withLock({ try secondOpinion(context, model: model) })
-        else { return "Skyfall\u{2019}s second opinion on this step is not available, so it asks you." }
+        else { return "Yondu\u{2019}s second opinion on this step is not available, so it asks you." }
         return score >= SECOND_OPINION_THRESHOLD
-            ? "Skyfall is not sure this step is harmless. It may spend, send, delete or change something." : nil
+            ? "Yondu is not sure this step is harmless. It may spend, send, delete or change something." : nil
     }
 
     func agentTarget() async -> TargetInfo {
@@ -2770,7 +2794,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// The message when the tap cannot be installed.
     static let liveTapUnavailableMessage =
-        "Skyfall can't click or type yet: it needs Input Monitoring (System Settings › Privacy & Security) to notice when you take over."
+        "Yondu can't click or type yet: it needs Input Monitoring (System Settings › Privacy & Security) to notice when you take over."
 
     /// Without the tap "all apps" cannot hold: go back to asking, and say why.
     private func refuseAlways() {
@@ -3212,7 +3236,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     static func blockedMessage(_ name: String) -> String {
-        "Skyfall is set to never act in \(name). You can change that in Settings › Actions."
+        "Yondu is set to never act in \(name). You can change that in Settings › Actions."
     }
 
     private func isAllowed(_ app: AppPermissionRequest, active: ActiveRequest) -> Bool {
