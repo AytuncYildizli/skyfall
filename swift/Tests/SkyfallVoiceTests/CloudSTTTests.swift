@@ -100,6 +100,13 @@ import Testing
         #expect(closed[0].samples.count <= (300 + 800 + 500) * 16)
     }
 
+    @Test func speechFromTheFirstSampleIsHeard() {
+        var segmenter = UtteranceSegmenter()
+        var closed = segmenter.accept(tone(ms: 800))
+        closed += segmenter.accept(silence(ms: 600))
+        #expect(closed.count == 1)
+    }
+
     @Test func flushClosesSpeechInProgress() {
         var segmenter = UtteranceSegmenter()
         _ = segmenter.accept(silence(ms: 500))

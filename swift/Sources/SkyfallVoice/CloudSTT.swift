@@ -270,7 +270,9 @@ public struct UtteranceSegmenter: Sendable {
         for sample in slice { sum += sample * sample }
         let level = (sum / Float(slice.count)).squareRoot()
         if background == .infinity {
-            if level > 0 { background = level }
+            // The mic may open while the person is already talking: a loud
+            // first slice must not become the background.
+            if level > 0 { background = min(level, Self.floor) }
         } else if level > 0, !inSpeech, candidate.isEmpty {
             background = level < background ? background + (level - background) * 0.3 : background * 1.003
         }
