@@ -100,6 +100,15 @@ private func turkishNamedWindowCommand(_ lowered: String) -> InstantParse? {
         (" küçült", "cmd+m"),
         (" kucult", "cmd+m"),
     ]
+    for prefix in ["hide ", "minimize "] {
+        guard folded.hasPrefix(prefix) else { continue }
+        let name = String(lowered.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        let foldedName = foldTurkish(name)
+        if name.isEmpty || ["window", "the window", "app", "the app"].contains(foldedName) { continue }
+        let key = prefix == "hide " ? "cmd+h" : "cmd+m"
+        guard let combo = KeyCombo(machine: key) else { return nil }
+        return .compound([.open(names: [name]), .press(combo)])
+    }
     for (suffix, key) in verbs where folded.hasSuffix(foldTurkish(suffix)) {
         let name = String(lowered.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
         let foldedName = foldTurkish(name)
@@ -343,8 +352,12 @@ private func parseTurkishCommand(_ lowered: String) -> Command? {
         if let combo = KeyCombo(machine: "cmd+h") { return .press(combo) }
     case "kucult", "pencereyi kucult", "simge durumuna kucult":
         if let combo = KeyCombo(machine: "cmd+m") { return .press(combo) }
-    case "tam ekran", "tam ekran yap":
+    case "tam ekran", "tam ekran yap", "fullscreen", "full screen", "enter fullscreen", "enter full screen":
         if let combo = KeyCombo(machine: "ctrl+cmd+f") { return .press(combo) }
+    case "hide", "hide window", "hide the window", "hide app", "hide the app":
+        if let combo = KeyCombo(machine: "cmd+h") { return .press(combo) }
+    case "minimize", "minimize window", "minimize the window":
+        if let combo = KeyCombo(machine: "cmd+m") { return .press(combo) }
     default: break
     }
     // "<app> kapat" / "<app> çık" -> quit named app.
