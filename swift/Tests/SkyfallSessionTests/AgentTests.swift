@@ -156,8 +156,20 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
     func names() {
         #expect(AgentCall.shownName(" Claude Code ") == "Claude Code")
         #expect(AgentCall.shownName("a\u{202E}b\nc") == "abc")
+        #expect(AgentCall.shownName("a\u{2028}b\u{2029}c") == "abc")
         #expect(AgentCall.shownName("") == "A coding agent")
         #expect(AgentCall.shownName(String(repeating: "x", count: 99)).count == 32)
+    }
+
+    @Test("Running out of files for a moment does not end the server; closing its socket does")
+    func acceptErrors() {
+        for error in [EMFILE, ENFILE, ENOBUFS, ENOMEM] {
+            #expect((AgentServer.acceptRetry(after: error) ?? 0) > 0)
+        }
+        #expect(AgentServer.acceptRetry(after: EINTR) == 0)
+        #expect(AgentServer.acceptRetry(after: ECONNABORTED) == 0)
+        #expect(AgentServer.acceptRetry(after: EBADF) == nil)
+        #expect(AgentServer.acceptRetry(after: EINVAL) == nil)
     }
 }
 
@@ -857,6 +869,7 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
 
     @Test("Apps an agent must not work", arguments: [
         ("System Settings", "com.apple.systempreferences"), ("iTerm2", "com.googlecode.iterm2"),
+        ("ターミナル", "com.apple.Terminal"),
         ("Passwords", "com.apple.Passwords"), ("1Password", "com.1password.1password"),
         ("Shortcuts", "com.apple.shortcuts"), ("UserNotificationCenter", "com.apple.UserNotificationCenter"), ("Ghostty", "com.mitchellh.ghostty"),
     ])

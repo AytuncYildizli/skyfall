@@ -20,9 +20,16 @@ public enum MicError: Error {
     case noInputFormat
 }
 
-final class MicSource: @unchecked Sendable {
-    private var engine = AVAudioEngine()
+/// What the session needs of a microphone; tests put their own in its place.
+protocol Microphone: AnyObject, Sendable {
     /// 16 kHz mono float samples, plus the chunk's RMS level.
+    var onChunk: (([Float], Double) -> Void)? { get set }
+    func start() throws
+    func stop()
+}
+
+final class MicSource: Microphone, @unchecked Sendable {
+    private var engine = AVAudioEngine()
     var onChunk: (([Float], Double) -> Void)?
     private var observer: NSObjectProtocol?
     private let restarts = DispatchQueue(label: "skyfall.mic.restart")

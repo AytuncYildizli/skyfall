@@ -37,7 +37,7 @@ public func normalizeText(_ text: String) -> String {
         let word = words[index]
         if let digit = NUMBER_WORDS[word] {
             // Compound tens: "twenty one" → "21".
-            if Int(word) != nil && index + 1 < words.count,
+            if index + 1 < words.count,
                let next = NUMBER_WORDS[words[index + 1]],
                digit == "20" || digit == "30" || digit == "40" || digit == "50"
                    || digit == "60" || digit == "70" || digit == "80" || digit == "90",

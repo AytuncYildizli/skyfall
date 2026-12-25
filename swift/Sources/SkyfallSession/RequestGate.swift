@@ -75,13 +75,16 @@ enum RequestGate {
 
     /// "Right" said as an acknowledgement: its own sentence, closed by
     /// punctuation or the end of the text. Returns the text after it, or nil
-    /// when "right" is part of a command ("right click", "right arrow").
+    /// when "right" is part of a command ("right click", "right-click",
+    /// "right arrow").
     static func acknowledgedRight(_ text: String) -> Substring? {
         let trimmed = text.drop(while: { $0.isWhitespace || $0.isPunctuation })
         guard trimmed.lowercased().hasPrefix("right") else { return nil }
         let after = trimmed.dropFirst(5)
         if after.isEmpty { return after }
         guard let next = after.first, next.isPunctuation else { return nil }
+        // A hyphen that a letter follows joins two words; it closes nothing.
+        if "-\u{2010}\u{2011}".contains(next), after.dropFirst().first?.isLetter == true { return nil }
         return after.drop(while: { $0.isWhitespace || $0.isPunctuation })
     }
 
@@ -170,9 +173,10 @@ enum RequestGate {
     private static let stopPhrases = SkyfallVoice.STOP_WORDS.map { [$0] }
         + [["abort"], ["hold", "on"], ["never", "mind"], ["nevermind"], ["forget", "it"]]
     /// What may stand around them and change nothing: "No, stop it please."
-    private static let aroundStop: Set<String> = [
-        "it", "that", "this", "please", "now", "right", "there", "no", "oh", "okay", "ok", "hey", "just", "skyfall",
-    ]
+    /// As tokens: "oh" is also a digit, and becomes "0".
+    private static let aroundStop = Set(
+        tokens("it that this please now right there no oh okay ok hey just skyfall")
+    )
 
     /// A call to stop: a stop phrase and nothing that asks for anything else,
     /// so "stop the music" and "don't stop" are none. The recognizer writes

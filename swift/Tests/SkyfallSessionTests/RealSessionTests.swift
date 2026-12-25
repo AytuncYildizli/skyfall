@@ -726,6 +726,22 @@ final class FakeModel: Model, @unchecked Sendable {
         #expect(elapsed < 650, "released after \(Int(elapsed)) ms; the remaining window was ~200 ms")
     }
 
+    @Test("The timeline keeps what was said only when that is turned on")
+    func timelineText() {
+        let timeline = UtteranceTimeline()
+        timeline.noteFinal(at: uptimeMs(), decodeMs: 1, text: "Type my secret plan", textEnabled: false)
+        timeline.noteDecision(
+            requestText: "type my secret plan", stage: "grammar", plan: [.type(text: "my secret plan")]
+        )
+        let line = JSON.stringify(timeline.makeRecord(textEnabled: false).jsonValue)
+        #expect(!line.contains("secret"))
+        #expect(line.contains("grammar"))
+
+        let full = timeline.makeRecord(textEnabled: true)
+        #expect(full.requestText == "type my secret plan")
+        #expect(full.decisionPlan == [.type(text: "my secret plan")])
+    }
+
     @Test("A fragment held after the audio feed ended goes through at once")
     func fragmentAfterEndOfAudio() async throws {
         // The feed ended: nothing can join the fragment, so it does not wait
@@ -803,6 +819,9 @@ final class FakeModel: Model, @unchecked Sendable {
         // "right" opening a command is a command word; "Right." as its own
         // sentence is an acknowledgement.
         #expect(RequestGate.stripPreamble("Right click the file") == "Right click the file")
+        #expect(RequestGate.stripPreamble("Right-click the file") == "Right-click the file")
+        #expect(RequestGate.stripPreamble("Okay, right-click the file") == "right-click the file")
+        #expect(RequestGate.stripPreamble("Right\u{2014}open Safari") == "open Safari")
         #expect(RequestGate.stripPreamble("Okay, right arrow") == "right arrow")
         #expect(!RequestGate.isFiller("right arrow"))
         #expect(RequestGate.isFiller("Right."))

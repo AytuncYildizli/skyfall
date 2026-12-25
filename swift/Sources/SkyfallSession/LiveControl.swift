@@ -128,7 +128,8 @@ public final class ActionLog: @unchecked Sendable {
             defer { try? handle.close() }
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
-        } else {
+        } else if !FileManager.default.fileExists(atPath: fileURL.path) {
+            // Never over a file that cannot be opened now: it is the history.
             try? data.write(to: fileURL, options: .atomic)
         }
     }

@@ -387,9 +387,10 @@ public final class UnifiedVoiceSession {
     private func enqueueParakeetFinal(_ samples: [Float]) {
         guard !samples.isEmpty, let engine = parakeetEngine else { return }
         let previous = decodeTail
+        let generation = feeder.currentGeneration
         decodeTail = Task { [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self, self.isCurrent(generation) else { return }
             let started = uptimeMs()
             let text: String
             do {
@@ -400,9 +401,15 @@ public final class UnifiedVoiceSession {
                 return
             }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
+            guard !trimmed.isEmpty, self.isCurrent(generation) else { return }
             self.emit(.final(text: trimmed, decodeMs: uptimeMs() - started, startedAt: started))
         }
+    }
+
+    /// False once the session was reset or stopped. Canceling the last decode
+    /// ends neither the one it waits for nor the recognizer's work.
+    private func isCurrent(_ generation: Int) -> Bool {
+        started && generation == feeder.currentGeneration
     }
 
     private func flushParakeet() {
