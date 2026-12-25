@@ -109,6 +109,27 @@ public enum CloudSTTRequest {
     public static let boundary = "yondu-cloud-stt-boundary"
 
     /// A short hint so app names keep their spelling in either language.
+    /// True when the model repeated the prompt instead of transcribing speech.
+    /// Silence and room noise come back as the prompt's opening words.
+    public static func isPromptEcho(_ text: String, prompt: String?) -> Bool {
+        guard let prompt, !prompt.isEmpty else { return false }
+        let said = foldEcho(text)
+        guard said.count >= 8 else { return false }
+        let hint = foldEcho(prompt)
+        if hint.contains(said) { return true }
+        let opening = foldEcho("Türkçe ve İngilizce")
+        return said.hasPrefix(opening)
+    }
+
+    private static func foldEcho(_ text: String) -> String {
+        let folded = text.lowercased()
+            .replacingOccurrences(of: "\u{0307}", with: "")
+            .replacingOccurrences(of: "ı", with: "i")
+        return String(folded.filter { $0.isLetter || $0.isNumber || $0 == " " })
+            .split(separator: " ")
+            .joined(separator: " ")
+    }
+
     public static func prompt(appNames: [String], limit: Int = 40) -> String {
         let names = appNames
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -466,7 +487,10 @@ public final class CloudSTTEngine: @unchecked Sendable {
             do {
                 let text = try await self.transcribe(samples)
                 guard self.isCurrent(generation) else { return }
-                if !text.isEmpty { await self.onTranscript?(text) }
+                let prompt = self.withLock { self.config.prompt }
+                if !text.isEmpty, !CloudSTTRequest.isPromptEcho(text, prompt: prompt) {
+                    await self.onTranscript?(text)
+                }
             } catch {
                 guard self.isCurrent(generation) else { return }
                 await self.onError?(CloudSTTRequest.mapTransportError(error))

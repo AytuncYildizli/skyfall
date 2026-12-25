@@ -33,13 +33,14 @@ import Testing
         #expect(bar.isExpanded)
     }
 
-    @Test func turningTheMicrophoneOnDoesNotFoldTheBarMeanwhile() {
-        var starting = snapshot([.state(.micMuted)])
-        starting.micEnabled = true
-        #expect(SkyfallBarView(snapshot: starting).isExpanded)
-        // It did not start.
-        starting.apply(.state(.micMuted))
-        #expect(!SkyfallBarView(snapshot: starting).isExpanded)
+    @Test func anIdleMicrophoneLeavesTheBarFolded() {
+        var idle = snapshot([.state(.listening)])
+        idle.micEnabled = true
+        #expect(!SkyfallBarView(snapshot: idle).isExpanded)
+        idle.apply(.speechActive(true))
+        #expect(SkyfallBarView(snapshot: idle).isExpanded)
+        idle.apply(.speechActive(false))
+        #expect(!SkyfallBarView(snapshot: idle).isExpanded)
     }
 
     @Test func aRunningRequestKeepsTheStatusLine() {

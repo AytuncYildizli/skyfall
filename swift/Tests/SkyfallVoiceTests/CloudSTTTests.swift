@@ -290,6 +290,15 @@ import Testing
             #expect(resolvedBundle == expectedBundle, "Failed E2E for \(slug): transcript=\(transcript)")
         }
     }
+    @Test func promptEchoFromSilenceIsRecognized() {
+        let prompt = CloudSTTRequest.prompt(appNames: ["WhatsApp", "Safari"])
+        #expect(CloudSTTRequest.isPromptEcho("Türkçe ve İngilizce masaüstü komutları", prompt: prompt))
+        #expect(CloudSTTRequest.isPromptEcho("Türkçe ve İngilizce", prompt: prompt))
+        #expect(!CloudSTTRequest.isPromptEcho("WhatsApp açar mısın?", prompt: prompt))
+        #expect(!CloudSTTRequest.isPromptEcho("WhatsApp'ı aç.", prompt: prompt))
+        #expect(!CloudSTTRequest.isPromptEcho("yonda", prompt: prompt))
+    }
+
 }
 
 private final class TranscriptBox: @unchecked Sendable {

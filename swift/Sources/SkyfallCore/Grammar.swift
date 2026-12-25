@@ -247,8 +247,51 @@ private func stripTurkishAppWord(_ raw: String) -> String {
     return result
 }
 
+private func imperativeTurkish(_ folded: String) -> String {
+    var text = folded.trimmingCharacters(in: .whitespacesAndNewlines)
+    while let last = text.last, last == "?" || last == "!" {
+        text = String(text.dropLast()).trimmingCharacters(in: .whitespaces)
+    }
+    let questionTails = [
+        " misiniz", " musunuz", " misin", " musun",
+    ]
+    for tail in questionTails where text.hasSuffix(tail) {
+        text = String(text.dropLast(tail.count)).trimmingCharacters(in: .whitespaces)
+        break
+    }
+    let verbForms: [(String, String)] = [
+        (" acabilir", " ac"),
+        (" acsana", " ac"),
+        (" acar", " ac"),
+        (" kapatabilir", " kapat"),
+        (" kapatsana", " kapat"),
+        (" kapatir", " kapat"),
+        (" gecebilir", " gec"),
+        (" gecer", " gec"),
+        (" gosterebilir", " goster"),
+        (" gosterir", " goster"),
+    ]
+    for (form, verb) in verbForms where text.hasSuffix(form) {
+        text = String(text.dropLast(form.count)) + verb
+        break
+    }
+    return text
+}
+
+
+/// The app name in front of a Turkish verb. Polite questions rewrite the verb
+/// ("açar mısın" -> "aç"), so the name is the prefix of the same length.
+private func politeRest(_ lowered: String, folded: String, suffix: String) -> String {
+    let name = String(folded.dropLast(suffix.count))
+    if name.count <= lowered.count {
+        return String(lowered.prefix(name.count))
+    }
+    return String(lowered.dropLast(suffix.count))
+}
+
 private func parseTurkishCommand(_ lowered: String) -> Command? {
-    let folded = foldTurkish(lowered)
+    let source = foldTurkish(lowered)
+    let folded = imperativeTurkish(source)
     switch folded {
     case "dur", "durdur", "bekle": return .sessionControl(verb: "stop")
     case "iptal", "iptal et", "vazgec": return .sessionControl(verb: "cancel")
@@ -284,7 +327,7 @@ private func parseTurkishCommand(_ lowered: String) -> Command? {
     }
     // "<app> kapat" / "<app> çık" -> quit named app.
     for suffix in [" kapat", " cik", " çık"] where folded.hasSuffix(foldTurkish(suffix)) {
-        let rest = stripTurkishAppWord(String(lowered.dropLast(suffix.count)))
+        let rest = stripTurkishAppWord(politeRest(lowered, folded: folded, suffix: suffix))
         let foldedRest = foldTurkish(rest)
         if !rest.isEmpty,
            foldedRest != "sekme", foldedRest != "sekmeyi",
@@ -296,7 +339,7 @@ private func parseTurkishCommand(_ lowered: String) -> Command? {
     // "<app> aç" / "<app> geç" / "<app> odaklan" / "<app> göster" / "<app> başlat" -> .open(names:),
     // resolved against the installed app index by instantPlan so non-app phrases fall through to the model.
     for suffix in [" ac", " gec", " odaklan", " goster", " baslat", " getir"] where folded.hasSuffix(suffix) {
-        let rest = stripTurkishAppWord(String(lowered.dropLast(suffix.count)))
+        let rest = stripTurkishAppWord(politeRest(lowered, folded: folded, suffix: suffix))
         let foldedRest = foldTurkish(rest)
         guard !rest.isEmpty,
               foldedRest != "sekme",

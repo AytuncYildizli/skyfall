@@ -9,6 +9,7 @@ import Testing
     private func bar(listening: Bool) -> SkyfallBarView {
         var snapshot = SessionSnapshot()
         snapshot.state = listening ? .listening : .micMuted
+        snapshot.speechActive = listening
         return SkyfallBarView(snapshot: snapshot)
     }
 

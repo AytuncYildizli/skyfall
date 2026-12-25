@@ -103,4 +103,15 @@ import Testing
         #expect(names.contains("WhatsApp"))
         #expect(names.contains("Slack"))
     }
+
+    @Test func parsesPoliteTurkishOpenAndQuitRequests() {
+        #expect(parseRequest("WhatsApp açar mısın") == .openList(names: ["whatsapp"]))
+        #expect(parseRequest("whatsapp açar mısın?") == .openList(names: ["whatsapp"]))
+        #expect(parseRequest("WhatsApp'ı açar mısın") == .openList(names: ["whatsapp'ı"]))
+        #expect(parseRequest("WhatsApp açabilir misin") == .openList(names: ["whatsapp"]))
+        #expect(parseRequest("WhatsApp açsana") == .openList(names: ["whatsapp"]))
+        #expect(parseRequest("Bana Safari'yi açar mısın") == .openList(names: ["safari'yi"]))
+        #expect(parseRequest("Slack'i kapatır mısın") == .single(.quitApp(name: "slack'i")))
+        #expect(parseRequest("Slack'i kapatabilir misin") == .single(.quitApp(name: "slack'i")))
+    }
 }

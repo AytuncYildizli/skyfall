@@ -256,6 +256,8 @@ public enum SessionEvent: Sendable {
     case awaitsPhrase(Bool)
     /// Microphone RMS level (0...1-ish).
     case inputLevel(Double)
+    /// True while the person is speaking, so the HUD unfolds only then.
+    case speechActive(Bool)
     case transcriptPartial(String)
     case transcriptFinal(String)
     case requestStarted(id: String, text: String)
