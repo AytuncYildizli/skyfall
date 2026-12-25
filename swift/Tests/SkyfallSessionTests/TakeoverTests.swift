@@ -139,4 +139,58 @@ import SkyfallCore
         try await harness.collector.waitUntil { $0.lastResponse() == .completed }
         #expect(harness.postedAnything())
     }
+
+    // MARK: A stop in the middle of a check
+
+    @Test("A key is not pressed when the stop comes during the last check before it")
+    func stopDuringTheLastCheck() async throws {
+        let harness = try makeHarness()
+        harness.driver.systemPromptProvider = { [unowned harness] in
+            harness.driver.globalStop()
+            return false
+        }
+        harness.driver.submitRequest("press 7")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        #expect(!harness.postedAnything())
+    }
+
+    @Test("No question opens when the stop comes while the step is looked at")
+    func stopBeforeTheQuestion() async throws {
+        let harness = try makeHarness()
+        harness.session.setActingPolicy(.ask)
+        let looks = CounterBox()
+        harness.driver.focusedFieldProvider = { [unowned harness] in
+            looks.increment()
+            // First for the preview, then for the step itself.
+            if looks.current == 2 { harness.driver.globalStop() }
+            return nil
+        }
+        harness.driver.submitRequest("Search")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(looks.current == 2)
+        #expect(harness.collector.all.lastResponse() == .cancelled)
+        #expect(!harness.collector.all.contains { if case .permissionRequest = $0 { true } else { false } })
+        #expect(!harness.session.snapshot.confirming)
+    }
+
+    @Test("Of an answer and the end of its time only the first counts")
+    func questionIsTakenOnce() {
+        let active = ActiveRequest(info: RequestInfo(id: "1", text: "Search"))
+        #expect(active.openQuestion(irreversible: true))
+        let first = active.confirmationGeneration
+        #expect(active.takeQuestion())
+        #expect(!active.takeQuestion(generation: first))
+        #expect(!active.takeQuestion())
+        // The timer of the question before does not end the next one.
+        #expect(active.openQuestion(irreversible: false))
+        #expect(!active.takeQuestion(generation: first))
+        #expect(active.pendingConfirm)
+        // Nothing is asked or answered after a stop.
+        active.cancelled.set()
+        #expect(!active.takeQuestion())
+        #expect(!active.openQuestion(irreversible: false))
+    }
 }

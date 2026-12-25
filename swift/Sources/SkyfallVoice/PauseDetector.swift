@@ -45,9 +45,11 @@ public struct PauseDetector {
             offset += Self.slice
             let level = (sum / Float(Self.slice)).squareRoot()
             loudest = max(loudest, level)
+            // No room is perfectly silent: zeros come from a microphone that
+            // is still starting, and nothing rises from a background of 0.
             if background == .infinity {
-                background = level
-            } else {
+                if level > 0 { background = level }
+            } else if level > 0 {
                 // Down within 60 ms, up over seconds.
                 background = level < background ? background + (level - background) * 0.3 : background * 1.003
             }

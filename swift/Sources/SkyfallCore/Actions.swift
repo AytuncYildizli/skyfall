@@ -118,7 +118,11 @@ public struct KeyCombo: Sendable, Equatable {
 
     /// False for words that are no key ("return please"): nothing would be
     /// pressed.
-    var isPressable: Bool { key.count == 1 || Self.namedKeys.contains(key) }
+    var isPressable: Bool {
+        if Self.namedKeys.contains(key) { return true }
+        // A control character names no key: "\r" would press nothing.
+        return key.count == 1 && key.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control }
+    }
 
     private static func canonicalKey(_ token: String) -> String? {
         switch token {

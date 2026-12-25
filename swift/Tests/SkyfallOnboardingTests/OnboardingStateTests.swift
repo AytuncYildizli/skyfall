@@ -49,6 +49,8 @@ final class OnboardingStateTests: XCTestCase {
         let future = OnboardingState(defaults: defaults)
         XCTAssertTrue(future.completed.isEmpty)
         XCTAssertFalse(future.isComplete)
+        // Also when the app quit before any step was done again.
+        XCTAssertFalse(OnboardingState(defaults: defaults).isComplete)
     }
 
     func testChoicesPersist() {

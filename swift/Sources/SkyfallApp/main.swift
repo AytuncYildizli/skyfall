@@ -158,6 +158,13 @@ if onboardingAutopilot {
 // tree in the tree-file format (role|label|x|y|w|h, one element per line)
 // and exit, so a tree can be inspected or replayed through `skyfall act`.
 if let axDumpPath {
+    // Skyfall may read every window; the program that starts it may not.
+    guard OnboardingAutopilot.allowed else {
+        FileHandle.standardError.write(Data(
+            "--ax-dump is debug-only: use a debug assembly, or set SKYFALL_DEBUG=1\n".utf8
+        ))
+        exit(2)
+    }
     do {
         _ = NSApplication.shared // AppKit for NSWorkspace's frontmost app.
         let tree = try liveTree(excludePid: Int32(ProcessInfo.processInfo.processIdentifier))

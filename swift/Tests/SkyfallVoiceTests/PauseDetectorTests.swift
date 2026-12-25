@@ -53,6 +53,18 @@ import Testing
         #expect(heard == true)
     }
 
+    @Test("Zeros from a starting microphone are not the background")
+    func startingMicrophone() {
+        var detector = PauseDetector()
+        var heard: Bool
+        heard = hears([Float](repeating: 0, count: 3200) + tone(500, 0.04), &detector)
+        #expect(heard == false)
+        heard = hears(tone(500, 0.2), &detector)
+        #expect(heard == false)
+        heard = hears(tone(200, 0.04), &detector)
+        #expect(heard == true)
+    }
+
     @Test("A pause that ends within the same chunk is none")
     func speechResumed() {
         var detector = PauseDetector()

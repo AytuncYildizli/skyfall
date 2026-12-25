@@ -89,8 +89,11 @@ final class UpdateModel: ObservableObject {
             available = update?.version
             if let update {
                 state = .available(update.version)
-            } else {
-                state = quietly ? .idle : .upToDate
+            } else if !quietly {
+                state = .upToDate
+            } else if case .available = state {
+                // Withdrawn. Any other state may be on screen as an answer.
+                state = .upToDate
             }
         } catch {
             if !quietly { state = .failed(error.localizedDescription) }

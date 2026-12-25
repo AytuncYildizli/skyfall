@@ -848,7 +848,7 @@ func quitSteps(for name: String, frontApp: FrontAppInfo? = nil) -> [PlannedActio
     if let frontApp, frontApp.name.lowercased() == trimmed.lowercased() {
         return [.press(KeyCombo(machine: "cmd+q")!)]
     }
-    if let app = AppIndex.shared.resolve(trimmed).singleApp {
+    if let app = AppIndex.shared.resolveToQuit(trimmed) {
         return [.open(app: app), .press(KeyCombo(machine: "cmd+q")!)]
     }
     return []
@@ -1714,6 +1714,8 @@ func routeTurn(
         }
         if namesVisibleTarget(args.task), !args.noVision {
             let source = try visionSource(args: args, timings: &timings)
+            // Also after an error: a picture of the screen must not stay.
+            defer { if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) } }
             let groundKey = try VisionCache.key(imagePath: source.path, target: phrase)
             let point: GroundPoint
             if let cached = args.visionCache?.ground(groundKey) {
@@ -1730,7 +1732,6 @@ func routeTurn(
                     // A ground the model refuses to answer is a miss, not a failure.
                     let failure = "vision stage: ground failed (\(error))"
                     note = note.map { "\($0); \(failure)" } ?? failure
-                    if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
                     return finish(
                         baseDecision(task: args.task, stage: .none, element: nil, click: nil, p: nil, timings: timings, note: note),
                         totalStarted: totalStarted
@@ -1752,7 +1753,6 @@ func routeTurn(
             )
             result.route = route.rawValue
             result.actions = [.clickPoint(x: clickX, y: clickY, target: phrase)]
-            if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
             return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
         }
         var missed = ask("Which element did you mean?")
@@ -1974,6 +1974,7 @@ func routeTurn(
             return blind
         }
         let source = try visionSource(args: args, timings: &timings)
+        defer { if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) } }
         let answerKey = try VisionCache.key(imagePath: source.path, target: args.task)
         let answer: AnswerResult
         if let cached = args.visionCache?.answer(answerKey) {
@@ -1985,7 +1986,6 @@ func routeTurn(
             timings.firstTextMs = elapsedMsPublic(totalStarted) - answer.totalMs + answer.firstTokenMs
             args.visionCache?.storeAnswer(answerKey, answer)
         }
-        if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
         var result = baseDecision(
             task: args.task, stage: .model, element: nil, click: nil, p: nil,
             timings: timings, note: note

@@ -98,16 +98,19 @@ func cfToString(_ value: CFTypeRef?) -> String? {
 }
 
 func cfToBool(_ value: CFTypeRef?) -> Bool? {
-    guard let value else { return nil }
-    return (value as! NSNumber).boolValue
+    // An app can answer with anything.
+    (value as? NSNumber)?.boolValue
 }
+
+/// False for NaN, too. No screen is this large, and such a number has no `Int`.
+private func isUsable(_ value: CGFloat) -> Bool { abs(value) < 1e9 }
 
 func axPoint(_ value: CFTypeRef?) -> (Double, Double)? {
     guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     let axValue = value as! AXValue
     guard AXValueGetType(axValue) == .cgPoint else { return nil }
     var point = CGPoint.zero
-    guard AXValueGetValue(axValue, .cgPoint, &point) else { return nil }
+    guard AXValueGetValue(axValue, .cgPoint, &point), isUsable(point.x), isUsable(point.y) else { return nil }
     return (Double(point.x), Double(point.y))
 }
 
@@ -116,7 +119,7 @@ func axSize(_ value: CFTypeRef?) -> (Double, Double)? {
     let axValue = value as! AXValue
     guard AXValueGetType(axValue) == .cgSize else { return nil }
     var size = CGSize.zero
-    guard AXValueGetValue(axValue, .cgSize, &size) else { return nil }
+    guard AXValueGetValue(axValue, .cgSize, &size), isUsable(size.width), isUsable(size.height) else { return nil }
     return (Double(size.width), Double(size.height))
 }
 

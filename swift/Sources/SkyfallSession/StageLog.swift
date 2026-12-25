@@ -270,9 +270,12 @@ final class UtteranceTimeline: @unchecked Sendable {
         record.inputAckMs = inputAckMs
         record.speculation = speculation
         record.speculationDiffers = speculationDiffers
-        record.requestText = requestText
         record.decisionStage = decisionStage
-        record.decisionPlan = decisionPlan
+        // The plan repeats the request's words: what to type, whom to write.
+        if textEnabled {
+            record.requestText = requestText
+            record.decisionPlan = decisionPlan
+        }
         return record
     }
 }

@@ -138,6 +138,48 @@ final class ActiveRequest: @unchecked Sendable {
         defer { lock.unlock() }
         return body(self)
     }
+
+    /// Ask about the next step: whether to do it, or with `app` whether that
+    /// app may be used. False when the request was stopped or paused in the
+    /// meantime, or when the run of the plan with this generation gave way to
+    /// a later one: nobody waits for that question any more.
+    func openQuestion(irreversible: Bool, app: AppPermissionRequest? = nil, generation: Int? = nil) -> Bool {
+        withLock {
+            guard !$0.cancelled.isSet, !$0.paused,
+                generation == nil || $0.executionGeneration == generation
+            else { return false }
+            $0.pendingConfirm = true
+            $0.permissionApp = app
+            $0.confirmationIrreversible = irreversible
+            $0.hardwareProof = nil
+            $0.confirmationGeneration += 1
+            $0.executing = false
+            return true
+        }
+    }
+
+    /// Take the open question, to answer it or to drop it. An answer can come
+    /// just as the time runs out: only the first of the two gets it.
+    func takeQuestion(generation: Int? = nil) -> Bool {
+        withLock {
+            guard $0.pendingConfirm, !$0.cancelled.isSet,
+                generation == nil || $0.confirmationGeneration == generation
+            else { return false }
+            $0.pendingConfirm = false
+            $0.confirmationTask?.cancel()
+            $0.confirmationTask = nil
+            $0.confirmationGeneration += 1
+            return true
+        }
+    }
+
+    /// Whether the run of the plan with this generation was stopped, or gave
+    /// way to a later one. Its own pause, which adds one, does neither: Resume
+    /// goes on with what was planned meanwhile. Call it with the lock held.
+    func isReplaced(_ generation: Int) -> Bool {
+        let isOwnPause = paused && executionGeneration == generation + 1
+        return executionGeneration != generation && !isOwnPause
+    }
 }
 
 final class CancelFlag: @unchecked Sendable {
@@ -532,7 +574,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var mic: MicSource?
+    private var mic: (any Microphone)?
+    /// Tests: a microphone, and a loaded voice model, that need no hardware.
+    var microphoneProvider: (@Sendable () -> any Microphone)?
+    var voiceLoadProvider: (@Sendable () async -> Bool)?
     /// The @MainActor voice session (Parakeet or Apple). Loaded lazily.
     private var voiceSession: UnifiedVoiceSession?
     private var voiceFeeder: VoiceAudioFeeder?
@@ -955,7 +1000,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if enabled {
             Task { await startMic() }
         } else {
-            let stopped = withLock { () -> MicSource? in
+            let stopped = withLock { () -> (any Microphone)? in
                 let mic = self.mic
                 self.mic = nil
                 return mic
@@ -985,7 +1030,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Another microphone was chosen in Settings: listen to that one. With the
     /// microphone off there is nothing to do; turning it on reads the choice.
     public func inputDeviceChanged() {
-        let old = withLock { () -> MicSource? in
+        let old = withLock { () -> (any Microphone)? in
             let mic = self.mic
             self.mic = nil
             return mic
@@ -1012,10 +1057,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let app = active.withLock({ $0.pendingConfirm ? $0.permissionApp : nil })
         else { return false }
         if case .showOnly = answer {
+            guard active.takeQuestion() else { return false }
             active.withLock {
-                $0.pendingConfirm = false
                 $0.permissionApp = nil
-                $0.confirmationGeneration += 1
                 $0.executionGeneration += 1
             }
             withLock { sealTimelineLocked(reason: "shown-only", force: true) }
@@ -1066,10 +1110,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The pending confirmation was accepted. A yes for an app allows its
     /// routine steps; it never stands in for confirming a risky one.
     private func accept(_ active: ActiveRequest, byClick: Bool) -> Bool {
+        guard active.takeQuestion() else { return false }
         active.withLock {
-            $0.pendingConfirm = false
-            $0.confirmationTask?.cancel()
-            $0.confirmationTask = nil
             if let app = $0.permissionApp {
                 $0.allowedApps.insert(app.key)
                 if app.bundleId != nil { $0.agent?.memory.allow(app.key) }
@@ -1078,7 +1120,6 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.approvedIndex = $0.planIndex
                 $0.approvedBy = byClick ? .click : .yes
             }
-            $0.confirmationGeneration += 1
             if byClick {
                 $0.hardwareProof = nil
                 $0.confirmedByClickAtMs = LiveClock.nowMs()
@@ -1183,41 +1224,57 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private func startMic() async {
         let proceed = withLock { () -> Bool in
-            if micStarting || mic != nil { return false }
+            if !micEnabled || micStarting || mic != nil { return false }
             micStarting = true
             audioEnded = false
             return true
         }
         guard proceed else { return }
-        defer { withLock { micStarting = false } }
-
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        var turnedOff = false
+        // A microphone of the tests needs no permission.
+        let status = microphoneProvider == nil ? AVCaptureDevice.authorizationStatus(for: .audio) : .authorized
         switch status {
         case .authorized:
-            await beginListening()
+            turnedOff = await beginListening() == false
         case .notDetermined:
             // Ask in the background: a prompt nobody answers (headless run)
             // must not block session start; the mic stays muted until it is.
             Task.detached(priority: .userInitiated) { [weak self] in
                 guard let self else { return }
                 let granted = await AVCaptureDevice.requestAccess(for: .audio)
-                if granted { await self.beginListening() }
+                // From the top: the microphone may have been turned off and on
+                // while the question was open, and only one may start.
+                if granted { await self.startMic() }
             }
             send(.state(.micMuted))
         default:
             // Denied or restricted: the waveform shows a muted state.
             send(.state(.micMuted))
         }
+        // Turned on again before this start was undone: that one left it to this.
+        let again = withLock { () -> Bool in
+            micStarting = false
+            return turnedOff && micEnabled
+        }
+        if again { await startMic() }
     }
 
-    private func beginListening() async {
+    /// False when the microphone was turned off in the meantime.
+    @discardableResult
+    func beginListening() async -> Bool {
         // Round 6's stack loads lazily (~0.7 s, ~1.1 GB): on the first mic
         // start, not on session start.
         if await loadVoice() == false {
             send(.state(.micMuted))
-            return
+            return true
         }
-        let mic = MicSource(deviceUID: voiceSettings.inputDevice, cancelsEcho: voiceSettings.speakReplies)
+        // Turned off while the model loaded.
+        guard withLock({ micEnabled }) else {
+            send(.state(.micMuted))
+            return false
+        }
+        let mic: any Microphone = microphoneProvider?()
+            ?? MicSource(deviceUID: voiceSettings.inputDevice, cancelsEcho: voiceSettings.speakReplies)
         mic.onChunk = { [weak self] samples, rms in
             self?.handleMic(samples: samples, rms: rms)
         }
@@ -1226,15 +1283,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } catch {
             send(.error("microphone failed to start (\(error))"))
             send(.state(.micMuted))
-            return
+            return true
         }
-        withLock { self.mic = mic }
+        // Or while it started: turning it off stops only what is stored here.
+        let listens = withLock { () -> Bool in
+            if micEnabled { self.mic = mic }
+            return micEnabled
+        }
+        guard listens else {
+            mic.stop()
+            send(.state(.micMuted))
+            return false
+        }
         send(.state(.listening))
         stayAwake(forMs: 0)
+        return true
     }
 
     /// Load the voice session once; false when the assets are missing.
     private func loadVoice() async -> Bool {
+        if let voiceLoadProvider { return await voiceLoadProvider() }
         if withLock({ voiceSession != nil }) { return true }
         send(.statusText(voiceEngineKind == .parakeet ? "Loading voice model…" : "Starting Apple speech…"))
         do {
@@ -1249,10 +1317,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return true
     }
 
+    /// How the error for missing voice files starts: the app says which.
+    public static let voiceUnavailable = "voice stack unavailable"
+
     private func voiceLoadError(_ error: Error) -> String {
         switch voiceEngineKind {
         case .parakeet:
-            return "voice stack unavailable (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"
+            return "\(Self.voiceUnavailable) (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"
         case .appleSpeechAnalyzer:
             return "Apple speech unavailable (\(error))"
         }
@@ -2566,11 +2637,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 return
             }
             if confirms(active), decision.needsConfirmation || cascadeIrreversible {
-                active.withLock {
-                    $0.pendingConfirm = true
-                    $0.confirmationIrreversible = cascadeIrreversible
-                    $0.hardwareProof = nil
-                    $0.confirmationGeneration += 1
+                guard active.openQuestion(irreversible: cascadeIrreversible) else {
+                    finish(active, .cancelled)
+                    return
                 }
                 scheduleConfirmationTimeout(active)
                 send(.confirmDetails(liveConfirmationDetails(
@@ -3008,14 +3077,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func confirmationTimedOut(_ active: ActiveRequest, generation: Int) {
-        let stillPending = active.withLock {
-            $0.pendingConfirm && $0.confirmationGeneration == generation
-        }
-        guard stillPending else { return }
-        active.withLock {
-            $0.pendingConfirm = false
-            $0.confirmationTask = nil
-        }
+        guard active.takeQuestion(generation: generation) else { return }
         let permission = active.withLock { $0.permissionApp != nil }
         send(.statusText(permission ? "No answer, so nothing was done" : "Confirmation timed out"))
         withLock { sealTimelineLocked(reason: "confirm-timeout", force: true) }
@@ -3229,14 +3291,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if state.paused { return .paused }
             if state.index >= state.planCount {
                 if let remainder = state.continuation, !remainder.isEmpty {
-                    active.withLock { $0.continuationText = nil }
-                    if let failure = await beginContinuation(active, text: remainder) {
-                        return failure
+                    if let outcome = await beginContinuation(active, text: remainder, generation: generation) {
+                        return outcome
                     }
                     continue
                 }
                 if state.followUp {
-                    if let outcome = await beginScreenFollowUp(active) {
+                    if let outcome = await beginScreenFollowUp(active, generation: generation) {
                         return outcome
                     }
                     continue
@@ -3302,13 +3363,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if confirms(active), !approved, irreversible || prefConfirm || doubt != nil {
                 var details = liveConfirmationDetails(action, appName: expectedName)
                 details.doubt = doubt
-                active.withLock {
-                    $0.pendingConfirm = true
-                    $0.confirmationIrreversible = irreversible || doubt != nil
-                    $0.hardwareProof = nil
-                    $0.confirmationGeneration += 1
-                    $0.executing = false
-                }
+                guard active.openQuestion(irreversible: irreversible || doubt != nil, generation: generation)
+                else { return .superseded }
                 scheduleConfirmationTimeout(active)
                 send(.confirmDetails(details))
                 send(.statusText("Confirm: \(details.summary)"))
@@ -3321,14 +3377,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if !approved,
                 let app = permissionApp(for: action, expectedName: expectedName, expectedPid: expectedPid),
                 !isAllowed(app, active: active) {
-                active.withLock {
-                    $0.pendingConfirm = true
-                    $0.permissionApp = app
-                    $0.confirmationIrreversible = false
-                    $0.hardwareProof = nil
-                    $0.confirmationGeneration += 1
-                    $0.executing = false
-                }
+                guard active.openQuestion(irreversible: false, app: app, generation: generation)
+                else { return .superseded }
                 scheduleConfirmationTimeout(active)
                 send(.confirmDetails(liveConfirmationDetails(action, appName: expectedName)))
                 send(.statusText(app.question))
@@ -3742,6 +3792,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if let refusal = protectedInputRefusal(action, pid: pid) {
             return LivePostResult(ok: false, message: refusal)
         }
+        // That took a moment as well.
+        guard goesOn() else { return .interrupted }
         switch action {
         case .click(let command, _, _) where command.menu != nil:
             let chosen = menuChooser.map { $0(command) } ?? AXActions.choose(command)
@@ -4043,8 +4095,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.undoOffer(offer))
     }
 
+    /// Plan the rest of the request. Its text is kept until that is done:
+    /// after a pause and Resume in the meantime the new run plans it itself.
     private func beginContinuation(
-        _ active: ActiveRequest, text: String
+        _ active: ActiveRequest, text: String, generation: Int
     ) async -> LiveRunOutcome? {
         send(.statusText("Continuing: \(text)"))
         let decision: Decision?
@@ -4053,6 +4107,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         } else {
             decision = await computeFollowUpDecision(text, active: active)
         }
+        if active.withLock({ $0.isReplaced(generation) }) { return .superseded }
         guard let decision else {
             return .failed("Could not plan the next step: \(text)")
         }
@@ -4064,7 +4119,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let isStep = first.map { !isConversational($0) } ?? false
         var isClick = false
         if case .click? = first { isClick = true }
-        active.withLock {
+        let planned = active.withLock {
+            guard !$0.isReplaced(generation) else { return false }
             if !isStep || isClick || decision.stage != .rule { $0.screenFollowUp = true }
             $0.plan = isStep ? decision.actions : []
             $0.planIndex = 0
@@ -4074,8 +4130,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.approvedIndex = nil
             $0.planNeedsConfirm = false
             $0.planIrreversible = false
+            return true
         }
-        return nil
+        return planned ? nil : .superseded
     }
 
     /// The app the live plan is acting in, and its whole current tree.
@@ -4214,7 +4271,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// After a live plan that was not a complete instant command, re-read
     /// the screen and decide the next step from the original request.
     /// Returns a terminal outcome, or nil when a new plan was installed.
-    private func beginScreenFollowUp(_ active: ActiveRequest) async -> LiveRunOutcome? {
+    private func beginScreenFollowUp(_ active: ActiveRequest, generation: Int) async -> LiveRunOutcome? {
         let snapshot = active.withLock {
             (
                 goal: $0.goal, history: $0.performedSummaries,
@@ -4231,6 +4288,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         // Stopped meanwhile: a question nobody gets to see must not wait for an answer.
         if active.cancelled.isSet { return .stopped }
+        // Paused and resumed meanwhile: the new run looks at the screen itself.
+        if active.withLock({ $0.isReplaced(generation) }) { return .superseded }
         let decision: Decision
         switch next {
         case .complete:

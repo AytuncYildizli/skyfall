@@ -71,11 +71,29 @@ import Testing
         #expect(current.state == .idle)
         await current.check()
         #expect(current.state == .upToDate)
+        // The window may still be open: "idle" would show it searching forever.
+        await current.check(quietly: true)
+        #expect(current.state == .upToDate)
 
         let offline = UpdateModel { throw Failure() }
         await offline.check(quietly: true)
         #expect(offline.state == .idle)
         await offline.check()
         #expect(offline.state == .failed("No connection."))
+    }
+
+    @Test("A version that was withdrawn is no longer on offer")
+    func withdrawn() async {
+        @MainActor final class Release { var version: String? = "9.0.0" }
+        let release = Release()
+        let model = UpdateModel {
+            release.version.map { version in FoundUpdate(version: version) { return {} } }
+        }
+        await model.check(quietly: true)
+        #expect(model.available == "9.0.0")
+        release.version = nil
+        await model.check(quietly: true)
+        #expect(model.available == nil)
+        #expect(model.state == .upToDate)
     }
 }

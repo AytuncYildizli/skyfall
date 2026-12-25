@@ -183,11 +183,7 @@ public struct AppIndex: Sendable {
     /// id, then word-prefix match ("settings" -> System Settings, "map" ->
     /// Maps), then aliases.
     public func resolve(_ raw: String) -> AppResolution {
-        var query = raw.trimmingCharacters(in: .whitespaces).lowercased()
-        for prefix in ["my ", "the ", "an ", "a "] where query.hasPrefix(prefix) {
-            query = String(query.dropFirst(prefix.count))
-        }
-        query = query.trimmingCharacters(in: .whitespaces)
+        let query = AppIndex.withoutArticle(raw)
         // "the" alone is no name, though it starts "The Unarchiver".
         guard !query.isEmpty, !["my", "the", "an", "a"].contains(query) else { return .none }
         let queryWords = query.split(separator: " ").map(String.init)
@@ -242,6 +238,14 @@ public struct AppIndex: Sendable {
         }
     }
 
+    private static func withoutArticle(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        for prefix in ["my ", "the ", "an ", "a "] where name.hasPrefix(prefix) {
+            name = String(name.dropFirst(prefix.count))
+        }
+        return name.trimmingCharacters(in: .whitespaces)
+    }
+
     /// Letters and digits only: "What's App" and "WhatsApp" are one name.
     static func joined(_ name: String) -> String {
         String(name.lowercased().filter { $0.isLetter || $0.isNumber })
@@ -255,6 +259,17 @@ public struct AppIndex: Sendable {
         guard key.count >= 3 else { return nil }
         let hits = apps.filter { AppIndex.joined($0.name) == key }
         return hits.count == 1 ? hits[0] : nil
+    }
+
+    /// `resolve` for an app that is to be quit. Every word has to be one of its
+    /// name: "close Outlook" is about Microsoft Outlook and "quit iTerm" about
+    /// iTerm2, but "close the message" is not about Messages.
+    func resolveToQuit(_ raw: String) -> AppRef? {
+        guard let app = resolve(raw).singleApp else { return nil }
+        let said = AppIndex.withoutArticle(raw)
+        if named(said) == app { return app }
+        let own = words(app.name).flatMap { [$0, $0.trimmingCharacters(in: .decimalDigits)] }
+        return Set(words(said)).isSubset(of: own) ? app : nil
     }
 
     /// `resolve` for a name that was said: when nothing has the name, the one

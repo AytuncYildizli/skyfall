@@ -152,9 +152,9 @@ private func splitCompound(_ text: String, lowered: String, separator: String) -
         let headLen = lowered.distance(from: searchStart, to: range.lowerBound)
         let headOriginal = String(text[textStart..<(text.index(textStart, offsetBy: headLen, limitedBy: text.endIndex) ?? text.endIndex)])
         parts.append((String(lowered[searchStart..<range.lowerBound]), headOriginal))
-        let consumed = lowered.distance(from: lowered.startIndex, to: range.upperBound)
+        let consumed = lowered.distance(from: searchStart, to: range.upperBound)
         searchStart = range.upperBound
-        textStart = text.index(textStart, offsetBy: consumed - headLen, limitedBy: text.endIndex) ?? text.endIndex
+        textStart = text.index(textStart, offsetBy: consumed, limitedBy: text.endIndex) ?? text.endIndex
     }
     parts.append((String(lowered[searchStart...]), String(text[textStart...])))
     return parts
@@ -252,7 +252,9 @@ private func parseCommand(_ lowered: String, original: String) -> Command? {
         remainder = remainder.trimmingCharacters(in: .whitespaces)
         if remainder.hasPrefix("by") {
             let count = String(remainder.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            if let parsed = Int(count) { amount = parsed }
+            // As many pages as an agent may ask for: a misheard number must
+            // not be more than a scroll event can hold.
+            if let parsed = Int(count) { amount = min(max(parsed, 1), 20) }
             remainder = ""
         } else if ["a bit", "a little", "a little bit", "slightly"].contains(remainder) {
             amount = 1
@@ -369,12 +371,14 @@ private func parseCommand(_ lowered: String, original: String) -> Command? {
         "bring up ", "pull up ", "take me to ", "get me to ",
     ] {
         if lowered.hasPrefix(prefix) {
-            let rest = withoutPoliteEnding(String(lowered.dropFirst(prefix.count)))
-            guard !rest.isEmpty else { break }
+            // As it was written: what follows the names can be text to type.
+            let rest = withoutPoliteEnding(String(original.dropFirst(prefix.count)))
+            let said = rest.lowercased()
+            guard !said.isEmpty else { break }
             // "show me the X" / "show the X" ask to display something on
             // screen, not to open an app; "show me a map" still opens Maps.
-            if prefix == "show ", rest.hasPrefix("me the ") || rest.hasPrefix("the ") { break }
-            if rest == "a new tab" || rest == "new tab" { return .newTab }
+            if prefix == "show ", said.hasPrefix("me the ") || said.hasPrefix("the ") { break }
+            if said == "a new tab" || said == "new tab" { return .newTab }
             let names = openNameTokens(rest)
             if names.count >= 1 { return .open(names: names) }
             break
@@ -385,13 +389,13 @@ private func parseCommand(_ lowered: String, original: String) -> Command? {
 
 /// Split an open-list into name tokens on " and " / "," boundaries:
 /// "safari and mail" -> ["safari", "mail"], "calculator, notes" likewise.
-/// Public for the router's open route.
+/// The words keep their case. Public for the router's open route.
 public func openNameTokens(_ rest: String) -> [String] {
     var result: [String] = []
     var current = ""
     for token in rest.split(separator: " ") {
-        let word = String(token).lowercased()
-        if word == "and" || word == "," {
+        let word = String(token)
+        if word.lowercased() == "and" || word == "," {
             if !current.isEmpty { result.append(current) }
             current = ""
         } else {

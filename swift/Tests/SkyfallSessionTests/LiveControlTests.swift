@@ -1077,6 +1077,96 @@ final class LiveHarness: @unchecked Sendable {
         #expect(presses == 19)
     }
 
+    @Test("A pause and Resume while the rest of a request is planned lose none of it")
+    func resumeWhilePlanningTheRest() async throws {
+        let (url, elements) = try finderTree()
+        let harness = LiveHarness(tree: url, elements: elements, appName: "Finder")
+        harness.enableLive()
+        harness.driver.liveAppOpener = { app in
+            harness.front.set(pid: 5000, name: app.name)
+            harness.probe.ack()
+            return LiveOpenedApp(ok: true, pid: 5000, message: "opened")
+        }
+        let plans = CounterBox()
+        harness.driver.followUpDecisionProvider = { [unowned harness] _ in
+            plans.increment()
+            if plans.current == 1 {
+                harness.driver.holdForTyping(true)
+                harness.driver.holdForTyping(false)
+                harness.driver.resumeLiveRequest()
+                // Until the resumed run plans the rest as well.
+                for _ in 0..<100 where plans.current < 2 {
+                    try? await Task.sleep(nanoseconds: 10_000_000)
+                }
+            }
+            return Decision(
+                task: "again", stage: .rule, needsConfirmation: false,
+                actions: [.press(KeyCombo(machine: "1")!)]
+            )
+        }
+        harness.driver.submitRequest("open calculator and add 2 and 2")
+        try await harness.collector.waitUntil(timeout: 20) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(plans.current == 2)
+        #expect(harness.poster.events.filter { $0 == "keyDown 1" }.count == 1)
+    }
+
+    @Test("A plan from before a pause does not come back in the next pause")
+    func secondPauseWhilePlanningTheRest() async throws {
+        let (url, elements) = try finderTree()
+        let harness = LiveHarness(tree: url, elements: elements, appName: "Finder")
+        harness.enableLive()
+        harness.driver.liveAppOpener = { app in
+            harness.front.set(pid: 5000, name: app.name)
+            harness.probe.ack()
+            return LiveOpenedApp(ok: true, pid: 5000, message: "opened")
+        }
+        let plans = CounterBox(), pauses = pauseAfterTheFirstKey(harness), late = CounterBox()
+        harness.driver.followUpDecisionProvider = { [unowned harness] _ in
+            plans.increment()
+            if plans.current == 1 {
+                await self.resumeAndWait(harness, forPause: pauses)
+                late.increment()
+            }
+            return Decision(
+                task: "again", stage: .rule, needsConfirmation: false,
+                actions: ["1", "2"].map { .press(KeyCombo(machine: $0)!) }
+            )
+        }
+        harness.driver.submitRequest("open calculator and add 2 and 2")
+        try await harness.collector.waitUntil(timeout: 10) { _ in late.current == 1 }
+        // Time for the late plan to do harm.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        harness.driver.resumeLiveRequest()
+        try await harness.collector.waitUntil(timeout: 10) { $0.lastResponse() != nil }
+        #expect(harness.poster.events.filter { $0.hasPrefix("keyDown") } == ["keyDown 1", "keyDown 2"])
+    }
+
+    /// The person takes over once, right after the first key.
+    private func pauseAfterTheFirstKey(_ harness: LiveHarness) -> CounterBox {
+        let pauses = CounterBox()
+        harness.driver.liveEventPostedHook = { [unowned harness] action, _, _ in
+            harness.probe.ack()
+            guard case .press = action, pauses.current == 0 else { return }
+            harness.driver.holdForTyping(true)
+            harness.driver.holdForTyping(false)
+            pauses.increment()
+        }
+        return pauses
+    }
+
+    /// A pause and Resume in the middle of planning; the plan is ready only
+    /// after the resumed run was paused as well.
+    private func resumeAndWait(_ harness: LiveHarness, forPause pauses: CounterBox) async {
+        harness.driver.holdForTyping(true)
+        harness.driver.holdForTyping(false)
+        harness.driver.resumeLiveRequest()
+        for _ in 0..<300 where pauses.current < 1 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+
     @Test("Undo after typing posts ⌘Z")
     func undoTyping() async throws {
         let harness = try makeFixtureHarness()
@@ -1147,6 +1237,18 @@ final class LiveHarness: @unchecked Sendable {
         log.clear()
         #expect(log.entries().isEmpty)
         #expect(log.logURL.path.contains("Application Support") || log.logURL.path.contains(dir.path))
+    }
+
+    @Test("A log that cannot be opened for writing keeps what is in it")
+    func actionLogKeepsItsEntries() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skyfall-log-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = ActionLog(directory: dir)
+        log.record(ActionLogEntry(request: "First", action: "press 1", target: nil, app: nil, result: "done"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: log.logURL.path)
+        log.record(ActionLogEntry(request: "Second", action: "press 2", target: nil, app: nil, result: "done"))
+        #expect(log.entries().first?.request == "First")
     }
 
     @Test("Live action log records the request, action, target, app and result")
@@ -1245,6 +1347,68 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.collector.all.lastResponse() == .completed)
         let clicks = harness.poster.events.filter { $0.hasPrefix("mouseDown") }
         #expect(clicks.count == 2)
+    }
+
+    @Test("What was planned before a pause and Resume does not end the resumed request")
+    func resumeWhilePlanningFromTheScreen() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 6, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 6, p: 0.97)
+        let harness = try makeFixtureHarness(model: model)
+        harness.enableLive()
+        let plans = CounterBox()
+        harness.driver.screenFollowUpProvider = { [unowned harness] _, _ in
+            plans.increment()
+            guard plans.current == 1 else {
+                // Time for the first answer to do harm.
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                return .complete
+            }
+            harness.driver.holdForTyping(true)
+            harness.driver.holdForTyping(false)
+            harness.driver.resumeLiveRequest()
+            for _ in 0..<100 where plans.current < 2 {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return .blocked("The screen before the pause.")
+        }
+        harness.driver.submitRequest("Copy the newest receipts into a folder")
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(plans.current == 2)
+    }
+
+    @Test("What was planned before a pause does not end the request in the next pause")
+    func secondPauseWhilePlanningFromTheScreen() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 6, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 6, p: 0.97)
+        let harness = try makeFixtureHarness(model: model)
+        harness.enableLive()
+        let plans = CounterBox(), pauses = pauseAfterTheFirstKey(harness), late = CounterBox()
+        harness.driver.screenFollowUpProvider = { [unowned harness] _, _ in
+            plans.increment()
+            switch plans.current {
+            case 1:
+                await self.resumeAndWait(harness, forPause: pauses)
+                late.increment()
+                return .blocked("The screen before the pause.")
+            case 2:
+                return .act(Decision(
+                    task: "x", stage: .model, needsConfirmation: false,
+                    actions: ["1", "2"].map { .press(KeyCombo(machine: $0)!) }
+                ))
+            default:
+                return .complete
+            }
+        }
+        harness.driver.submitRequest("Copy the newest receipts into a folder")
+        try await harness.collector.waitUntil(timeout: 10) { _ in late.current == 1 }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        harness.driver.resumeLiveRequest()
+        try await harness.collector.waitUntil(timeout: 10) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(harness.poster.events.filter { $0.hasPrefix("keyDown") } == ["keyDown 1", "keyDown 2"])
     }
 
     @Test("A complete instant command still stops after its plan")

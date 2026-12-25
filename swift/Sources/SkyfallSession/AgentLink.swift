@@ -57,7 +57,8 @@ public struct AgentCall: Codable, Sendable, Equatable {
 
     /// nil when nothing of it can be seen.
     public static func shown(_ name: String) -> String? {
-        let clean = name.unicodeScalars.filter { $0.properties.generalCategory != .control && $0.properties.generalCategory != .format }
+        let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator]
+        let clean = name.unicodeScalars.filter { !hidden.contains($0.properties.generalCategory) }
         let text = String(String.UnicodeScalarView(clean)).trimmingCharacters(in: .whitespaces)
         return text.isEmpty ? nil : String(text.prefix(32))
     }
@@ -184,8 +185,9 @@ public final class AgentServer: @unchecked Sendable {
             while true {
                 let peer = accept(fd, nil, nil)
                 if peer < 0 {
-                    if errno == EINTR || errno == ECONNABORTED { continue }
-                    return
+                    guard let pause = AgentServer.acceptRetry(after: errno) else { return }
+                    if pause > 0 { usleep(pause) }
+                    continue
                 }
                 guard let self else {
                     close(peer)
@@ -195,6 +197,18 @@ public final class AgentServer: @unchecked Sendable {
             }
         }
         return true
+    }
+
+    /// How many microseconds to wait after a failed `accept` before the next
+    /// one; nil when the socket is closed.
+    static func acceptRetry(after error: Int32) -> useconds_t? {
+        switch error {
+        case EINTR, ECONNABORTED: 0
+        // No file or memory left. That passes, and `start` would not notice
+        // that nobody listens any more.
+        case EMFILE, ENFILE, ENOBUFS, ENOMEM: 100_000
+        default: nil
+        }
     }
 
     /// Ends running calls too: turning agents off is a way to stop them.

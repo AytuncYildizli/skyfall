@@ -11,6 +11,9 @@ final class SkyfallVoiceTests: XCTestCase {
         XCTAssertFalse(normalized.isEmpty)
         XCTAssertFalse(normalized.contains("!"))
         XCTAssertEqual(normalized, normalized.lowercased())
+        XCTAssertEqual(normalizeText("Go to page twenty-one"), "go to page 21")
+        XCTAssertEqual(normalizeText("twenty eleven"), "20 11")
+        XCTAssertEqual(normalizeText("thirty"), "30")
     }
 
     func testWordErrorRate() {

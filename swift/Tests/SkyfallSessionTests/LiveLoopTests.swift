@@ -83,7 +83,7 @@ import Testing
 
     @Test(
         "A spoken stop ends a running request, as the recognizer writes it",
-        arguments: ["stop", "Stop.", "Wait.", "Wait,", "Cancel.", "Stop it.", "No, stop!", "Stop, stop, stop.", "Hold on.", "Never mind."]
+        arguments: ["stop", "Stop.", "Wait.", "Wait,", "Cancel.", "Stop it.", "No, stop!", "Oh, stop.", "Stop, stop, stop.", "Hold on.", "Never mind."]
     )
     func spokenStopEndsRequest(_ spoken: String) async throws {
         let (harness, model) = try harness(payload: "Fresh milk")
