@@ -77,7 +77,7 @@ public struct OpenAICompatConfig: Sendable, Equatable {
         apiKey: String? = nil,
         allowRemote: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        keychainReader: () -> String? = APIKeyStore.read
+        keychainReader: () -> String? = { APIKeyStore.read() }
     ) -> OpenAICompatConfig {
         let defaults = UserDefaults.standard
 
