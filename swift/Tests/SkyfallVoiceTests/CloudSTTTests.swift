@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import SkyfallCore
 @testable import SkyfallVoice
 
 @Suite struct CloudSTTTests {
@@ -90,14 +91,14 @@ import Testing
         var closed = segmenter.accept(silence(ms: 1000))
         closed += segmenter.accept(tone(ms: 800))
         #expect(segmenter.isSpeaking)
-        closed += segmenter.accept(silence(ms: 300))
-        #expect(closed.isEmpty) // 300 ms < 400 ms hang
+        closed += segmenter.accept(silence(ms: 400))
+        #expect(closed.isEmpty) // 400 ms < 500 ms hang
         closed += segmenter.accept(silence(ms: 200))
         #expect(closed.count == 1)
         #expect(!segmenter.isSpeaking)
-        // Lead-in + speech + hang, at least the speech itself.
+        // Lead-in (400 ms) + speech (800 ms) + hang (500 ms), at least the speech itself.
         #expect(closed[0].samples.count >= 800 * 16)
-        #expect(closed[0].samples.count <= (300 + 800 + 500) * 16)
+        #expect(closed[0].samples.count <= (400 + 800 + 600) * 16)
     }
 
     @Test func speechFromTheFirstSampleIsHeard() {
@@ -249,4 +250,51 @@ import Testing
         }
         #expect(counter.count == 1)
     }
+
+    @Test func liveTurkishEndToEnd() async throws {
+        guard ProcessInfo.processInfo.environment["YONDU_LIVE_E2E"] == "1",
+              let key = ProcessInfo.processInfo.environment["YONDU_LIVE_STT_KEY"], !key.isEmpty
+        else { return }
+        let index = AppIndex()
+        let spoken = index.spokenNames(limit: 40)
+        #expect(index.apps.contains { $0.bundleId == "net.whatsapp.WhatsApp" && $0.name == "WhatsApp" })
+        #expect(spoken.contains("WhatsApp"))
+
+        let config = CloudSTTConfig(
+            language: "auto",
+            apiKey: key,
+            prompt: CloudSTTRequest.prompt(appNames: spoken)
+        )
+        let cases: [(String, String, String)] = [
+            ("whatsapp", "/tmp/cod78-tts/whatsapp.wav", "net.whatsapp.WhatsApp"),
+            ("safari", "/tmp/cod78-tts/safari.wav", "com.apple.Safari"),
+            ("ayarlar", "/tmp/cod78-tts/ayarlar.wav", "com.apple.systempreferences"),
+            ("en_wa", "/tmp/cod78-tts/en_wa.wav", "net.whatsapp.WhatsApp"),
+        ]
+        for (slug, path, expectedBundle) in cases {
+            let wav = try WavFile.readMono16k(URL(fileURLWithPath: path))
+            let padded = [Float](repeating: 0, count: 8000) + wav.samples + [Float](repeating: 0, count: 11200)
+            let engine = CloudSTTEngine(config: config)
+            let box = TranscriptBox()
+            engine.onTranscript = { text in box.set(text) }
+            engine.accept(padded)
+            await engine.flush()
+            let transcript = box.value
+            let parsed = parseRequest(transcript)
+            var resolvedBundle: String?
+            if case .openList(let names) = parsed, let first = names.first,
+               case .found(let app) = index.resolveHeard(first) {
+                resolvedBundle = app.bundleId
+            }
+            print("LIVE_E2E [\(slug)] transcript=\"\(transcript)\" parsed=\(String(describing: parsed)) resolved=\(resolvedBundle ?? "NONE")")
+            #expect(resolvedBundle == expectedBundle, "Failed E2E for \(slug): transcript=\(transcript)")
+        }
+    }
+}
+
+private final class TranscriptBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+    func set(_ value: String) { lock.lock(); text = value; lock.unlock() }
+    var value: String { lock.lock(); defer { lock.unlock() }; return text }
 }

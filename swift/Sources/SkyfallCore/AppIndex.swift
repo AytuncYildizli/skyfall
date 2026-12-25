@@ -49,7 +49,40 @@ public struct AppIndex: Sendable {
         "my texts": "messages",
         "my text": "messages",
         "browser": "safari",
+        // Turkish spoken app names
+        "ayarlar": "system settings",
+        "sistem ayarları": "system settings",
+        "sistem ayarlari": "system settings",
+        "notlar": "notes",
+        "mesajlar": "messages",
+        "hesap makinesi": "calculator",
+        "takvim": "calendar",
+        "posta": "mail",
+        "müzik": "music",
+        "muzik": "music",
+        "harita": "maps",
+        "haritalar": "maps",
+        "fotoğraflar": "photos",
+        "fotograflar": "photos",
+        "anımsatıcılar": "reminders",
+        "animsatıcılar": "reminders",
+        "animsaticilar": "reminders",
+        "dosyalar": "finder",
+        "tarayıcı": "safari",
+        "tarayici": "safari",
+        "vatsap": "whatsapp",
+        "whatsap": "whatsapp",
     ]
+
+    /// High-frequency apps prioritized in speech recognition prompts when installed.
+    private static let priorityPromptNames: [String] = [
+        "WhatsApp", "Safari", "Google Chrome", "Slack", "Telegram", "Discord",
+        "Spotify", "Cursor", "Visual Studio Code", "Terminal", "iTerm", "Ghostty",
+        "Notes", "Mail", "Messages", "Calendar", "System Settings", "Calculator",
+        "Finder", "Notion", "Linear", "Figma", "Arc", "Claude", "ChatGPT",
+    ]
+
+    private static let cacheVersion = 2
 
     /// Build the index. `scanDirs`/`running` exist for tests; `nil` uses the
     /// defaults (scan directories + NSWorkspace running applications).
@@ -62,13 +95,25 @@ public struct AppIndex: Sendable {
             }
         } else {
             for dir in dirs {
-                guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+                guard let entries = try? FileManager.default.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+                ) else {
                     continue
                 }
-                for entry in entries where entry.pathExtension == "app" {
-                    guard let app = AppIndex.readAppBundle(entry) else { continue }
-                    if byBundle[app.bundleId] == nil {
-                        byBundle[app.bundleId] = app
+                for entry in entries {
+                    if entry.pathExtension == "app" {
+                        guard let app = AppIndex.readAppBundle(entry) else { continue }
+                        if byBundle[app.bundleId] == nil { byBundle[app.bundleId] = app }
+                    } else if (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                        // Scan 1 level deep for .localized wrappers (e.g. /Applications/WhatsApp.localized/WhatsApp.app)
+                        // and vendor subfolders (e.g. /Applications/Adobe Photoshop 2027/Adobe Photoshop 2027.app).
+                        guard let nested = try? FileManager.default.contentsOfDirectory(
+                            at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+                        ) else { continue }
+                        for child in nested where child.pathExtension == "app" {
+                            guard let app = AppIndex.readAppBundle(child) else { continue }
+                            if byBundle[app.bundleId] == nil { byBundle[app.bundleId] = app }
+                        }
                     }
                 }
             }
@@ -81,14 +126,30 @@ public struct AppIndex: Sendable {
         apps = byBundle.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    /// Strip invisible Unicode format/control scalars (such as LRM U+200E in WhatsApp's
+    /// CFBundleDisplayName) and surrounding whitespace.
+    public static func cleanDisplayName(_ raw: String) -> String {
+        let scalars = raw.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .format, .control: return false
+            default: return true
+            }
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func readAppBundle(_ url: URL) -> AppRef? {
         let plistURL = url.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: plistURL),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { return nil }
         guard let bundleId = plist["CFBundleIdentifier"] as? String, !bundleId.isEmpty else { return nil }
-        let name = (plist["CFBundleDisplayName"] as? String)
-            ?? (plist["CFBundleName"] as? String)
+        let candidates = [
+            plist["CFBundleDisplayName"] as? String,
+            plist["CFBundleName"] as? String,
+            url.deletingPathExtension().lastPathComponent,
+        ]
+        let name = candidates.compactMap { $0.map(cleanDisplayName) }.first { !$0.isEmpty }
             ?? url.deletingPathExtension().lastPathComponent
         return AppRef(bundleId: bundleId, name: name, url: url.path)
     }
@@ -105,6 +166,7 @@ public struct AppIndex: Sendable {
     private static func loadCached(dirs: [URL]) -> [AppRef]? {
         guard let text = try? String(contentsOf: cacheURL, encoding: .utf8),
               let json = JSON.parseOptional(text),
+              json.get("version")?.intValue == Self.cacheVersion,
               let recorded = json.get("dirs")?.arrayValue,
               let appsValue = json.get("apps")?.arrayValue
         else { return nil }
@@ -124,8 +186,10 @@ public struct AppIndex: Sendable {
         var result: [AppRef] = []
         for entry in appsValue {
             guard let bundleId = entry.get("bundle_id")?.stringValue,
-                  let name = entry.get("name")?.stringValue
+                  let rawName = entry.get("name")?.stringValue
             else { continue }
+            let name = cleanDisplayName(rawName)
+            guard !name.isEmpty else { continue }
             result.append(AppRef(bundleId: bundleId, name: name, url: entry.get("url")?.stringValue))
         }
         return result
@@ -146,7 +210,7 @@ public struct AppIndex: Sendable {
                 ("url", app.url.map { JSONValue.string($0) } ?? .null),
             ])
         }
-        let text = JSON.stringify(.object([("dirs", .array(dirEntries)), ("apps", .array(appEntries))]))
+        let text = JSON.stringify(.object([("version", .int(Self.cacheVersion)), ("dirs", .array(dirEntries)), ("apps", .array(appEntries))]))
         let directory = cacheURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? text.write(to: cacheURL, atomically: true, encoding: .utf8)
@@ -172,8 +236,12 @@ public struct AppIndex: Sendable {
             guard let bundleId = application.bundleIdentifier, !seen.contains(bundleId) else { continue }
             seen.insert(bundleId)
             if isHelper(application.bundleURL) { continue }
-            let name = application.localizedName ?? URL(fileURLWithPath: application.bundleURL?.path ?? "")
+            let fallback = URL(fileURLWithPath: application.bundleURL?.path ?? "")
                 .deletingPathExtension().lastPathComponent
+            let rawName = application.localizedName ?? fallback
+            let cleaned = cleanDisplayName(rawName)
+            let name = cleaned.isEmpty ? cleanDisplayName(fallback) : cleaned
+            guard !name.isEmpty else { continue }
             result.append(AppRef(bundleId: bundleId, name: name, url: application.bundleURL?.path))
         }
         return result
@@ -182,7 +250,51 @@ public struct AppIndex: Sendable {
     /// Resolve a spoken app name or bundle id: exact match on name or bundle
     /// id, then word-prefix match ("settings" -> System Settings, "map" ->
     /// Maps), then aliases.
+    /// Turkish case suffixes commonly attached to app names in spoken/written Turkish:
+    /// "WhatsApp'ı", "whatsappı", "Safari'yi", "safariyi", "Slack'i", "Chrome'u", "Ayarları".
+    static func turkishStemCandidates(_ raw: String) -> [String] {
+        let trimmed = raw
+            .replacingOccurrences(of: "\u{0307}", with: "")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var candidates = [trimmed]
+        let lower = trimmed.lowercased()
+        let apostropheSuffixes = [
+            "'yı", "'yi", "'yu", "'yü", "'ya", "'ye",
+            "'nı", "'ni", "'nu", "'nü", "'nın", "'nin", "'nun", "'nün",
+            "'dan", "'den", "'tan", "'ten", "'da", "'de", "'ta", "'te",
+            "'ın", "'in", "'un", "'ün",
+            "'ı", "'i", "'u", "'ü", "'a", "'e",
+        ]
+        for suffix in apostropheSuffixes where lower.hasSuffix(suffix) {
+            let stem = String(trimmed.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            if !stem.isEmpty, !candidates.contains(stem) { candidates.append(stem) }
+        }
+        // Non-apostrophe spoken forms ("whatsappı", "safariyi", "slacki", "ayarları", "notları", "hesap makinesini").
+        let attachedSuffixes = [
+            "yı", "yi", "yu", "yü", "nı", "ni", "nu", "nü",
+            "ya", "ye", "ı", "i", "u", "ü", "a", "e",
+        ]
+        for suffix in attachedSuffixes where lower.hasSuffix(suffix) {
+            let stem = String(trimmed.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            if stem.count >= 2, !candidates.contains(stem) { candidates.append(stem) }
+        }
+        return candidates
+    }
+
     public func resolve(_ raw: String) -> AppResolution {
+        let direct = resolveExactOrPartial(raw)
+        if direct != .none { return direct }
+        for stem in AppIndex.turkishStemCandidates(raw).dropFirst() {
+            let hit = resolveExactOrPartial(stem)
+            if hit != .none { return hit }
+        }
+        return .none
+    }
+
+    private func resolveExactOrPartial(_ raw: String) -> AppResolution {
         let query = AppIndex.withoutArticle(raw)
         // "the" alone is no name, though it starts "The Unarchiver".
         guard !query.isEmpty, !["my", "the", "an", "a"].contains(query) else { return .none }
@@ -239,7 +351,10 @@ public struct AppIndex: Sendable {
     }
 
     private static func withoutArticle(_ raw: String) -> String {
-        var name = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        var name = raw
+            .replacingOccurrences(of: "\u{0307}", with: "")
+            .trimmingCharacters(in: .whitespaces)
+            .lowercased()
         for prefix in ["my ", "the ", "an ", "a "] where name.hasPrefix(prefix) {
             name = String(name.dropFirst(prefix.count))
         }
@@ -266,10 +381,13 @@ public struct AppIndex: Sendable {
     /// iTerm2, but "close the message" is not about Messages.
     func resolveToQuit(_ raw: String) -> AppRef? {
         guard let app = resolve(raw).singleApp else { return nil }
-        let said = AppIndex.withoutArticle(raw)
-        if named(said) == app { return app }
         let own = words(app.name).flatMap { [$0, $0.trimmingCharacters(in: .decimalDigits)] }
-        return Set(words(said)).isSubset(of: own) ? app : nil
+        for candidate in AppIndex.turkishStemCandidates(raw) {
+            let said = AppIndex.withoutArticle(candidate)
+            if named(said) == app { return app }
+            if !words(said).isEmpty, Set(words(said)).isSubset(of: own) { return app }
+        }
+        return nil
     }
 
     /// `resolve` for a name that was said: when nothing has the name, the one
@@ -278,30 +396,41 @@ public struct AppIndex: Sendable {
     func resolveHeard(_ raw: String) -> AppResolution {
         let name = withoutPoliteEnding(raw)
         var resolution = resolve(name)
-        for suffix in [" app", " application"] where resolution == .none && name.lowercased().hasSuffix(suffix) {
+        for suffix in [" app", " application", " uygulaması", " uygulamasi", " uygulamasını", " uygulamasini"]
+        where resolution == .none && name.lowercased().hasSuffix(suffix) {
             resolution = resolve(String(name.dropLast(suffix.count)))
         }
         guard resolution == .none else { return resolution }
-        let key = AppIndex.joined(name)
-        guard key.count >= 5 else { return .none }
-        let allowed = key.count >= 8 ? 2 : 1
-        let near = apps.compactMap { app -> (app: AppRef, distance: Int)? in
-            let other = AppIndex.joined(app.name)
-            guard other.count >= 5 else { return nil }
-            let distance = editDistance(key, other)
-            return distance <= allowed ? (app, distance) : nil
+        for candidate in AppIndex.turkishStemCandidates(name) {
+            let key = AppIndex.joined(candidate)
+            guard key.count >= 5 else { continue }
+            let allowed = key.count >= 8 ? 2 : 1
+            let near = apps.compactMap { app -> (app: AppRef, distance: Int)? in
+                let other = AppIndex.joined(app.name)
+                guard other.count >= 5 else { return nil }
+                let distance = editDistance(key, other)
+                return distance <= allowed ? (app, distance) : nil
+            }
+            guard let best = near.map(\.distance).min() else { continue }
+            let closest = near.filter { $0.distance == best }
+            if closest.count == 1 { return .found(closest[0].app) }
         }
-        guard let best = near.map(\.distance).min() else { return .none }
-        let closest = near.filter { $0.distance == best }
-        return closest.count == 1 ? .found(closest[0].app) : .none
+        return .none
     }
 
-    /// Names to expect in speech, the most likely first: installed by the
-    /// user, then the ones that come with macOS.
+    /// Names to expect in speech, the most likely first: high-frequency apps
+    /// installed on this Mac, then user-installed apps, then macOS apps.
     public func spokenNames(limit: Int) -> [String] {
+        let prioritySet = Set(AppIndex.priorityPromptNames.map { AppIndex.joined($0) })
+        let prioritized = AppIndex.priorityPromptNames.compactMap { target -> AppRef? in
+            let key = AppIndex.joined(target)
+            return apps.first { AppIndex.joined($0.name) == key }
+        }
         let system = apps.filter { $0.url?.hasPrefix("/System/Applications/") == true }
         let own = apps.filter { app in
-            guard let url = app.url else { return false }
+            guard !prioritySet.contains(AppIndex.joined(app.name)),
+                  let url = app.url
+            else { return false }
             return !url.hasPrefix("/System/") && AppIndex.defaultScanDirs.contains {
                 url.hasPrefix($0.path + "/")
             }
@@ -309,10 +438,14 @@ public struct AppIndex: Sendable {
         // Utilities people rarely open must not push out Notes and Mail.
         let common = system.filter { !$0.url!.contains("/Utilities/") }
         let rest = system.filter { $0.url!.contains("/Utilities/") }
-        let reserved = min(common.count, limit / 2)
+        let reserved = min(common.count, max(0, (limit - prioritized.count) / 2))
+        let ownBudget = max(0, limit - prioritized.count - reserved)
         var seen = Set<String>()
-        return (Array(own.prefix(limit - reserved)) + common + rest).map(\.name)
-            .filter { seen.insert($0).inserted }.prefix(limit).map { $0 }
+        return (prioritized + Array(own.prefix(ownBudget)) + common + Array(own.dropFirst(ownBudget)) + rest)
+            .map { AppIndex.cleanDisplayName($0.name) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .prefix(limit)
+            .map { $0 }
     }
 
     /// Resolve by bundle id (frontmost-app keymap lookup).

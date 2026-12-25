@@ -110,8 +110,12 @@ public enum CloudSTTRequest {
 
     /// A short hint so app names keep their spelling in either language.
     public static func prompt(appNames: [String], limit: Int = 40) -> String {
-        let names = appNames.prefix(limit).joined(separator: ", ")
-        let base = "Türkçe ve İngilizce konuşma; uygulama adları İngilizce olabilir. Turkish and English speech."
+        let names = appNames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(limit)
+            .joined(separator: ", ")
+        let base = "Türkçe ve İngilizce masaüstü komutları; uygulama adları İngilizce olabilir. Turkish and English macOS commands."
         return names.isEmpty ? base : base + " Apps: " + names + "."
     }
 
@@ -201,7 +205,7 @@ public struct UtteranceSegmenter: Sendable {
     }
 
     static let slice = 320 // 20 ms at 16 kHz
-    static let leadInSlices = 15 // 300 ms kept from before speech started
+    static let leadInSlices = 20 // 400 ms kept from before speech started
     static let maxUtteranceSamples = 16000 * 30
     static let floor: Float = 0.006
 
@@ -220,7 +224,7 @@ public struct UtteranceSegmenter: Sendable {
     private var quietSlices = 0
     private var inSpeech = false
 
-    public init(minSpeechMs: Double = 200, hangMs: Double = 400) {
+    public init(minSpeechMs: Double = 200, hangMs: Double = 500) {
         self.minSpeechMs = minSpeechMs
         self.hangMs = hangMs
     }

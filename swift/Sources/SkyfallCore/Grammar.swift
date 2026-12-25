@@ -136,8 +136,15 @@ public func parseRequest(_ text: String) -> InstantParse? {
 }
 
 private func normalizeGrammarText(_ text: String) -> String {
-    var result = text.lowercased().trimmingCharacters(in: .whitespaces)
-    while result.hasSuffix(".") { result = String(result.dropLast()).trimmingCharacters(in: .whitespaces) }
+    var result = text
+        .replacingOccurrences(of: "\u{0307}", with: "")
+        .replacingOccurrences(of: "\u{2019}", with: "'")
+        .replacingOccurrences(of: "\u{2018}", with: "'")
+        .lowercased()
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    while result.hasSuffix(".") {
+        result = String(result.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     return result
 }
 
@@ -230,27 +237,54 @@ private func foldTurkish(_ text: String) -> String {
         .replacingOccurrences(of: "ü", with: "u")
 }
 
+private func stripTurkishAppWord(_ raw: String) -> String {
+    var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = foldTurkish(result)
+    for tail in [" uygulamasini", " uygulamasi", " uygulamasindan"] where lower.hasSuffix(tail) {
+        result = String(result.dropLast(tail.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        break
+    }
+    return result
+}
+
 private func parseTurkishCommand(_ lowered: String) -> Command? {
     let folded = foldTurkish(lowered)
     switch folded {
     case "dur", "durdur", "bekle": return .sessionControl(verb: "stop")
     case "iptal", "iptal et", "vazgec": return .sessionControl(verb: "cancel")
-    case "asagi kaydir", "asagi": return .scroll(.down, amount: 1)
-    case "yukari kaydir", "yukari": return .scroll(.up, amount: 1)
+    case "asagi kaydir", "asagi", "asagi in": return .scroll(.down, amount: 1)
+    case "yukari kaydir", "yukari", "yukari cik": return .scroll(.up, amount: 1)
     case "sekmeyi kapat", "sekme kapat": return .closeTab
     case "yeni sekme", "yeni sekme ac": return .newTab
     case "sonraki sekme": return .nextTab
     case "onceki sekme": return .prevTab
-    case "pencereyi kapat": return .closeWindow
+    case "pencereyi kapat", "pencere kapat": return .closeWindow
     case "yeni pencere", "yeni pencere ac": return .newWindow
     case "geri", "geri git": return .back
     case "ileri", "ileri git": return .forward
     case "yenile", "sayfayi yenile": return .reload
+    case "kopyala": return .copy
+    case "yapistir": return .paste
+    case "kes": return .cut
+    case "geri al": return .undo
+    case "yinele": return .redo
+    case "kaydet": return .save
+    case "yazdir": return .print
+    case "hepsini sec", "tumunu sec": return .selectAll
+    case "yakinlastir", "buyut": return .zoomIn
+    case "uzaklastir": return .zoomOut
+    case "gercek boyut": return .actualSize
+    case "gizle", "uygulamayi gizle":
+        if let combo = KeyCombo(machine: "cmd+h") { return .press(combo) }
+    case "kucult", "pencereyi kucult", "simge durumuna kucult":
+        if let combo = KeyCombo(machine: "cmd+m") { return .press(combo) }
+    case "tam ekran", "tam ekran yap":
+        if let combo = KeyCombo(machine: "ctrl+cmd+f") { return .press(combo) }
     default: break
     }
-    // "<app> kapat" -> quit named app.
-    if lowered.hasSuffix(" kapat") {
-        let rest = String(lowered.dropLast(" kapat".count)).trimmingCharacters(in: .whitespaces)
+    // "<app> kapat" / "<app> çık" -> quit named app.
+    for suffix in [" kapat", " cik", " çık"] where folded.hasSuffix(foldTurkish(suffix)) {
+        let rest = stripTurkishAppWord(String(lowered.dropLast(suffix.count)))
         let foldedRest = foldTurkish(rest)
         if !rest.isEmpty,
            foldedRest != "sekme", foldedRest != "sekmeyi",
@@ -259,22 +293,20 @@ private func parseTurkishCommand(_ lowered: String) -> Command? {
             return .quitApp(name: rest)
         }
     }
-    // "<app> aç" / "<app> ac" -> .open(names:), resolved against the installed
-    // app index by instantPlan so non-app phrases fall through to the model.
-    for suffix in [" aç", " ac"] {
-        if lowered.hasSuffix(suffix) {
-            let rest = String(lowered.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
-            let foldedRest = foldTurkish(rest)
-            guard !rest.isEmpty,
-                  foldedRest != "sekme",
-                  foldedRest != "yeni sekme",
-                  foldedRest != "pencere",
-                  foldedRest != "yeni pencere"
-            else { break }
-            let names = openNameTokens(rest)
-            if !names.isEmpty { return .open(names: names) }
-            break
-        }
+    // "<app> aç" / "<app> geç" / "<app> odaklan" / "<app> göster" / "<app> başlat" -> .open(names:),
+    // resolved against the installed app index by instantPlan so non-app phrases fall through to the model.
+    for suffix in [" ac", " gec", " odaklan", " goster", " baslat", " getir"] where folded.hasSuffix(suffix) {
+        let rest = stripTurkishAppWord(String(lowered.dropLast(suffix.count)))
+        let foldedRest = foldTurkish(rest)
+        guard !rest.isEmpty,
+              foldedRest != "sekme",
+              foldedRest != "yeni sekme",
+              foldedRest != "pencere",
+              foldedRest != "yeni pencere"
+        else { break }
+        let names = openNameTokens(rest)
+        if !names.isEmpty { return .open(names: names) }
+        break
     }
     return nil
 }
@@ -459,7 +491,7 @@ public func openNameTokens(_ rest: String) -> [String] {
     var current = ""
     for token in rest.split(separator: " ") {
         let word = String(token)
-        if word.lowercased() == "and" || word == "," {
+        if word.lowercased() == "and" || word.lowercased() == "ve" || word == "," {
             if !current.isEmpty { result.append(current) }
             current = ""
         } else {
