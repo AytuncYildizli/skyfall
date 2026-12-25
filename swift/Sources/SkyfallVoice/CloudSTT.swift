@@ -344,8 +344,8 @@ public final class CloudSTTEngine: @unchecked Sendable {
     private let session: URLSession
 
     /// Called in utterance order with the transcript, or with the error to show.
-    public var onTranscript: (@Sendable (String) -> Void)?
-    public var onError: (@Sendable (CloudSTTError) -> Void)?
+    public var onTranscript: (@Sendable (String) async -> Void)?
+    public var onError: (@Sendable (CloudSTTError) async -> Void)?
 
     public init(
         config: CloudSTTConfig,
@@ -417,10 +417,10 @@ public final class CloudSTTEngine: @unchecked Sendable {
             do {
                 let text = try await self.transcribe(samples)
                 guard self.isCurrent(generation) else { return }
-                if !text.isEmpty { self.onTranscript?(text) }
+                if !text.isEmpty { await self.onTranscript?(text) }
             } catch {
                 guard self.isCurrent(generation) else { return }
-                self.onError?(CloudSTTRequest.mapTransportError(error))
+                await self.onError?(CloudSTTRequest.mapTransportError(error))
             }
         }
         lock.unlock()

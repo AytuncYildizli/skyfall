@@ -248,10 +248,10 @@ public final class UnifiedVoiceSession {
                 )
                 let engine = CloudSTTEngine(config: config)
                 engine.onTranscript = { [weak self] text in
-                    Task { @MainActor in self?.emitCloudFinal(text) }
+                    await self?.emitCloudFinal(text)
                 }
                 engine.onError = { [weak self] error in
-                    Task { @MainActor in self?.emit(.status(error.description)) }
+                    await self?.emitCloudStatus(error.description)
                 }
                 cloudEngine = engine
                 active = .cloudSTT
@@ -576,6 +576,11 @@ public final class UnifiedVoiceSession {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, started else { return }
         emit(.final(text: trimmed, decodeMs: 0, startedAt: uptimeMs()))
+    }
+
+    private func emitCloudStatus(_ text: String) {
+        guard started else { return }
+        emit(.status(text))
     }
 
     private func flushCloud() async {
