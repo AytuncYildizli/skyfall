@@ -624,6 +624,42 @@ enum Snapshots {
         print("wrote \(name).png")
     }
 
+    /// Visual proof for the HUD and the Yaka arrow, which live panels hide
+    /// from screen capture (`sharingType = .none`).
+    @MainActor
+    static func renderVisualProof(to dir: URL) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try render(
+            SkyfallOrbView(state: .listening).frame(width: BarMorph.orbSide, height: BarMorph.orbSide).padding(12),
+            to: dir, name: "folded-orb"
+        )
+        var bar = SessionSnapshot()
+        bar.state = .listening
+        bar.micEnabled = true
+        bar.speechActive = true
+        bar.inputLevel = 0.3
+        let title = "(350) Can the NEW Porsche Cayenne HUMILIATE a 911 Turbo S? DRAG RACE - YouTube"
+        bar.target = TargetInfo(
+            appName: "Google Chrome", pid: 1,
+            location: title + String(repeating: " · very long tab title", count: 30)
+        )
+        try render(SkyfallBarView(snapshot: bar).padding(16), to: dir, name: "bar-long-title")
+
+        let flight = YakaFlight(start: CGPoint(x: 80, y: 300), end: CGPoint(x: 560, y: 90))
+        let started = Date()
+        for (name, elapsed, launchOnly) in [
+            ("yaka-midflight", 0.5 * YakaFlight.flightSeconds, false),
+            ("yaka-arrival", YakaFlight.flightSeconds + 0.08, false),
+        ] {
+            let shot = YakaShot(flight: flight, started: started, launchOnly: launchOnly)
+            let view = Canvas { context, _ in
+                YakaDrawing.draw(shot, at: started.addingTimeInterval(elapsed), in: &context)
+            }
+            .frame(width: 640, height: 380)
+            try render(view, to: dir, name: name)
+        }
+    }
+
     /// Card above bar, the live stacking (the card anchors above the bar).
     private static func barAndCard(_ snapshot: SessionSnapshot) -> some View {
         VStack(spacing: 18) {

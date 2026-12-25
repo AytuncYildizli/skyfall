@@ -1905,9 +1905,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             // command must replace that paused plan, or every later phrase is
             // transcribed and then dropped.
             let paused = active.withLock { $0.paused && !$0.pendingConfirm && $0.agent == nil }
-            if paused, !RequestGate.isFragment(trimmed), !RequestGate.isFiller(trimmed) {
+            if paused, !RequestGate.isFragment(trimmed), !RequestGate.isFiller(trimmed),
+                let replacement = admitVoice(trimmed) {
                 Logger(subsystem: "com.aytunc.yondu", category: "voice").info("replace paused request with=\(trimmed, privacy: .public)")
-                _ = replaceRequest(trimmed)
+                _ = replaceRequest(replacement)
                 return
             }
             vadDebugLog("segment: request already active, dropped (active \(active.info.id.prefix(8)): \(active.info.text.prefix(30)))")
@@ -1984,8 +1985,27 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             holdFragment(stripped)
             return
         }
-        Logger(subsystem: "com.aytunc.yondu", category: "voice").info("route text=\(stripped, privacy: .public) parsed=\(String(describing: parseRequest(stripped)), privacy: .public)")
-        submitRequest(stripped)
+        guard let admitted = admitVoice(stripped) else { return }
+        Logger(subsystem: "com.aytunc.yondu", category: "voice").info("route text=\(admitted, privacy: .public) parsed=\(String(describing: parseRequest(admitted)), privacy: .public)")
+        submitRequest(admitted)
+    }
+
+    /// Hands-free hears the whole room. Speech that is not a command, not
+    /// addressed to Yondu and has no action verb is dropped here, before the
+    /// HUD or the planner. Other activation modes already gate on the wake
+    /// phrase or the held key.
+    func admitVoice(_ text: String) -> String? {
+        guard voiceSettings.activation == .handsFree else { return text }
+        let awaiting = withLock { pendingAsk != nil || pendingChoice != nil }
+        switch ambientVerdict(text, awaitingAnswer: awaiting) {
+        case .run(let admitted):
+            return admitted
+        case .drop:
+            vadDebugLog("ambient-dropped: \(text)")
+            Logger(subsystem: "com.aytunc.yondu", category: "voice").info("ambient-dropped text=\(text, privacy: .public)")
+            withLock { sealTimelineLocked(reason: "ambient-dropped") }
+            return nil
+        }
     }
 
     /// Hold a fragment for the join window: if speech resumes, the next final
@@ -2041,7 +2061,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         guard let text else { return }
         vadDebugLog("held fragment released: \(text)")
-        submitRequest(text)
+        guard let admitted = admitVoice(text) else { return }
+        submitRequest(admitted)
     }
 
     /// Drop a held fragment that outlived `maxHoldMs` without being joined.
