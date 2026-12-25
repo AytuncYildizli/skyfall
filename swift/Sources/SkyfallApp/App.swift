@@ -566,18 +566,20 @@ final class PanelController {
             guard let bounds = window[kCGWindowBounds as String] as? [String: Any],
                   let x = bounds["X"] as? CGFloat, let y = bounds["Y"] as? CGFloat,
                   let w = bounds["Width"] as? CGFloat, let h = bounds["Height"] as? CGFloat else { continue }
-            let windowFrame = CGRect(x: x, y: y, width: w, height: h) // top-left origin
-            for screen in NSScreen.screens {
-                // Convert the window's top-left rect into the screen's
-                // bottom-left frame.
-                let appKitY = screen.frame.maxY - windowFrame.maxY
-                if screen.frame.contains(CGRect(x: windowFrame.minX, y: appKitY, width: windowFrame.width, height: windowFrame.height)) {
-                    return screen
-                }
-            }
+            let screens = NSScreen.screens
+            guard let first = screens.first else { return nil }
+            let windowFrame = appKitFrame(CGRect(x: x, y: y, width: w, height: h), firstScreen: first.frame)
+            if let screen = screens.first(where: { $0.frame.contains(windowFrame) }) { return screen }
         }
         return nil
     }
+}
+
+/// A rectangle counted from the top of the first screen, as the window list
+/// has it, counted from that screen's bottom instead, as AppKit does. That is
+/// so for windows on every screen.
+func appKitFrame(_ frame: CGRect, firstScreen: CGRect) -> CGRect {
+    CGRect(x: frame.minX, y: firstScreen.maxY - frame.maxY, width: frame.width, height: frame.height)
 }
 
 // MARK: - Request field
@@ -1210,7 +1212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startSession(demo: Bool) {
-        (driver as? RealSession)?.stopAgentTask()
+        // Its request would go on unseen, with no Stop button.
+        (driver as? RealSession)?.globalStop()
         eventTask?.cancel()
         let newDriver: any SessionDriver
         if demo {
@@ -1752,7 +1755,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !demo, !focusTest, !autopilot, requestText == nil else { return }
         // A regular app has a window open: setup or Settings.
         updates.startAutomaticChecks { [weak self] in
-            self?.store.snapshot.request == nil && NSApp.activationPolicy() != .regular
+            // The snapshot keeps a finished request, so its presence says nothing.
+            self?.store.snapshot.isActive() == false && NSApp.activationPolicy() != .regular
         }
     }
 

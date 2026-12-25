@@ -75,9 +75,10 @@ final class VoiceHealth {
         engine: VoiceEngineKind = .parakeet, now: Date = Date()
     ) {
         switch event {
-        case .error:
+        case .error(let message) where message.hasPrefix(RealSession.voiceUnavailable):
             // The session's own error for a missing stack is terse; replace
-            // it with what is missing and where to get it.
+            // it with what is missing and where to get it. Any other error
+            // stays: without voice, a failed request still says why.
             let missing = Self.missingVoiceParts(modelsRoot: modelsRoot, engine: engine)
             if !missing.isEmpty {
                 snapshot.statusText = Self.missingMessage(missing)

@@ -217,6 +217,8 @@ public final class OnboardingController {
             // predate the extracted-directory check).
             if state.downloadStatuses[artifact.id] == .verified,
                manager.isPresent(artifact, modelsRoot: modelsRoot) { continue }
+            // Paused while the one before it was installed.
+            if installed, manager.isPauseRequested { return DownloadRunResult(verified: false, error: nil) }
             state.setDownloadStatus(.running(progress: nil), for: artifact.id)
             do {
                 try await manager.fetch(artifact, modelsRoot: modelsRoot, token: token)

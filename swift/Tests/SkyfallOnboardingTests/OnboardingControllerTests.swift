@@ -140,6 +140,14 @@ final class OnboardingControllerTests: XCTestCase {
     }
 
     func testPauseStopsTheArtifactsAfterIt() async throws {
+        try await pauseStopsTheNextArtifact(at: .verifying)
+    }
+
+    func testPauseDuringAnInstallStopsTheArtifactsAfterIt() async throws {
+        try await pauseStopsTheNextArtifact(at: .installing)
+    }
+
+    private func pauseStopsTheNextArtifact(at pausePhase: DownloadPhase) async throws {
         let first = "http://127.0.0.1:1/first.bin", second = "http://127.0.0.1:1/second.bin"
         let body = Data(repeating: 7, count: 1000)
         StubDownloadProtocol.reset()
@@ -149,7 +157,7 @@ final class OnboardingControllerTests: XCTestCase {
         configuration.protocolClasses = [StubDownloadProtocol.self]
         let manager = DownloadManager(session: URLSession(configuration: configuration))
         manager.onPhase = { [weak manager] phase in
-            if phase == .verifying { manager?.pause() }
+            if phase == pausePhase { manager?.pause() }
         }
         let sha = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
         func item(_ id: String, _ url: String) -> ModelArtifact {

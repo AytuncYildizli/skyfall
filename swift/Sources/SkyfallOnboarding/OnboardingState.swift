@@ -101,6 +101,9 @@ public final class OnboardingState: ObservableObject {
                let statuses = try? JSONDecoder().decode([String: DownloadArtifactStatus].self, from: data) {
                 downloadStatuses = statuses
             }
+        } else {
+            // Or the next launch would find the old record under the new schema.
+            Self.reset(defaults: defaults)
         }
         // Record the schema this state was built against: a future bump
         // re-runs the steps even when nothing was marked complete yet.

@@ -59,6 +59,16 @@ import Testing
         panel.orderOut(nil)
     }
 
+    @Test("A window on a taller second screen is found there")
+    func windowOnTheSecondScreen() {
+        let first = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let second = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        // 100 points above the top of the first screen.
+        let window = appKitFrame(CGRect(x: 1500, y: -100, width: 800, height: 600), firstScreen: first)
+        #expect(window == CGRect(x: 1500, y: 400, width: 800, height: 600))
+        #expect(second.contains(window))
+    }
+
     private func cornerAlphas(_ view: some View) throws -> [UInt8] {
         let (alpha, width, height) = try render(view)
         // The middle is drawn, or empty corners would mean nothing.

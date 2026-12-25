@@ -19,4 +19,15 @@ import Testing
         VoiceHealth.clearMissing(&snapshot)
         #expect(snapshot.statusIsError)
     }
+
+    @Test("Without the voice models, another error keeps its own words")
+    func otherErrors() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("none-\(UUID().uuidString)")
+        var snapshot = SessionSnapshot()
+        let error = SessionEvent.error("Could not reach the window")
+        snapshot.apply(error)
+        VoiceHealth().process(error, snapshot: &snapshot, modelsRoot: root)
+        #expect(snapshot.statusText == "Could not reach the window")
+        #expect(snapshot.statusIsError)
+    }
 }

@@ -182,6 +182,10 @@ public final class DownloadManager: @unchecked Sendable {
         activeTask.withLock { $0 }?.cancel()
     }
 
+    /// Pause was asked for since the last fetch began, maybe only during the
+    /// install after it, which goes on to its end.
+    var isPauseRequested: Bool { cancelRequested.withLock { $0 } }
+
     // MARK: Fetch
 
     /// Stream the artifact into staging, resuming any partial, verifying the
