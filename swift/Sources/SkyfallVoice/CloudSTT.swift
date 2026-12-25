@@ -378,9 +378,7 @@ public final class CloudSTTEngine: @unchecked Sendable {
 
     /// Send the utterance in progress, then wait for every pending transcript.
     public func flush() async {
-        lock.lock()
-        let last = segmenter.flush()
-        lock.unlock()
+        let last = withLock { segmenter.flush() }
         if let last { enqueue(last.samples) }
         let pending = withLock { tail }
         await pending?.value
