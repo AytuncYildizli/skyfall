@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "skyfall",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS(.v26)],
     products: [
         .executable(name: "skyfall", targets: ["skyfall"]),
         .library(name: "SkyfallVoice", targets: ["SkyfallVoice"]),
@@ -17,8 +17,6 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
-        // Replaces the installed app: exact, so a new version is read first.
-        .package(url: "https://github.com/mxcl/AppUpdater", exact: "4.2.2"),
     ],
     targets: [
         .target(name: "SkyfallLiteRT"),
@@ -67,7 +65,6 @@ let package = Package(
         .target(name: "SkyfallSession", dependencies: ["SkyfallCore", "SkyfallVoice"]),
         .executableTarget(name: "SkyfallApp", dependencies: [
             "SkyfallSession", "SkyfallOnboarding", "SkyfallVoice",
-            .product(name: "AppUpdater", package: "AppUpdater"),
         ]),
         // Round 12: the test fixture app for live control (buttons, text
         // field, list, delete needing confirmation, undo stack). Never driven

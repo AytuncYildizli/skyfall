@@ -114,10 +114,14 @@ public final class OnboardingController {
     /// The step to open at launch, nil when setup is complete. A finished
     /// setup reopens at the download when the model the app loads is not
     /// there: an update can move to a new model file.
-    public func launchStep() -> OnboardingStep? {
+    public func launchStep(requireModelArtifacts: Bool = OpenAICompatConfig.usesLiteRT) -> OnboardingStep? {
         guard state.isComplete else {
-            return OnboardingStep.allCases.first { !state.completed.contains($0.rawValue) }
+            return OnboardingStep.allCases.first { step in
+                if !requireModelArtifacts && step == .download { return false }
+                return !state.completed.contains(step.rawValue)
+            }
         }
+        guard requireModelArtifacts else { return nil }
         let missing = lock.model.contains { !manager.isPresent($0, modelsRoot: modelsRoot) }
         return missing ? .download : nil
     }

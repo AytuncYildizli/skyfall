@@ -48,11 +48,12 @@ lock="$root/config/runtime.lock"
 icon="$root/assets/AppIcon.icns"
 entitlements="$root/config/Skyfall.entitlements"
 
-[[ -f "$litert_dylib" && -f "$dispatch_dylib" && -f "$sherpa_dylib" && -f "$onnxruntime_dylib" ]] || {
-	echo "runtime dylibs missing: $runtime" >&2
-	echo "run scripts/fetch_runtime.sh first" >&2
-	exit 1
-}
+have_runtime=0
+if [[ -f "$litert_dylib" && -f "$dispatch_dylib" && -f "$sherpa_dylib" && -f "$onnxruntime_dylib" ]]; then
+	have_runtime=1
+else
+	echo "==> pure-Swift build (no LiteRT/sherpa dylibs in $runtime; using OpenAI-compatible backend)"
+fi
 [[ -f "$icon" ]] || {
 	echo "icon missing: $icon" >&2
 	echo "run scripts/make_icon.sh first" >&2
@@ -93,7 +94,7 @@ verify_lock() {
 	}
 	echo "==> runtime lock verified ($(grep '^LITERT_LM_NIGHTLY_VERSION=' "$lock" | cut -d= -f2) + $(grep '^APPLE_COREAI_NIGHTLY_VERSION=' "$lock" | cut -d= -f2) + sherpa $(grep '^SHERPA_ONNX_VERSION=' "$lock" | cut -d= -f2))"
 }
-verify_lock
+if [[ $have_runtime -eq 1 ]]; then verify_lock; fi
 
 if [[ $release -eq 1 ]]; then
 	echo "==> swift build -c release"
@@ -110,10 +111,12 @@ echo "==> assembling $app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp "$bin" "$app/Contents/MacOS/Skyfall"
-cp "$litert_dylib" "$app/Contents/Frameworks/liblitert-lm.dylib"
-cp "$dispatch_dylib" "$app/Contents/Frameworks/libLiteRtDispatch_AppleCoreAI.dylib"
-cp "$sherpa_dylib" "$app/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
-cp "$onnxruntime_dylib" "$app/Contents/Frameworks/libonnxruntime.dylib"
+if [[ $have_runtime -eq 1 ]]; then
+	cp "$litert_dylib" "$app/Contents/Frameworks/liblitert-lm.dylib"
+	cp "$dispatch_dylib" "$app/Contents/Frameworks/libLiteRtDispatch_AppleCoreAI.dylib"
+	cp "$sherpa_dylib" "$app/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
+	cp "$onnxruntime_dylib" "$app/Contents/Frameworks/libonnxruntime.dylib"
+fi
 cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 cp "$root/config/models.lock" "$app/Contents/Resources/models.lock"
 cp "$root/keymap.json" "$app/Contents/Resources/keymap.json"

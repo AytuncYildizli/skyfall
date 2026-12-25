@@ -275,7 +275,7 @@ struct SpeechLanguageRow: View {
         } label: {
             Text("Language")
             Text(engine == .appleSpeechAnalyzer
-                 ? "macOS downloads a language the first time. Skyfall's instant commands and its check for risky buttons know English only."
+                 ? "macOS downloads a language the first time. Supports English (en-US) and Turkish (tr-TR) commands and replies."
                  : "Only for Apple SpeechAnalyzer.")
         }
         .pickerStyle(.menu)
@@ -283,9 +283,9 @@ struct SpeechLanguageRow: View {
         .task { languages = await AppleSpeechEngine.supportedLanguages() }
     }
 
-    /// The chosen one is there before the list has loaded.
+    /// English, Turkish (tr-TR), and the chosen locale are always available immediately.
     private var choices: [String] {
-        Set(languages + [chosen]).sorted {
+        Set(languages + [chosen, "en-US", "tr-TR"]).sorted {
             Self.name($0).localizedStandardCompare(Self.name($1)) == .orderedAscending
         }
     }
@@ -397,7 +397,7 @@ enum ReplyVoices {
         voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices(),
         languages: [String] = Locale.preferredLanguages
     ) -> [Choice] {
-        let wanted = Set((["en"] + languages).compactMap { Locale(identifier: $0).language.languageCode })
+        let wanted = Set((["en", "tr"] + languages).compactMap { Locale(identifier: $0).language.languageCode })
         return voices
             .filter { voice in
                 !voice.voiceTraits.contains(.isNoveltyVoice)

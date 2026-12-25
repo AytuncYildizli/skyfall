@@ -533,6 +533,7 @@ private struct SettingsPane: View {
 
     @ViewBuilder
     private var models: some View {
+        OpenAICompatEndpointSection()
         if let library {
             ModelsSections(controller: library, state: library.state)
         } else {
@@ -791,5 +792,89 @@ private struct ModelsSections: View {
         bytes >= 1_000_000_000
             ? String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
             : String(format: "%.0f MB", Double(bytes) / 1_000_000)
+    }
+}
+
+
+private struct OpenAICompatEndpointSection: View {
+    @AppStorage(OpenAICompatConfig.apiBaseKey) private var apiBase = OpenAICompatConfig.defaultAPIBase
+    @AppStorage(OpenAICompatConfig.apiModelKey) private var apiModel = ""
+    @AppStorage(OpenAICompatConfig.allowRemoteKey) private var allowRemote = false
+    @State private var apiKey = ""
+    @State private var keyStatus: String?
+
+    private var activePreset: OpenAICompatPreset {
+        OpenAICompatPreset.matching(apiBase: apiBase, model: apiModel)
+    }
+
+    var body: some View {
+        Section {
+            HStack(spacing: 6) {
+                ForEach(OpenAICompatPreset.allCases) { preset in
+                    Button(preset.title) {
+                        applyPreset(preset)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(activePreset == preset ? .accentColor : .secondary)
+                }
+            }
+            TextField("API Base URL", text: $apiBase, prompt: Text(OpenAICompatConfig.defaultAPIBase))
+            TextField("Model ID", text: $apiModel, prompt: Text("Auto-detect from /v1/models"))
+            HStack {
+                SecureField("API Key (stored in macOS Keychain)", text: $apiKey)
+                    .onSubmit { saveKeychainKey() }
+                Button("Save Key") { saveKeychainKey() }
+                    .controlSize(.small)
+                if !apiKey.isEmpty {
+                    Button("Clear") { clearKeychainKey() }
+                        .controlSize(.small)
+                }
+            }
+            if let keyStatus {
+                Text(keyStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Toggle("Allow remote (non-LAN) endpoints", isOn: $allowRemote)
+        } header: {
+            Text("Local Model / OpenAI-Compatible Endpoint")
+        } footer: {
+            Text("Presets switch instantly between Spark DeepSeek, OpenAI, xAI, or a custom endpoint. API keys are stored in macOS Keychain (com.aytunc.skyfall.api-key), never in UserDefaults. SKYFALL_API_BASE, SKYFALL_MODEL, and SKYFALL_API_KEY env vars override these values.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .onAppear {
+            // Drop any legacy plain-text key from UserDefaults.
+            UserDefaults.standard.removeObject(forKey: "skyfall.apiKey")
+            apiKey = APIKeyStore.read() ?? ""
+        }
+    }
+
+    private func applyPreset(_ preset: OpenAICompatPreset) {
+        if preset != .custom {
+            apiBase = preset.apiBase
+            apiModel = preset.model
+        }
+        allowRemote = preset.allowRemote
+    }
+
+    private func saveKeychainKey() {
+        UserDefaults.standard.removeObject(forKey: "skyfall.apiKey")
+        do {
+            try APIKeyStore.save(apiKey)
+            keyStatus = apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Key removed from Keychain."
+                : "Saved to macOS Keychain."
+        } catch {
+            keyStatus = "Keychain save failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func clearKeychainKey() {
+        apiKey = ""
+        APIKeyStore.delete()
+        UserDefaults.standard.removeObject(forKey: "skyfall.apiKey")
+        keyStatus = "Key removed from Keychain."
     }
 }
