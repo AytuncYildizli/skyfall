@@ -160,6 +160,12 @@ import Testing
             AppRef(bundleId: "com.apple.screenshot.launcher", name: "Screenshot", url: "/System/Applications/Utilities/Screenshot.app"),
             AppRef(bundleId: "com.apple.ActivityMonitor", name: "Activity Monitor", url: "/System/Applications/Utilities/Activity Monitor.app"),
             AppRef(bundleId: "notion.id", name: "Notion", url: "/Applications/Notion.app"),
+            AppRef(bundleId: "ru.keepcoder.Telegram", name: "Telegram", url: "/Applications/Telegram.app"),
+            AppRef(bundleId: "com.figma.Desktop", name: "Figma", url: "/Applications/Figma.app"),
+            AppRef(bundleId: "company.thebrowser.Browser", name: "Arc", url: "/Applications/Arc.app"),
+            AppRef(bundleId: "com.google.antigravity", name: "Antigravity", url: "/Applications/Antigravity.app"),
+            AppRef(bundleId: "com.superset.desktop", name: "Superset", url: "/Applications/Superset.app"),
+            AppRef(bundleId: "com.apple.dt.Xcode", name: "Xcode", url: "/Applications/Xcode.app"),
         ]
         let index = AppIndex(scanDirs: [], running: apps)
         let cases: [(String, String)] = [
@@ -185,6 +191,14 @@ import Testing
             ("Bana Safari'yi açar mısın", "com.apple.Safari"),
             ("Open Slack", "com.tinyspeck.slackmacgap"),
             ("Slack’i aç", "com.tinyspeck.slackmacgap"),
+            ("smaki aç", "com.tinyspeck.slackmacgap"),
+            ("smacke aç", "com.tinyspeck.slackmacgap"),
+            ("Telegram'ı aç", "ru.keepcoder.Telegram"),
+            ("Figma'yı aç", "com.figma.Desktop"),
+            ("Arc'ı aç", "company.thebrowser.Browser"),
+            ("Antigravity'yi aç", "com.google.antigravity"),
+            ("Superset'i aç", "com.superset.desktop"),
+            ("Xcode'u aç", "com.apple.dt.Xcode"),
         ]
         for (phrase, bundle) in cases {
             guard case .openList(let names) = parseRequest(phrase), let first = names.first else {
@@ -208,5 +222,16 @@ import Testing
         #expect(parseRequest("sesi aç") == nil)
         #expect(parseRequest("sesi kapat") == nil)
         #expect(parseRequest("Slack ve WhatsApp'ı aç") == .openList(names: ["slack", "whatsapp'ı"]))
+        #expect(parseRequest("hide") == .single(.press(KeyCombo(machine: "cmd+h")!)))
+        #expect(parseRequest("minimize") == .single(.press(KeyCombo(machine: "cmd+m")!)))
+        #expect(parseRequest("fullscreen") == .single(.press(KeyCombo(machine: "ctrl+cmd+f")!)))
+        #expect(parseRequest("hide Slack") == .compound([
+            .open(names: ["slack"]),
+            .press(KeyCombo(machine: "cmd+h")!),
+        ]))
+        #expect(parseRequest("minimize Slack") == .compound([
+            .open(names: ["slack"]),
+            .press(KeyCombo(machine: "cmd+m")!),
+        ]))
     }
 }

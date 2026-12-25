@@ -1901,6 +1901,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return
         }
         if let active = withLock({ request }) {
+            // A mouse move pauses a plan and leaves it active. The next spoken
+            // command must replace that paused plan, or every later phrase is
+            // transcribed and then dropped.
+            let paused = active.withLock { $0.paused && !$0.pendingConfirm && $0.agent == nil }
+            if paused, !RequestGate.isFragment(trimmed), !RequestGate.isFiller(trimmed) {
+                Logger(subsystem: "com.aytunc.yondu", category: "voice").info("replace paused request with=\(trimmed, privacy: .public)")
+                _ = replaceRequest(trimmed)
+                return
+            }
             vadDebugLog("segment: request already active, dropped (active \(active.info.id.prefix(8)): \(active.info.text.prefix(30)))")
             return
         }
