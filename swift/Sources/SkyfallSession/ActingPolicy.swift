@@ -49,7 +49,7 @@ public struct AppPermissionRequest: Equatable, Sendable {
     }
 
     public var question: String {
-        opens ? "Let Skyfall open and use \(name)?" : "Let Skyfall click and type in \(name)?"
+        opens ? "Let Yondu open and use \(name)?" : "Let Yondu click and type in \(name)?"
     }
 
     /// Identity within one request.

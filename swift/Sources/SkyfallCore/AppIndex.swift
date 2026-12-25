@@ -97,7 +97,7 @@ public struct AppIndex: Sendable {
     /// request after launch doesn't pay for a full directory walk.
     private static var cacheURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches/Skyfall/apps.json")
+            .appendingPathComponent("Library/Caches/Yondu/apps.json")
     }
 
     /// Load the cache when every scan directory's modification date still

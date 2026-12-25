@@ -873,7 +873,7 @@ final class FocusTest {
         if name == frontmostChanges.last { return }
         frontmostChanges.append(name)
         if name == "SkyfallApp" {
-            failures.append("frontmost became Skyfall (\(frontmostChanges.suffix(3)))")
+            failures.append("frontmost became Yondu (\(frontmostChanges.suffix(3)))")
         }
     }
 
@@ -1221,6 +1221,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             demoSession.looping = !focusTest // design review loops the timeline
             newDriver = demoSession
         } else {
+            // Parakeet needs the sherpa runtime and its models. When they are
+            // not installed, Apple's on-device speech runs instead, so voice
+            // works out of the box.
+            if settings.voiceEngine == .parakeet,
+               !VoiceHealth.missingVoiceParts(modelsRoot: SkyfallCore.modelRoot(), engine: .parakeet).isEmpty {
+                settings.voiceEngine = .appleSpeechAnalyzer
+                settings.refresh()
+            }
             let real = RealSession(
                 micEnabled: settings.micEnabled,
                 modelsRoot: SkyfallCore.modelRoot(),
@@ -1649,9 +1657,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
 
+    /// The Yondu icon for the menu bar (bundled `menubar_icon.png`, in color).
+    static func menuBarIcon() -> NSImage? {
+        let image: NSImage?
+        if let url = Bundle.main.url(forResource: "menubar_icon", withExtension: "png") {
+            image = NSImage(contentsOf: url)
+        } else {
+            image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Yondu")
+        }
+        image?.size = NSSize(width: 18, height: 18)
+        image?.isTemplate = false
+        image?.accessibilityDescription = "Yondu"
+        return image
+    }
+
     private func installMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Yondu")
+        item.button?.image = Self.menuBarIcon()
+        item.button?.imagePosition = .imageOnly
         let menu = NSMenu()
         menu.addItem(withTitle: "Show/Hide bar", action: #selector(toggleBar), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Reset HUD position", action: #selector(resetHUDPosition), keyEquivalent: "").target = self
@@ -1783,7 +1806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if policy == .neverAsk {
             alert.messageText = "Turn off every confirmation?"
             alert.informativeText = """
-            Skyfall will send, delete, buy and close things in any app without asking first. If it mishears you or picks the wrong button, you may not be able to undo it.
+            Yondu will send, delete, buy and close things in any app without asking first. If it mishears you or picks the wrong button, you may not be able to undo it.
 
             Move the mouse or press a key to pause it. ⇧⌘Esc stops it.
             """

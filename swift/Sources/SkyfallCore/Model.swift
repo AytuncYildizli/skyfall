@@ -432,7 +432,7 @@ public func modelRoot() -> URL {
     }
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-    return support.appendingPathComponent("Skyfall/models", isDirectory: true)
+    return support.appendingPathComponent("Yondu/models", isDirectory: true)
 }
 
 /// The file name of the model (Gemma 4 E2B fine-tuned for Skyfall) inside the model root.

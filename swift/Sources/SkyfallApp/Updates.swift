@@ -143,9 +143,9 @@ struct UpdateView: View {
     private var title: String {
         switch model.state {
         case .idle, .checking: return "Checking for updates…"
-        case .upToDate: return "Skyfall is up to date"
-        case .available(let version): return "Skyfall \(version) is available"
-        case .installing(let version): return "Updating to Skyfall \(version)…"
+        case .upToDate: return "Yondu is up to date"
+        case .available(let version): return "Yondu \(version) is available"
+        case .installing(let version): return "Updating to Yondu \(version)…"
         case .failed: return "The update didn't work"
         }
     }
@@ -156,7 +156,7 @@ struct UpdateView: View {
         case .idle, .checking: return "Asking GitHub for the latest version."
         case .upToDate: return installed
         case .available: return "\(installed) Your settings and models stay as they are."
-        case .installing: return "Skyfall restarts by itself when it is done."
+        case .installing: return "Yondu restarts by itself when it is done."
         case .failed(let reason): return "\(reason) You can also download the new version yourself."
         }
     }

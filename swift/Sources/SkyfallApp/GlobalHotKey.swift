@@ -87,7 +87,7 @@ final class GlobalHotKey {
         guard installed == noErr,
             RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &hotKey) == noErr
         else {
-            NSLog("Skyfall: the shortcut for typing a request is not available")
+            NSLog("Yondu: the shortcut for typing a request is not available")
             return nil
         }
     }

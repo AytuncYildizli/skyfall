@@ -120,6 +120,7 @@ fi
 cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 cp "$root/config/models.lock" "$app/Contents/Resources/models.lock"
 cp "$root/keymap.json" "$app/Contents/Resources/keymap.json"
+cp "$root/assets/menubar_icon.png" "$app/Contents/Resources/menubar_icon.png"
 
 # SwiftPM resource bundles (e.g. skyfall_SkyfallOnboarding.bundle, which
 # holds the onboarding welcome-screen icon mark). Bundle.module resolves
@@ -160,7 +161,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 Skyfall contributors</string>
+	<string>Copyright © 2026 Yondu contributors</string>
 	<!-- Assembly mode: "release" gates the debug-only --onboarding-autopilot
 	     launch flag (SKYFALL_DEBUG=1 re-enables it in release builds). -->
 	<key>SkyfallBuildConfiguration</key>

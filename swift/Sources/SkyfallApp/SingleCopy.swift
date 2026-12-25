@@ -30,7 +30,7 @@ final class SingleCopy {
 
     nonisolated static var defaultURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Skyfall/running.lock")
+            .appendingPathComponent("Library/Application Support/Yondu/running.lock")
     }
 
     /// True when this is the only copy, from now until it quits.
@@ -100,12 +100,12 @@ final class SingleCopy {
     /// Say why nothing opens, and quit.
     func giveWay() -> Never {
         let place = other.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path }
-        let text = "Skyfall is already running" + (place.map { " from \($0)" } ?? "") + "."
+        let text = "Yondu is already running" + (place.map { " from \($0)" } ?? "") + "."
         FileHandle.standardError.write(Data("\(text)\n".utf8))
         // Opened by a person, not by a script or an update.
         if getppid() == 1 {
             let alert = NSAlert()
-            alert.messageText = "Skyfall is already running"
+            alert.messageText = "Yondu is already running"
             alert.informativeText = (place.map { "It runs from \($0). " } ?? "")
                 + "To use this copy, first quit the other one from the menu bar."
             NSApp.activate(ignoringOtherApps: true)

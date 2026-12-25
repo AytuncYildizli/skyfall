@@ -11,6 +11,34 @@ import Foundation
 // do not satisfy all four gates together.
 // ---------------------------------------------------------------------------
 
+
+/// Which pitch band a whistle landed in, by its median peak frequency.
+public enum WhistleBand: String, Codable, CaseIterable, Sendable {
+    case low, mid, high
+
+    /// `.low` 1000..<1550 Hz, `.mid` 1550..<2150 Hz, `.high` 2150...3200 Hz.
+    public static func classify(peakHz: Double) -> WhistleBand {
+        if peakHz < 1_550 { return .low }
+        if peakHz < 2_150 { return .mid }
+        return .high
+    }
+}
+
+/// One detected whistle: its band and the median peak frequency of its frames.
+public struct WhistleEvent: Equatable, Sendable {
+    public let band: WhistleBand
+    public let peakHz: Double
+
+    public init(band: WhistleBand, peakHz: Double) {
+        self.band = band
+        self.peakHz = peakHz
+    }
+
+    public init(peakHz: Double) {
+        self.init(band: .classify(peakHz: peakHz), peakHz: peakHz)
+    }
+}
+
 public final class WhistleDetector: @unchecked Sendable {
     public struct Config: Sendable {
         public var sampleRate: Double
@@ -66,6 +94,7 @@ public final class WhistleDetector: @unchecked Sendable {
 
     private var consecutiveFrames = 0
     private var lastPeakHz: Double?
+    private var runPeaks: [Double] = []
     private var samplesProcessed = 0
     private var cooldownUntilSample = 0
 
@@ -109,6 +138,7 @@ public final class WhistleDetector: @unchecked Sendable {
         pending.removeAll(keepingCapacity: true)
         consecutiveFrames = 0
         lastPeakHz = nil
+        runPeaks.removeAll(keepingCapacity: true)
         samplesProcessed = 0
         cooldownUntilSample = 0
     }
@@ -117,9 +147,15 @@ public final class WhistleDetector: @unchecked Sendable {
     /// a sustained narrowband whistle (respecting the cooldown window).
     @discardableResult
     public func process(_ samples: [Float]) -> Bool {
-        guard !samples.isEmpty else { return false }
+        detect(samples) != nil
+    }
+
+    /// Feed 16 kHz mono float samples. Returns the whistle, classified by band,
+    /// on the chunk that completes it (respecting the cooldown window).
+    public func detect(_ samples: [Float]) -> WhistleEvent? {
+        guard !samples.isEmpty else { return nil }
         pending.append(contentsOf: samples)
-        var triggered = false
+        var triggered: WhistleEvent?
         var offset = 0
         let n = config.frameSize
         let hop = config.hopSize
@@ -129,6 +165,7 @@ public final class WhistleDetector: @unchecked Sendable {
             if samplesProcessed < cooldownUntilSample {
                 consecutiveFrames = 0
                 lastPeakHz = nil
+                runPeaks.removeAll(keepingCapacity: true)
                 offset += hop
                 continue
             }
@@ -136,20 +173,26 @@ public final class WhistleDetector: @unchecked Sendable {
             if let peakHz = detectFrame(at: offset) {
                 if let prev = lastPeakHz, abs(peakHz - prev) > config.maxStepHz {
                     consecutiveFrames = 1
+                    runPeaks.removeAll(keepingCapacity: true)
                 } else {
                     consecutiveFrames += 1
                 }
                 lastPeakHz = peakHz
+                runPeaks.append(peakHz)
 
                 if consecutiveFrames >= requiredFrames {
+                    let sorted = runPeaks.sorted()
+                    let median = sorted[sorted.count / 2]
                     consecutiveFrames = 0
                     lastPeakHz = nil
+                    runPeaks.removeAll(keepingCapacity: true)
                     cooldownUntilSample = samplesProcessed + cooldownSamples
-                    triggered = true
+                    triggered = WhistleEvent(peakHz: median)
                 }
             } else {
                 consecutiveFrames = 0
                 lastPeakHz = nil
+                runPeaks.removeAll(keepingCapacity: true)
             }
             offset += hop
         }

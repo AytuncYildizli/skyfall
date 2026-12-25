@@ -68,7 +68,7 @@ final class AgentsModel: ObservableObject {
         }
         guard server == nil else { return }
         let new = AgentServer { [weak self] call in
-            await self?.handle(call, answer: answer) ?? AgentReply("Skyfall is closing.", isError: true)
+            await self?.handle(call, answer: answer) ?? AgentReply("Yondu is closing.", isError: true)
         }
         failed = !new.start()
         server = failed ? nil : new
@@ -164,8 +164,8 @@ struct AgentsSections: View {
         Section {
             Toggle(isOn: $agents.isOn) {
                 SettingsRowLabel(
-                    symbol: "terminal.fill", tint: .indigo, title: "Let coding agents use Skyfall",
-                    detail: "Claude Code and other tools on this Mac can read the screen and work in apps through Skyfall."
+                    symbol: "terminal.fill", tint: .indigo, title: "Let coding agents use Yondu",
+                    detail: "Claude Code and other tools on this Mac can read the screen and work in apps through Yondu."
                 )
             }
             if agents.isOn { status }
@@ -203,7 +203,7 @@ struct AgentsSections: View {
             Text("What agents may do")
         } footer: {
             SettingsFootnote(
-                "An agent can\u{2019}t approve anything. Sending, deleting, buying and giving permissions wait for your click, even if Skyfall never asks you for your own requests. Terminals, System Settings and password apps are off limits.",
+                "An agent can\u{2019}t approve anything. Sending, deleting, buying and giving permissions wait for your click, even if Yondu never asks you for your own requests. Terminals, System Settings and password apps are off limits.",
                 symbol: "lock.shield"
             )
         }
