@@ -12,8 +12,9 @@ and no network use except model downloads and update checks.
 - **Loopback only.** Anything that could talk to an inference endpoint is
   pinned to loopback or in-process; a non-loopback endpoint is rejected.
 - **Nothing leaves the machine.** Screen frames, prompts, transcripts and
-  action logs stay on the Mac. The app never appears in its own screen
-  captures (both panels are `.sharingType .none`).
+  action logs stay on the Mac. The app leaves its own windows out of its
+  screen captures, except when ScreenCaptureKit fails and macOS's
+  `screencapture` tool stands in.
 
 ## Permissions
 

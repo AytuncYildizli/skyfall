@@ -634,8 +634,7 @@ enum Snapshots {
         print("wrote \(name).png")
     }
 
-    /// Visual proof for the HUD and the Yaka arrow, which live panels hide
-    /// from screen capture (`sharingType = .none`).
+    /// Visual proof for the HUD and the Yaka arrow, without a running app.
     @MainActor
     static func renderVisualProof(to dir: URL) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

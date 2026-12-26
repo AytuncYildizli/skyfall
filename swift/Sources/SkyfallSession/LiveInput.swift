@@ -818,12 +818,13 @@ public struct LiveSettings {
 
     /// The apps allowed for good: bundle identifier to name.
     public var allowedApps: [String: String] {
-        defaults.dictionary(forKey: Self.allowedAppsKey) as? [String: String] ?? [:]
+        (defaults.dictionary(forKey: Self.allowedAppsKey) as? [String: String] ?? [:])
+            .mapValues(AppIndex.cleanDisplayName)
     }
 
     public func allowApp(bundleId: String, name: String) {
         var apps = allowedApps
-        apps[bundleId] = name
+        apps[bundleId] = AppIndex.cleanDisplayName(name)
         defaults.set(apps, forKey: Self.allowedAppsKey)
     }
 

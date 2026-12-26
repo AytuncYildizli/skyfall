@@ -201,10 +201,10 @@ enum RequestGate {
         return stops
     }
 
-    /// A request phrase: the grammar parses it, or it carries a verb from the
-    /// keymap's sets or names an app.
+    /// A request phrase: the grammar parses it, or it carries a Turkish action
+    /// verb or one from the keymap's sets, or names an app.
     static func hasPhrase(_ text: String) -> Bool {
-        if SkyfallCore.parseRequest(text) != nil { return true }
+        if SkyfallCore.parseRequest(text) != nil || SkyfallCore.hasTurkishActionVerb(text) { return true }
         let toks = tokens(text)
         return toks.contains { phraseWords.contains($0) }
     }

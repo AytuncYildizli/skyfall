@@ -1965,15 +1965,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return
         }
         if let active = withLock({ request }) {
-            // A mouse move pauses a plan and leaves it active. The next spoken
-            // command must replace that paused plan, or every later phrase is
-            // transcribed and then dropped.
-            let (paused, asks) = active.withLock {
-                ($0.paused && !$0.pendingConfirm && $0.agent == nil, $0.pendingConfirm)
-            }
-            if paused, !RequestGate.isFragment(trimmed), !RequestGate.isFiller(trimmed),
+            // A mouse move pauses a plan and a question waits up to a minute;
+            // both leave the request active. The next spoken command must
+            // replace it, or every later phrase is transcribed and then dropped.
+            let (paused, asks) = active.withLock { ($0.paused, $0.pendingConfirm) }
+            if active.agent == nil, paused || asks,
+                !RequestGate.isFragment(trimmed), !RequestGate.isFiller(trimmed),
                 let replacement = admitVoice(trimmed) {
-                Logger(subsystem: "com.aytunc.yondu", category: "voice").info("replace paused request with=\(trimmed, privacy: .public)")
+                Logger(subsystem: "com.aytunc.yondu", category: "voice").info("replace waiting request with=\(trimmed, privacy: .public)")
                 _ = replaceRequest(replacement)
                 return
             }
@@ -4228,22 +4227,24 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Open an app as a click on its Dock icon does: one that runs already
     /// shows a window again when it has none left.
     func openApplication(_ app: AppRef) async -> LiveOpenedApp {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleId).first
-        if let url = running?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleId) {
-            do {
-                let opened = try await NSWorkspace.shared.openApplication(
-                    at: url, configuration: NSWorkspace.OpenConfiguration()
-                )
-                return LiveOpenedApp(ok: true, pid: opened.processIdentifier, message: "opened")
-            } catch {
-                return LiveOpenedApp(ok: false, message: "could not open \(app.name) (\(error.localizedDescription))")
-            }
+        guard let url = Self.bundleURL(of: app) else {
+            return LiveOpenedApp(ok: false, message: "could not find \(app.name)")
         }
-        if let urlString = app.url, let url = URL(string: urlString) {
-            let ok = NSWorkspace.shared.open(url)
-            return LiveOpenedApp(ok: ok, message: ok ? "opened" : "could not open \(app.name)")
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        do {
+            let opened = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            return LiveOpenedApp(ok: true, pid: opened.processIdentifier, message: "opened")
+        } catch {
+            return LiveOpenedApp(ok: false, message: "could not open \(app.name) (\(error.localizedDescription))")
         }
-        return LiveOpenedApp(ok: false, message: "could not find \(app.name)")
+    }
+
+    /// Where the app is. `AppRef.url` is a file path, not a URL string.
+    static func bundleURL(of app: AppRef) -> URL? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleId).first?.bundleURL
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleId)
+            ?? (app.url ?? AppIndex.shared.app(bundleId: app.bundleId)?.url).map { URL(fileURLWithPath: $0) }
     }
 
     /// Bring an opened app and a window of it to where the person looks.

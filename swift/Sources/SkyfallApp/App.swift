@@ -15,8 +15,8 @@ import SkyfallSession
 // Windows and behaviour (SPEC-gui.md):
 // - Bar and card are non-activating NSPanels (.borderless, floating,
 //   canJoinAllSpaces/fullScreenAuxiliary/stationary), transparent with a
-//   SwiftUI material inside, sharingType .none so Skyfall never appears in
-//   its own screen captures.
+//   SwiftUI material inside. sharingType .readOnly, so a screenshot shows the
+//   HUD; `screenImage` leaves Skyfall's own windows out of its captures.
 // - They never take focus: showing, updating and clicking keeps the user's
 //   frontmost app frontmost. Only the typed-request field may become key,
 //   and only while the user is typing (Esc closes it and returns focus).
@@ -37,11 +37,10 @@ final class SnapshotStore: ObservableObject {
 
 // MARK: - Panels
 
-/// The overlay panel: non-activating, borderless, floating, never captured
-/// (sharingType .none). Bar, card and pointer panels share this class; the
-/// request-field panel subclasses it to become key.
+/// The overlay panel: non-activating, borderless, floating. Bar, card and
+/// pointer panels share this class.
 class OverlayPanel: NSPanel {
-    init(content: NSView, frame: CGRect = .zero, allowCapture: Bool = false) {
+    init(content: NSView, frame: CGRect = .zero) {
         super.init(
             contentRect: frame,
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -51,11 +50,7 @@ class OverlayPanel: NSPanel {
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        // .none so Skyfall never appears in its own screen captures. The
-        // debug-only `--allow-capture` flag lifts that for the live-capture
-        // design review; normal launches and release builds never set it.
-        sharingType = allowCapture ? .readOnly : .none
-        assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
+        sharingType = .readOnly
         isOpaque = false
         backgroundColor = .clear
         // The panel is as large as its content, so a shadow drawn inside it is
@@ -78,10 +73,10 @@ class OverlayPanel: NSPanel {
 final class ShadowPanel<Content: View>: OverlayPanel {
     let host: NSHostingView<Content>
 
-    init(behind panel: NSPanel, allowCapture: Bool, content: Content) {
+    init(behind panel: NSPanel, content: Content) {
         host = NSHostingView(rootView: content)
         host.sizingOptions = []
-        super.init(content: host, allowCapture: allowCapture)
+        super.init(content: host)
         ignoresMouseEvents = true
         level = panel.level
         panel.addChildWindow(self, ordered: .below)
@@ -101,7 +96,7 @@ struct PanelShadowBackdrop: View {
 /// The typed-request field: the one panel allowed to become key (while the
 /// user is typing).
 final class RequestFieldPanel: NSPanel {
-    init(content: NSView, allowCapture: Bool = false) {
+    init(content: NSView) {
         super.init(
             contentRect: .zero,
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -111,8 +106,7 @@ final class RequestFieldPanel: NSPanel {
         isFloatingPanel = true
         level = .floating + 1
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        sharingType = allowCapture ? .readOnly : .none
-        assert(sharingType == .none || allowCapture, "--allow-capture without the flag")
+        sharingType = .readOnly
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -201,7 +195,7 @@ final class PanelController {
     static let offsetXKey = "skyfall.hudOffsetX"
     static let offsetYKey = "skyfall.hudOffsetY"
 
-    init(allowCapture: Bool = false) {
+    init() {
         let barView = SkyfallBarView(
             snapshot: SessionSnapshot(),
             onReveal: { PanelController.revealRequested?() },
@@ -239,22 +233,20 @@ final class PanelController {
             action: ProposedAction(kind: .click, label: nil, point: .zero, p: nil, needsConfirmation: false, stage: .rule)
         ))
         rippleHost = EventForwardingHostingView(rootView: RippleOverlayView(store: rippleStore))
-        barPanel = OverlayPanel(content: barHost, allowCapture: allowCapture)
-        cardPanel = OverlayPanel(content: cardHost, allowCapture: allowCapture)
-        barShadow = ShadowPanel(behind: barPanel, allowCapture: allowCapture, content: FoldingBarShadow(
+        barPanel = OverlayPanel(content: barHost)
+        cardPanel = OverlayPanel(content: cardHost)
+        barShadow = ShadowPanel(behind: barPanel, content: FoldingBarShadow(
             expanded: false, barSize: barHost.rootView.barSize, orbCenter: barHost.rootView.orbCenter
         ))
-        cardShadow = ShadowPanel(
-            behind: cardPanel, allowCapture: allowCapture, content: LiveCardShadow(stage: stage)
-        )
-        pointerPanel = OverlayPanel(content: pointerHost, allowCapture: allowCapture)
+        cardShadow = ShadowPanel(behind: cardPanel, content: LiveCardShadow(stage: stage))
+        pointerPanel = OverlayPanel(content: pointerHost)
         pointerPanel.ignoresMouseEvents = true
-        ripplePanel = OverlayPanel(content: rippleHost, allowCapture: allowCapture)
+        ripplePanel = OverlayPanel(content: rippleHost)
         ripplePanel.ignoresMouseEvents = true
         yakaHost = EventForwardingHostingView(rootView: YakaOverlayView(store: yakaStore))
-        yakaPanel = OverlayPanel(content: yakaHost, allowCapture: allowCapture)
+        yakaPanel = OverlayPanel(content: yakaHost)
         yakaPanel.ignoresMouseEvents = true
-        fieldPanel = RequestFieldPanel(content: NSView(frame: .zero), allowCapture: allowCapture)
+        fieldPanel = RequestFieldPanel(content: NSView(frame: .zero))
         hudOffset = Self.loadOffset(from: .standard)
 
         dragMonitor = NSEvent.addLocalMonitorForEvents(
@@ -840,8 +832,8 @@ final class RequestFieldController: NSObject, NSTextFieldDelegate {
 
 /// `--focus-test`: launch with --demo, make Finder frontmost, show and update
 /// the bar and card, click stop through the app's test hook; assert the
-/// frontmost app never became Skyfall and both panels report
-/// sharingType == .none.
+/// frontmost app never became Skyfall and the panels report
+/// sharingType == .readOnly.
 /// Holds the frontmost-polling task so it can be cancelled at the end.
 private final class PollingObservation {
     let task: Task<Void, Never>
@@ -893,7 +885,7 @@ final class FocusTest {
         let panels = delegate.panelSharingTypes()
         for (name, sharing) in panels {
             print("  \(name): sharingType = \(sharing)")
-            if sharing != .none { failures.append("\(name) sharingType is \(sharing), not .none") }
+            if sharing != .readOnly { failures.append("\(name) sharingType is \(sharing), not .readOnly") }
         }
 
         // Positioning: the bar centred above the Dock on the target screen,
@@ -1023,9 +1015,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var voicePreview: Task<Void, Never>?
     private let focusTest: Bool
     private let logEvents: Bool
-    /// Debug-only (live capture for the design review): leaves the panels'
-    /// sharingType at its default so `screencapture` sees them, and forces
-    /// Dark Mode with `--dark`.
+    /// Debug-only (live capture for the design review): logs the panel frames
+    /// and keeps an answer up before a `--request` run exits. The panels can
+    /// always be captured.
     private let allowCapture: Bool
     private let darkAppearance: Bool
     private let lightAppearance: Bool
@@ -1089,7 +1081,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.darkAppearance = darkAppearance
         self.lightAppearance = lightAppearance
         self.autopilot = autopilot
-        self.panels = PanelController(allowCapture: allowCapture)
+        self.panels = PanelController()
         super.init()
     }
 

@@ -117,9 +117,8 @@ public func requestNamesElement(task: String, element: Element) -> Bool {
         let appWords = Set(words(app.name))
         for word in appWords where word.count >= 3 && taskWords.contains(word) { return true }
         for (alias, target) in AppIndex.aliases where target == app.name.lowercased() {
-            if taskWords.contains(where: { $0 == alias }) { return true }
-            let aliasWords = words(alias)
-            for word in aliasWords where word.count >= 3 && taskWords.contains(word) { return true }
+            // Every word of it: "what" alone is not "what's up" (WhatsApp).
+            if taskWords.isSuperset(of: words(alias)) { return true }
         }
     }
     return false

@@ -30,6 +30,14 @@ import Testing
         try await harness.collector.waitUntil { _ in questions(harness).count == count }
     }
 
+    private func requests(_ harness: LiveHarness) -> [String] {
+        harness.collector.all.compactMap { if case let .requestStarted(_, text) = $0 { text } else { nil } }
+    }
+
+    private func say(_ text: String, to harness: LiveHarness) {
+        harness.driver.processDecodedFinal(text, decodeMs: 0, started: 0)
+    }
+
     private func click(_ harness: LiveHarness, _ answer: PermissionAnswer) -> Bool {
         harness.tap.firePhysical(type: .leftMouseDown)
         return harness.session.answerPermission(answer)
@@ -165,6 +173,93 @@ import Testing
             #expect(harness.session.snapshot.shownOnly == !acts)
             #expect(harness.driver.liveSettings.allowedApps.isEmpty)
         }
+    }
+
+    @Test("A new spoken command replaces the question that waits", arguments: ["Chrome aç", "WhatsApp'ı aç"])
+    func newCommandReplacesQuestion(command: String) async throws {
+        for (pending, isPermission) in [("Search", true), ("Click Move to Trash", false)] {
+            let harness = try makeHarness()
+            harness.driver.liveAppOpener = { _ in LiveOpenedApp(ok: true, pid: 7, message: "opened") }
+            harness.driver.submitRequest(pending)
+            try await harness.collector.waitUntil { _ in
+                isPermission ? questions(harness).count == 1 : confirmations(harness) == 1
+            }
+            say(command, to: harness)
+            try await harness.collector.waitUntil { _ in requests(harness) == [pending, command] }
+            #expect(responses(harness).first == .cancelled)
+            #expect(!harness.postedAnything())
+            harness.driver.globalStop()
+        }
+    }
+
+    @Test("Room speech leaves the question that waits alone", arguments: [
+        "ve sonra hep birlikte akşam yemeğine oturduk", "Mhm.", "Show me",
+    ])
+    func roomSpeechKeepsQuestion(heard: String) async throws {
+        let harness = try makeHarness()
+        try await ask(harness, "Search")
+        say(heard, to: harness)
+        #expect(harness.driver.confirmPendingRequestByVoice())
+        try await harness.collector.waitUntil { $0.lastResponse() == .completed }
+        #expect(requests(harness) == ["Search"])
+        #expect(harness.postedAnything())
+    }
+
+    @Test("Spoken commands go on one after the other, and yes and no still answer")
+    func consecutiveCommands() async throws {
+        let harness = try makeHarness()
+        let opened = FrontAppBox(pid: 0, name: "")
+        harness.driver.liveAppOpener = { [front = harness.front, probe = harness.probe] app in
+            opened.set(pid: 7, name: app.name)
+            front.set(pid: 7, name: app.name)
+            probe.ack()
+            return LiveOpenedApp(ok: true, pid: 7, message: "opened")
+        }
+        func command(_ text: String, asks app: String, count: Int) async throws {
+            say(text, to: harness)
+            try await harness.collector.waitUntil { _ in questions(harness).count == count }
+            #expect(questions(harness).last?.name == app)
+        }
+        try await command("Notları aç", asks: "Notes", count: 1)
+        try await command("Safari'yi aç", asks: "Safari", count: 2)
+        say("Evet.", to: harness)
+        try await harness.collector.waitUntil { _ in responses(harness).count == 2 }
+        #expect(opened.current.name == "Safari")
+
+        try await command("Hesap makinesini aç", asks: "Calculator", count: 3)
+        say("Evet.", to: harness)
+        try await harness.collector.waitUntil { _ in responses(harness).count == 3 }
+        #expect(opened.current.name == "Calculator")
+
+        try await command("Notları aç", asks: "Notes", count: 4)
+        say("Hayır.", to: harness)
+        try await harness.collector.waitUntil { _ in responses(harness).count == 4 }
+        #expect(opened.current.name == "Calculator")
+        #expect(responses(harness) == [.cancelled, .completed, .completed, .cancelled])
+    }
+
+    @Test("An app that macOS does not know by its identifier opens from its path", arguments: [
+        "/Applications/Google Chrome.app", "/Applications/WhatsApp.localized/WhatsApp.app",
+    ])
+    func opensFromPath(path: String) {
+        let url = RealSession.bundleURL(of: AppRef(bundleId: "test.not.installed", name: "App", url: path))
+        #expect(url?.isFileURL == true)
+        #expect(url?.path == path)
+        #expect(RealSession.bundleURL(of: AppRef(bundleId: "test.not.installed", name: "App")) == nil)
+    }
+
+    @Test("An allowed app is stored and shown without invisible marks")
+    func allowedNameIsClean() throws {
+        let suite = try makeHarness().defaultsSuite
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let settings = LiveSettings(defaults: defaults)
+        settings.allowApp(bundleId: "net.whatsapp.WhatsApp", name: "\u{200E}WhatsApp")
+        let stored = defaults.dictionary(forKey: LiveSettings.allowedAppsKey) as? [String: String]
+        #expect(stored == ["net.whatsapp.WhatsApp": "WhatsApp"])
+
+        // Saved by an earlier version.
+        defaults.set(["net.whatsapp.WhatsApp": "\u{200E}WhatsApp"], forKey: LiveSettings.allowedAppsKey)
+        #expect(settings.allowedApps == ["net.whatsapp.WhatsApp": "WhatsApp"])
     }
 
     @Test("A risky action in an allowed app still needs its own confirmation")

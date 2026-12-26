@@ -136,8 +136,7 @@ listening. ⌃Space opens the field from any app and at any time: over a running
 request, whose plan pauses until you press Resume or is replaced by what is typed.
 No other app gets ⌃Space while Skyfall runs; Settings → General has other
 shortcuts and Off. The
-target chip names the frontmost app and window with the request; its thumbnail
-is captured off the request path and arrives as an update. Skyfall is an
+target chip names the frontmost app and window with the request. Skyfall is an
 accessory app (no Dock icon, absent from ⌘Tab) while it sits in the menu bar,
 and becomes a regular app while the setup or Settings window is open, so focus
 can return to it from the privacy prompts and System Settings.

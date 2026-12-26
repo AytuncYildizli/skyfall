@@ -37,11 +37,19 @@ import Testing
         #expect(alpha(width / 2, height - margin * 2 + 8) > 30)
     }
 
+    @Test func aScreenshotShowsTheHUD() {
+        _ = NSApplication.shared
+        let panel = OverlayPanel(content: NSView())
+        let shadow = ShadowPanel(behind: panel, content: PanelShadowBackdrop(cornerRadius: 22))
+        let field = RequestFieldPanel(content: NSView())
+        for window in [panel, shadow, field] as [NSPanel] { #expect(window.sharingType == .readOnly) }
+    }
+
     @Test func theShadowShowsAndMovesWithItsPanel() {
         _ = NSApplication.shared
         let panel = OverlayPanel(content: NSView())
         let shadow = ShadowPanel(
-            behind: panel, allowCapture: false, content: PanelShadowBackdrop(cornerRadius: 22)
+            behind: panel, content: PanelShadowBackdrop(cornerRadius: 22)
         )
         panel.setFrame(NSRect(x: -9000, y: -9000, width: 300, height: 56), display: false)
         shadow.surround(panel.frame)

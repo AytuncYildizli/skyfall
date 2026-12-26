@@ -35,12 +35,25 @@ import Testing
         try data.write(to: contents.appendingPathComponent("Info.plist"))
 
         let index = AppIndex(scanDirs: [root], running: [])
-        guard case .found(let app) = index.resolve("WhatsApp") else {
-            Issue.record("Expected WhatsApp to be found inside WhatsApp.localized")
-            return
+        for spoken in [
+            "WhatsApp", "\u{200E}WhatsApp", "vatsap", "vatsapı", "vatsapi", "what's up", "what\u{2019}s up", "whats up",
+        ] {
+            guard case .found(let app) = index.resolveHeard(spoken) else {
+                Issue.record("Expected \(spoken) to be found inside WhatsApp.localized")
+                continue
+            }
+            #expect(app.bundleId == "net.whatsapp.WhatsApp")
+            #expect(app.name == "WhatsApp")
+            #expect(app.url?.hasSuffix("/WhatsApp.localized/WhatsApp.app") == true)
         }
-        #expect(app.bundleId == "net.whatsapp.WhatsApp")
-        #expect(app.name == "WhatsApp")
+    }
+
+    @Test func aQuestionWithWhatDoesNotNameWhatsApp() {
+        let toggle = Element(
+            id: "e0", role: "AXCheckBox", label: "WhatsApp", x: 0, y: 0, width: 10, height: 10, enabled: true
+        )
+        #expect(requestNamesElement(task: "turn on WhatsApp", element: toggle))
+        #expect(!requestNamesElement(task: "what does this switch do", element: toggle))
     }
 
     @Test func resolvesTurkishInflectedAppNames() {
