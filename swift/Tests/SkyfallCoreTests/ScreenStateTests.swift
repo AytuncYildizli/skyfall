@@ -320,4 +320,21 @@ private final class LabelModel: Model, @unchecked Sendable {
         guard case .complete = try step("Write red shoes", ["type \"red shoes\""])
         else { Issue.record("note not finished"); return }
     }
+
+    @Test("A typed message that was asked to be sent is submitted with Return")
+    func sendsMessage() throws {
+        // 26 Dec 2026 19:09: "Send a message say where are you" typed the text
+        // into WhatsApp and finished without sending it.
+        let model = LabelModel("none of them")
+        func step(_ goal: String, _ done: [String]) throws -> NextStep {
+            try planNextStep(goal: goal, done: done, elements: [item("Send")], appName: "WhatsApp", model: model).step
+        }
+        for goal in ["Send a message say where are you", "Send a message saying where are you"] {
+            guard case .press(let combo) = try step(goal, ["type \"where are you\""])
+            else { Issue.record("\(goal): message not sent"); continue }
+            #expect(combo.key == "return")
+            guard case .complete = try step(goal, ["type \"where are you\"", "press Return"])
+            else { Issue.record("\(goal): not finished after Return"); continue }
+        }
+    }
 }

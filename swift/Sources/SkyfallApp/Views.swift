@@ -100,6 +100,11 @@ public struct SkyfallBarView: View {
     var typing = false
     /// A click on the folded bar: type a request.
     var onType: () -> Void = {}
+    /// A click on the folded orb while the microphone is on: unfold the bar
+    /// and keep listening. Typing (and its mute) is for a muted microphone.
+    var onUnfold: () -> Void = {}
+    /// Unfolded by a click on the orb; stays open while idle.
+    var pinnedOpen = false
 
     public init(
         snapshot: SessionSnapshot,
@@ -119,7 +124,7 @@ public struct SkyfallBarView: View {
     var isExpanded: Bool {
         // On but not listening yet: starting. Folding for that moment would
         // only flicker.
-        typing || snapshot.isActive() || snapshot.speechActive
+        typing || pinnedOpen || snapshot.isActive() || snapshot.speechActive
             || snapshot.policy.actsEverywhere
     }
 
@@ -148,10 +153,19 @@ public struct SkyfallBarView: View {
         )
         // The folded bar opens on the first click; waiting for a second one
         // would make it feel slow.
-        .onTapGesture(count: folded ? 1 : 2, perform: folded ? onType : onResetPosition)
-        .help(withEngines(folded ? "Click to type a request. Drag to move." : "Drag to move. Double-click to reset position."))
+        .onTapGesture(count: folded ? 1 : 2, perform: folded ? foldedClick : onResetPosition)
+        .help(withEngines(folded ? foldedHelp : "Drag to move. Double-click to reset position."))
         .accessibilityAddTraits(folded ? .isButton : [])
-        .accessibilityAction { if folded { onType() } }
+        .accessibilityAction { if folded { foldedClick() } }
+    }
+
+    /// Folded, the orb types only when the microphone is off; with it on, a
+    /// click used to mute and open the field, and voice commands went unheard.
+    var foldedTypesForTest: Bool { foldedTypes }
+    private var foldedTypes: Bool { !snapshot.micEnabled }
+    private var foldedClick: () -> Void { foldedTypes ? onType : onUnfold }
+    private var foldedHelp: String {
+        foldedTypes ? "Click to type a request. Drag to move." : "Click to open. Drag to move."
     }
 
     /// The microphone is off and no request is running.

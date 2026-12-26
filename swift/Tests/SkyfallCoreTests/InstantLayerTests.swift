@@ -446,4 +446,18 @@ struct RouterPromptTests {
         #expect(routePrompt(.open, task: "open mail", summary: "").contains("Reply with one name"))
         #expect(routerSummary([element("1", role: "AXButton", label: "Search")]).contains("AXButton \"Search\""))
     }
+
+    @Test("Press send and its wordings press Return, and do not ask first in a chat")
+    func pressSend() {
+        let ret = KeyCombo(modifiers: [], key: "return")
+        for said in ["press send", "Press send.", "hit send", "send", "send it", "send the message",
+                     "press the send button", "gönder", "Gönder", "mesajı gönder", "enter'a bas"] {
+            #expect(parseRequest(said) == .single(.press(ret)), "\(said)")
+            #expect(!needsConfirmationPress(combo: ret, frontAppName: "WhatsApp", task: said), "\(said)")
+        }
+        for said in ["send feedback", "press save", "send a message to Gizem"] {
+            #expect(parseRequest(said) != .single(.press(ret)), "\(said)")
+        }
+        #expect(needsConfirmationPress(combo: ret, frontAppName: "WhatsApp", task: "send a message say where are you"))
+    }
 }

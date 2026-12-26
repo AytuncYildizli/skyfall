@@ -271,6 +271,7 @@ public func needsConfirmationPress(
         let spoken = task.lowercased()
         if spoken.contains("press enter") || spoken.contains("press return")
             || spoken.contains("hit enter") || spoken.contains("hit return")
+            || sendWordKey(spoken) != nil
         {
             return false
         }

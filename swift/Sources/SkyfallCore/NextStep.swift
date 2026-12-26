@@ -46,7 +46,11 @@ private let textCues = [
     "search", "look up", "find", "add", "remind", "fill", "put",
 ]
 /// Requests whose typed text is committed with Return.
-private let submitCues = ["search", "look up", "find", "add", "remind", "folder", "rename"]
+private let submitCues = [
+    "search", "look up", "find", "add", "remind", "folder", "rename",
+    // "Send a message say where are you": typed, then Return sends it.
+    "send", "gönder",
+]
 private let creationWords: Set<String> = ["new", "add", "create", "make", "compose", "remind"]
 
 /// Words that carry no part of the goal once a step has been taken: how the

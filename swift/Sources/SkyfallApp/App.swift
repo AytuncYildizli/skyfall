@@ -1034,6 +1034,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let store = SnapshotStore()
     let panels: PanelController
     let field = RequestFieldController()
+    /// The idle orb was clicked open; the bar stays unfolded while listening.
+    var barPinnedOpen = false
     var typing = TypingMode() {
         didSet {
             guard typing.overRequest != oldValue.overRequest else { return }
@@ -1559,6 +1561,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.engines = engineLabels
         bar.typing = typing.takesStatusLine(snapshot)
         bar.onType = { [weak self] in self?.beginTyping() }
+        bar.pinnedOpen = barPinnedOpen
+        bar.onUnfold = { [weak self] in
+            guard let self else { return }
+            self.barPinnedOpen = true
+            self.renderPanels(snapshot: self.store.snapshot)
+        }
         let unfolding = !panels.isBarUnfolded
         var card = SkyfallCardView(
             snapshot: snapshot,
