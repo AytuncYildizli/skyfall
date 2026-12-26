@@ -102,7 +102,11 @@ public struct AppIndex: Sendable {
         "tarayıcı": "safari",
         "tarayici": "safari",
         "vatsap": "whatsapp",
+        "vatsapı": "whatsapp",
+        "vatsapi": "whatsapp",
         "whatsap": "whatsapp",
+        "what's up": "whatsapp",
+        "whats up": "whatsapp",
     ]
 
     /// High-frequency apps prioritized in speech recognition prompts when installed.
@@ -402,6 +406,7 @@ public struct AppIndex: Sendable {
     private static func withoutArticle(_ raw: String) -> String {
         var name = raw
             .replacingOccurrences(of: "\u{0307}", with: "")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
             .trimmingCharacters(in: .whitespaces)
             .lowercased()
         for prefix in ["my ", "the ", "an ", "a "] where name.hasPrefix(prefix) {

@@ -388,7 +388,7 @@ extension RealSession {
                 guard let running = Self.runningApp(named: name), let bundleId = running.bundleIdentifier else {
                     throw Refusal("There is no app called \u{201C}\(name.prefix(60))\u{201D} on this Mac.")
                 }
-                app = AppRef(bundleId: bundleId, name: running.localizedName ?? name, url: running.bundleURL?.absoluteString)
+                app = AppRef(bundleId: bundleId, name: running.localizedName ?? name, url: running.bundleURL?.path)
             }
             return ("Open \(app.name)", [.open(app: app)])
         case (nil, let address?):

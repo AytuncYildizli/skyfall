@@ -169,9 +169,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<!-- Microphone: local sherpa-onnx transcription of spoken requests. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Yondu listens for your spoken requests and whistle triggers through the local voice stack. Audio is processed on this Mac and never leaves it.</string>
-	<!-- Screen capture: window thumbnails and the vision fallback. -->
+	<!-- Screen capture: the vision fallback. -->
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Yondu captures a small thumbnail of the target window for the target chip. Captures stay on this Mac.</string>
+	<string>Yondu looks at the screen to find things that apps do not describe in text. Captures stay on this Mac.</string>
 	<!-- Speech: SkyfallVoice links the Speech framework (the Apple SpeechAnalyzer
 	     voice benchmark candidate compiles into the binary). -->
 	<key>NSSpeechRecognitionUsageDescription</key>

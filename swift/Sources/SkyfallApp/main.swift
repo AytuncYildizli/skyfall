@@ -15,8 +15,8 @@ import SkyfallSession
 //   SkyfallApp --focus-test    --demo + panel/focus assertions, then exit
 //   SkyfallApp --dark          force Dark Mode (design review)
 //   SkyfallApp --light         force Light Mode (design review)
-//   SkyfallApp --allow-capture debug-only: panels keep the default
-//                              sharingType so `screencapture` sees them
+//   SkyfallApp --allow-capture debug-only: log the panel frames for a capture
+//                              script (panels are always capturable)
 //   SkyfallApp --onboarding-autopilot debug-only: the scripted fresh-user
 //                              onboarding run (a release assembly needs
 //                              SKYFALL_DEBUG=1; the fake model is served

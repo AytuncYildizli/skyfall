@@ -1,21 +1,19 @@
 import AppKit
 import ApplicationServices
-import CoreImage
 import Foundation
-import ScreenCaptureKit
+import SkyfallCore
 
 // ---------------------------------------------------------------------------
 // TargetReader — the target chip's content: frontmost app, focused window
-// title, and a small window thumbnail via ScreenCaptureKit.
+// title, and on request a small window thumbnail.
 //
 // The read is the cheap half only — the app, its pid, icon and window title —
 // so the chip goes out with the request and the decision never waits for a
 // capture. The thumbnail is a separate call (`thumbnail(pid:)`), started
 // alongside the decision and sent as an updated `.target` when it lands.
 //
-// The thumbnail is skipped (chip kept) when Screen Recording permission is
-// missing: `SCShareableContent.current` then reports no windows for the app,
-// and the capture never produces a frame.
+// The thumbnail is off by default and the chip shows the app's icon. It is also
+// skipped (chip kept) when Screen Recording permission is missing.
 // ---------------------------------------------------------------------------
 
 public enum TargetReader {
@@ -140,68 +138,15 @@ public enum TargetReader {
 
     // MARK: Thumbnail
 
-    static func thumbnail(pid: Int32, maxWidth: CGFloat = 320) async -> NSImage? {
-        guard let content = try? await SCShareableContent.current else { return nil }
-        let candidates = content.windows.filter { window in
-            window.owningApplication?.processID == pid
-        }
-        guard let window = candidates.max(by: {
-            $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
-        }) else {
-            return nil
-        }
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let config = SCStreamConfiguration()
-        let frame = window.frame
-        let ratio = min(1, maxWidth / CGFloat(frame.width))
-        config.width = max(1, Int(CGFloat(frame.width) * ratio))
-        config.height = max(1, Int(CGFloat(frame.height) * ratio))
-        config.showsCursor = false
-        return await withCheckedContinuation { continuation in
-            let once = ResumeOnce<NSImage>()
-            let delegate = ThumbnailStreamDelegate { image in
-                once.resume(continuation, image)
-            }
-            do {
-                let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
-                delegate.stream = stream
-                try stream.addStreamOutput(delegate, type: .screen, sampleHandlerQueue: .global())
-                // SCStream is not Sendable; the box carries it across the
-                // detached-task boundary (capture-by-value of the local would
-                // not type-check under region isolation).
-                let box = StreamBox(stream)
-                Task.detached(priority: .userInitiated) {
-                    do {
-                        try await box.stream.startCapture()
-                        // If no frame arrives (permission granted but the
-                        // window is off-screen, for example), give up after
-                        // two seconds.
-                        Task.detached {
-                            try? await Task.sleep(nanoseconds: 2_000_000_000)
-                            once.resume(continuation, nil)
-                            try? await box.stream.stopCapture()
-                        }
-                    } catch {
-                        once.resume(continuation, nil)
-                    }
-                }
-            } catch {
-                once.resume(continuation, nil)
-            }
-        }
+    /// Off unless SKYFALL_THUMBNAILS=1: macOS shows its screen recording pill
+    /// for a capture, and this one would run on every request.
+    static func thumbnail(pid: Int32) async -> NSImage? {
+        guard ProcessInfo.processInfo.environment["SKYFALL_THUMBNAILS"] == "1" else { return nil }
+        return await windowPicture(pid: pid, maxWidth: 320).flatMap(NSImage.init(data:))
     }
 }
 
-/// Carries an SCStream across the detached-task boundary.
-private final class StreamBox: @unchecked Sendable {
-    let stream: SCStream
-
-    init(_ stream: SCStream) {
-        self.stream = stream
-    }
-}
-
-/// Resumes a checked continuation at most once (frame vs timeout race).
+/// Resumes a checked continuation at most once (result vs timeout race).
 private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var taken = false
@@ -213,34 +158,4 @@ private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
         lock.unlock()
         if first { continuation.resume(returning: value) }
     }
-}
-
-/// Collects the first frame of an SCStream and stops.
-private final class ThumbnailStreamDelegate: NSObject, SCStreamDelegate, SCStreamOutput {
-    weak var stream: SCStream?
-    private let onFrame: (NSImage) -> Void
-    private let done = NSLock()
-    private var finished = false
-
-    init(onFrame: @escaping (NSImage) -> Void) {
-        self.onFrame = onFrame
-    }
-
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen else { return }
-        done.lock()
-        if finished {
-            done.unlock()
-            return
-        }
-        finished = true
-        done.unlock()
-        defer { stream.stopCapture() }
-        guard let pixelBuffer = sampleBuffer.imageBuffer else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = CIContext().createCGImage(ciImage, from: ciImage.extent) else { return }
-        onFrame(NSImage(cgImage: cgImage, size: .zero))
-    }
-
-    func stream(_ stream: SCStream, didStopWithError error: any Error) {}
 }

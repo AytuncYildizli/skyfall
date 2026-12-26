@@ -203,7 +203,7 @@ extension ProposedAction {
 }
 
 /// The target window's application: chip content plus a small thumbnail.
-/// `windowThumbnail` is nil when Screen Recording permission is missing.
+/// `windowThumbnail` is nil unless SKYFALL_THUMBNAILS=1.
 public struct TargetInfo: @unchecked Sendable {
     public var appName: String
     public var pid: Int32

@@ -540,7 +540,7 @@ struct ProgressBarView: View {
     }
 }
 
-/// Target chip: window thumbnail (when ScreenCaptureKit delivered one), the
+/// Target chip: window thumbnail (when there is one), the
 /// app icon, the app name and the focused window's location, and the ↗ arrow
 /// that brings that app forward (the only focus change Skyfall makes).
 struct TargetChipView: View {
