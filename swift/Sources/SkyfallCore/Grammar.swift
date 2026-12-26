@@ -221,7 +221,31 @@ func keyRequest(_ part: String) -> KeyCombo? {
     var name = said.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
     if name.hasPrefix("the ") { name = String(name.dropFirst(4)) }
     if name.hasSuffix(" key") { name = String(name.dropLast(4)) }
+    if let key = sendWordKey(name) { return key }
     return KeyCombo(machine: name).flatMap { $0.isPressable ? $0 : nil }
+}
+
+/// "Press send", "send it", "gönder": in a chat the send control is Return.
+/// Only whole phrases, so "send feedback" stays a button.
+func sendWordKey(_ said: String) -> KeyCombo? {
+    var name = said.lowercased()
+        .replacingOccurrences(of: "\u{2019}", with: "'")
+        .trimmingCharacters(in: CharacterSet(charactersIn: " .!?"))
+    for prefix in pressPrefixes where name.hasPrefix(prefix) {
+        name = String(name.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+    }
+    if name.hasPrefix("the ") { name = String(name.dropFirst(4)) }
+    for suffix in [" button", " düğmesi", " tuşu", " tuşuna"] where name.hasSuffix(suffix) {
+        name = String(name.dropLast(suffix.count))
+    }
+    name = name.trimmingCharacters(in: .whitespaces)
+    let phrases: Set<String> = [
+        "send", "send it", "send this", "send that", "send message", "send the message",
+        "gönder", "gönderin", "mesajı gönder", "gönder gitsin",
+        "enter'a bas", "enter'e bas", "enter bas", "return'e bas",
+    ]
+    guard phrases.contains(name) else { return nil }
+    return KeyCombo(machine: "return")
 }
 
 /// Several keys in a row: "press 7, 8, 9", "press 7 8 and 9", "press 789".
@@ -523,6 +547,9 @@ private func parseCommand(_ lowered: String, original: String) -> Command? {
         rest = rest.trimmingCharacters(in: .whitespaces)
         if !rest.isEmpty { return .find(text: rest) }
     }
+
+    // Send: "press send", "send it", "gönder" press Return.
+    if let key = sendWordKey(lowered) { return .press(key) }
 
     // Press.
     // Only keys that exist: "press save" is about a button.

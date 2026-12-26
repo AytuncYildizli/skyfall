@@ -193,7 +193,8 @@ struct SafetyGateTests {
 
     @Test func returnAsksInChatUnlessSpoken() {
         let combo = KeyCombo(machine: "return")!
-        #expect(needsConfirmationPress(combo: combo, frontAppName: "Messages", task: "send it"))
+        #expect(!needsConfirmationPress(combo: combo, frontAppName: "Messages", task: "send it"))
+        #expect(needsConfirmationPress(combo: combo, frontAppName: "Messages", task: "ok go"))
         #expect(!needsConfirmationPress(combo: combo, frontAppName: "Messages", task: "press enter"))
         let search = FocusedField(role: "AXTextField", subrole: "AXSearchField", label: "Search")
         #expect(!needsConfirmationPress(combo: combo, frontAppName: "Safari", focused: search, task: "go"))

@@ -152,6 +152,21 @@ import Testing
         #expect(clicksOnStatusLine(everywhere) == 3)
     }
 
+    @Test func aClickOnTheListeningOrbDoesNotStartTyping() {
+        // 26 Dec 2026 19:09: one click on the folded orb muted the microphone
+        // and opened the field; spoken "press send" was never heard.
+        var idle = snapshot([.state(.listening)])
+        idle.micEnabled = true
+        var bar = SkyfallBarView(snapshot: idle)
+        #expect(!bar.isExpanded)
+        #expect(!bar.foldedTypesForTest)
+        bar.pinnedOpen = true
+        #expect(bar.isExpanded)
+        var muted = snapshot([.state(.micMuted)])
+        muted.micEnabled = false
+        #expect(SkyfallBarView(snapshot: muted).foldedTypesForTest)
+    }
+
     @Test func aClickDoesNotInterruptARequestOrListening() {
         #expect(clicksOnStatusLine(snapshot([.requestStarted(id: "1", text: "Open Mail")])) == 0)
         #expect(clicksOnStatusLine(snapshot([.state(.listening)])) == 0)
