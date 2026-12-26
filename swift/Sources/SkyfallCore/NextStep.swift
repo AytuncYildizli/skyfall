@@ -51,24 +51,36 @@ private let creationWords: Set<String> = ["new", "add", "create", "make", "compo
 
 /// Words that carry no part of the goal once a step has been taken: how the
 /// request asks, not what it asks for.
-private let askingWords: Set<String> = [
+private let askingWords: Set<String> = turkishClickVerbs.union(turkishOpenVerbs).union(politeTails).union([
     "open", "show", "go", "get", "find", "look", "up", "check", "view", "see", "switch", "bring",
     "select", "choose", "pick", "launch", "start", "make", "create", "compose", "new", "write", "type",
     "enter", "put", "add", "search", "says", "saying", "say", "called", "named", "titled",
     "word", "text", "then", "after", "now", "about", "from", "into", "by", "or", "be", "i",
     "you", "can", "could", "please", "want", "need", "let", "web", "there", "its",
-]
+    "bana", "bu", "şu",
+    // What is left of "Safari'yi", "NTV'nin" and "Chrome'dan" after the name.
+    "yi", "yı", "yu", "yü", "ye", "ya", "ı", "u", "ü", "e", "nin", "nın", "nun", "nün", "den", "dan", "de", "da",
+])
 /// Kinds of things: "open the news page" is about "news".
-let kindWords: Set<String> = [
+let kindWords: Set<String> = linkWords.union([
     "page", "tab", "window", "app", "email", "mail", "message", "note", "reminder", "event",
     "repository", "repo", "link", "button", "item", "list", "file", "folder", "view", "screen",
     "website", "site", "one", "menu", "issue", "ticket", "article", "post", "document", "thread",
     "conversation", "photo", "picture", "video",
-]
+    "sayfa", "sayfası", "sayfasını", "sayfasına", "sekmesi", "sekmesini", "sekmesine",
+    "düğme", "düğmesi", "düğmesini", "düğmesine", "buton", "butonu", "butonuna",
+])
 /// Verbs that name a control outright: only a click on it finishes the part.
-let clickVerbs: Set<String> = [
-    "click", "tap", "press", "hit", "push", "select", "run",
+let clickVerbs: Set<String> = turkishClickVerbs.union(["click", "tap", "press", "hit", "push", "select", "run"])
+let turkishClickVerbs: Set<String> = [
     "tıkla", "tikla", "tıklar", "tıklayın", "tıklayabilir", "bas", "basar", "seç", "seçer",
+]
+private let turkishOpenVerbs: Set<String> = ["aç", "açar", "açın", "git", "gider", "gir", "geç", "göster"]
+/// What may follow a Turkish verb: "tıklar mısın", "tıkla lütfen".
+private let politeTails: Set<String> = ["mısın", "misin", "lütfen", "lutfen"]
+/// Which one by its place, not by its name.
+private let placeWords: Set<String> = [
+    "first", "second", "third", "last", "ilk", "birinci", "ikinci", "üçüncü", "son", "sonuncu",
 ]
 
 private func mentions(_ goal: String, _ cues: [String]) -> Bool {
@@ -153,6 +165,34 @@ private func hasTyped(_ text: String, _ done: [String]) -> Bool {
     done.contains { typedText($0) == text }
 }
 
+/// What a request for a click names, without its verb: first in English, last
+/// in Turkish. Empty for "ikinci linke tıkla", nil when it asks for no click.
+private func clickTarget(_ part: String) -> [String]? {
+    var said = words(part)
+    if let verb = said.first, clickVerbs.contains(verb) {
+        said.removeFirst()
+    } else {
+        while let last = said.last, politeTails.contains(last) { said.removeLast() }
+        guard let verb = said.popLast(), turkishClickVerbs.contains(verb) else { return nil }
+    }
+    return said.filter { !rankingStopWords.contains($0) && !kindWords.contains($0) && !placeWords.contains($0) }
+}
+
+/// True when the request was for one click or one thing to open, and the last
+/// step was that. The next screen can only offer what nobody asked for.
+public func isDoneInOneStep(_ goal: String, done: [String], appName: String?) -> Bool {
+    guard let last = done.last, last.hasPrefix("click ") || last.hasPrefix("open "),
+        goalParts(goal, payload: nil).count == 1, !mentions(goal, textCues), switchRequest(goal) == nil
+    else { return false }
+    let target = clickTarget(goal), said = words(withoutPoliteOpening(goal))
+    // "Make me a note" may take more than the click on "New Note".
+    guard target != nil || SELECTION_VERBS.contains(said.first ?? "") || said.contains(where: turkishOpenVerbs.contains)
+    else { return false }
+    // "İlk sonuca tıkla" says where it is, so the name of the click says nothing.
+    if target?.isEmpty == true || opensFirstResult(goal) { return last.hasPrefix("click ") && !isExploring(last) }
+    return isFinished(part: goal, payload: nil, done: done, appName: appName)
+}
+
 /// True when the steps done finish this part of the request.
 func isFinished(part: String, payload: String?, done: [String], appName: String?) -> Bool {
     if let named = namedFieldText(part) { return hasTyped(named.text, done) }
@@ -168,18 +208,15 @@ func isFinished(part: String, payload: String?, done: [String], appName: String?
         return !submits(part, payload: payload)
             || done[typed...].contains { $0.hasPrefix("press ") }
     }
-    let partWords = words(part)
-    if let verb = partWords.first, clickVerbs.contains(verb) {
-        let named = partWords.dropFirst().filter { !rankingStopWords.contains($0) && !kindWords.contains($0) }
-        if !named.isEmpty {
-            return done.contains { step in
-                step.hasPrefix("click ") && words(step).dropFirst().contains { word in
-                    named.contains { sameWord($0, word) }
-                }
+    if let named = clickTarget(part), !named.isEmpty {
+        return done.contains { step in
+            step.hasPrefix("click ") && words(step).dropFirst().contains { word in
+                named.contains { sameWord($0, word) }
             }
         }
     }
     // An app named in passing ("open mail") is done once it is in front.
+    let partWords = words(part)
     let front = words(appName ?? "")
     return (partWords.contains { front.contains($0) }
         && uncoveredWords(goal: part, done: done, appName: appName).isEmpty)
@@ -466,7 +503,7 @@ public func planNextStep(
         }
         // No control has to be found for a key.
         if let combo = keyRequest(part) { return PlannedStep(step: .press(combo)) }
-        if opensFirstResult(part), let link = usable.first(where: isContentLink) {
+        if opensFirstResult(part), let link = contentLinks(usable).first {
             return PlannedStep(step: .click(link))
         }
         let wanted = switchRequest(part)

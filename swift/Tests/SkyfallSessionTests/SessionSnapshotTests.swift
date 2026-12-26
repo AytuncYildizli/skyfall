@@ -9,6 +9,26 @@ import SkyfallSession
 // ---------------------------------------------------------------------------
 
 @Suite struct SessionSnapshotTests {
+    @Test("An answer stays up for as long as it takes to read")
+    func answerDwell() {
+        #expect(SessionSnapshot.answerDwell(for: nil) == 8)
+        #expect(SessionSnapshot.answerDwell(for: "Evet.") == 8)
+        #expect(SessionSnapshot.answerDwell(for: String(repeating: "a", count: 220)) == 14)
+        #expect(SessionSnapshot.answerDwell(for: String(repeating: "a", count: 2000)) == 18)
+
+        var snapshot = SessionSnapshot()
+        snapshot.apply(.requestStarted(id: "1", text: "Bu sayfa ne hakkında?"))
+        snapshot.apply(.proposedAction(ProposedAction(
+            action: .answer(text: String(repeating: "a", count: 220)), p: nil, stage: .model, needsConfirmation: false
+        )))
+        snapshot.apply(.responseDone(.completed))
+        let done = snapshot.responseDoneAt!
+        #expect(snapshot.isActive(now: done.addingTimeInterval(13)))
+        #expect(!snapshot.isActive(now: done.addingTimeInterval(15)))
+        snapshot.dismissed = true
+        #expect(!snapshot.isActive(now: done.addingTimeInterval(1)))
+    }
+
     @Test("Events fold into the snapshot")
     func fold() {
         var snapshot = SessionSnapshot()

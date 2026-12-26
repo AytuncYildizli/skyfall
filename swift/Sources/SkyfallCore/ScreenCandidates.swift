@@ -77,10 +77,13 @@ private let pageChrome: Set<String> = [
     "all", "images", "videos", "short videos", "news", "maps", "shopping", "books", "flights", "finance",
     "forums", "web", "more", "tools", "settings", "ai mode", "advanced search", "help", "feedback", "privacy", "terms",
     "sign in", "log in", "home", "next", "previous", "search by voice", "about this result",
+    "google home", "google apps", "search settings", "change to english", "show all", "show more", "people also ask", "send feedback",
     "tümü", "görseller", "videolar", "kısa videolar", "haberler", "haritalar", "alışveriş", "kitaplar",
     "uçuşlar", "finans", "forumlar", "daha fazla", "diğer", "araçlar", "ayarlar", "yapay zeka modu", "ai modu",
     "gelişmiş arama", "yardım", "geri bildirim", "gizlilik", "şartlar", "oturum aç", "giriş yap", "ana sayfa",
     "sonraki", "önceki", "sesle arama yapın", "bu sonuç hakkında",
+    "oturum açın", "google uygulamaları", "arama ayarları", "dil ayarları", "türkçe kullanmaya devam et",
+    "tümünü göster", "daha fazla göster", "diğer sorular", "geri bildirim gönder",
 ]
 private let pageChromeOpenings = [
     "skip to ", "accessibility ", "ana içeriğe ", "içeriğe ", "erişilebilirlik ", "about this result", "bu sonuç hakkında",
@@ -94,21 +97,38 @@ func isContentLink(_ element: Element) -> Bool {
     let said = words(label)
     let isPageNumber = said.contains { Int($0) != nil }
         && said.allSatisfy { Int($0) != nil || ["page", "sayfa", "go", "to"].contains($0) }
-    return !said.isEmpty && !isPageNumber && !pageChrome.contains(said.joined(separator: " "))
+    let goesHome = label.hasSuffix("ana sayfasına git") || (label.hasPrefix("go to ") && label.hasSuffix(" home"))
+    return !said.isEmpty && !isPageNumber && !goesHome && !pageChrome.contains(said.joined(separator: " "))
         && !pageChromeOpenings.contains(where: label.hasPrefix)
 }
+
+/// The links to content in the order of the page, those of the site's header
+/// last: a logo or an account is as small as an icon or stands beside the
+/// search box. They stay in, because some pages have no others.
+func contentLinks(_ elements: [Element]) -> [Element] {
+    let fields = elements.filter { fieldRoles.contains($0.role) }
+    func isInHeader(_ link: Element) -> Bool {
+        (link.width < 44 && link.height < 44)
+            || fields.contains { $0.y < link.y + link.height && link.y < $0.y + $0.height }
+    }
+    let links = elements.filter(isContentLink)
+    return links.filter { !isInHeader($0) } + links.filter(isInHeader)
+}
+
+/// "Link" and "result" in the forms a request has them.
+let linkWords: Set<String> = [
+    "link", "result", "linki", "linke", "linkine", "linkini",
+    "bağlantı", "bağlantıyı", "bağlantıya", "bağlantısı", "bağlantısını", "bağlantısına",
+    "sonuç", "sonucu", "sonuca", "sonucun", "sonucunu", "sonucuna",
+]
 
 /// Where a request says "first link" or "ilk arama sonucu", a place in the
 /// page. "The first NTV result", "the first three links" and "the first page
 /// of results" are something else.
 private func firstResultWords(_ said: [String]) -> Range<Int>? {
-    let results: Set<String> = [
-        "link", "result", "linki", "linke", "bağlantı", "bağlantıyı", "bağlantıya", "bağlantısı", "bağlantısını", "bağlantısına",
-        "sonuç", "sonucu", "sonuca", "sonucun", "sonucunu", "sonucuna",
-    ]
     guard let first = said.firstIndex(where: { ["first", "ilk", "birinci"].contains($0) }) else { return nil }
     let kind = said[(first + 1)...].prefix { ["search", "arama"].contains($0) }
-    let named = said[kind.endIndex...].prefix(while: results.contains)
+    let named = said[kind.endIndex...].prefix(while: linkWords.contains)
     return named.isEmpty ? nil : first..<named.endIndex
 }
 
@@ -136,7 +156,7 @@ public func screenCandidates(
     let ids = elementIds()
     if namesFirstResult(task) {
         // In the order of the page, whatever its size.
-        let ranked = elements.filter(isContentLink) + elements.filter { !isContentLink($0) }
+        let ranked = contentLinks(elements) + elements.filter { !isContentLink($0) }
         return (withIds(Array(ranked.prefix(maxModelIds)), ids), Array(ranked.dropFirst(maxModelIds)))
     }
     guard elements.count > maxModelIds else {
@@ -279,13 +299,24 @@ func settleTwin(_ picked: Element, in elements: [Element], task: String) -> Twin
     let picked = commandNamed(like: picked, in: elements, task: task)
     let twins = elements.filter { $0.enabled && $0.role == picked.role && $0.label == picked.label }
     guard twins.count > 1 else { return .settled(picked) }
+    if let named = twinBesideNamedRow(twins, in: elements, task: task) { return .settled(named) }
+    // A results page has the same article in its overview and in its list. The
+    // list is the wider one.
+    if onlyOpensPage(picked), let widest = twins.max(by: { $0.width < $1.width }) { return .settled(widest) }
+    return .ambiguous(twins.count)
+}
+
+/// The twin next to the row the request names; nil when it names none, or
+/// several that point at different twins.
+private func twinBesideNamedRow(_ twins: [Element], in elements: [Element], task: String) -> Element? {
+    let label = twins[0].label
     // "Reminder" is on half the controls of Reminders and names no row.
-    let wanted = Set(words(task)).subtracting(words(picked.label))
-        .subtracting(rankingStopWords).subtracting(kindWords)
-    let scored = elements.filter { $0.label != picked.label && !$0.role.hasPrefix("AXMenu") }.map { element in
+    let wanted = Set(words(task)).subtracting(words(label))
+        .subtracting(rankingStopWords).subtracting(kindWords).subtracting(turkishClickVerbs)
+    let scored = elements.filter { $0.label != label && !$0.role.hasPrefix("AXMenu") }.map { element in
         (element: element, score: Set(words(element.label)).intersection(wanted).count)
     }
-    guard let best = scored.map(\.score).max(), best > 0 else { return .ambiguous(twins.count) }
+    guard let best = scored.map(\.score).max(), best > 0 else { return nil }
     var choice: (index: Int, row: Element)?
     for (row, _) in scored.filter({ $0.score == best }) {
         let near = ranked(twins, for: row)
@@ -294,13 +325,13 @@ func settleTwin(_ picked: Element, in elements: [Element], task: String) -> Twin
         guard near.count == 1 || near[1].distance - near[0].distance >= twinMargin
                 || isOnlyOneInColumn(twins[near[0].index], over: twins[near[1].index], for: row),
             choice.map({ $0.index == near[0].index }) ?? true
-        else { return .ambiguous(twins.count) }
+        else { return nil }
         choice = (near[0].index, row)
     }
-    guard let choice else { return .ambiguous(twins.count) }
+    guard let choice else { return nil }
     var element = twins[choice.index]
     element.context = choice.row.label
-    return .settled(element)
+    return element
 }
 
 // ---------------------------------------------------------------------------

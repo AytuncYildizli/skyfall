@@ -18,6 +18,31 @@ private let searchBrowsers: [String: String] = [
     "firefox": "firefox", "brave": "brave", "edge": "edge",
 ]
 
+/// What a request opens before it searches, in folded text: "safari ac ve …",
+/// "chrome'u acip …", "open safari and …". It may be words of the query.
+private func appOpenedFirst(_ folded: String) -> (app: String, length: Int)? {
+    if let match = folded.prefixMatch(of: #/(.+?) (?:acip|ac(?=,| ve | sonra ))(?:,| ve)?(?: sonra)? /#) {
+        return (String(match.1), match.0.count)
+    }
+    return folded.prefixMatch(of: #/(?:open|launch|start) (.+?)(?:,? and(?: then)?|,? then|,) /#)
+        .map { (String($0.1), $0.0.count) }
+}
+
+/// Where the web is searched: "safari", "safari'yi" and "chrome'u" are browsers,
+/// YouTube has its own search.
+private func searchPlace(_ app: String) -> (browser: String?, youtube: Bool)? {
+    for name in AppIndex.turkishStemCandidates(app) {
+        if let browser = searchBrowsers[name] { return (browser, false) }
+        if name == "google" || name == "youtube" { return (nil, name == "youtube") }
+    }
+    return nil
+}
+
+/// "Notlar'ı aç ve … ara" searches in Notes, not on the web.
+private func isOtherApp(_ name: String) -> Bool {
+    AppIndex.turkishStemCandidates(name).contains { AppIndex.shared.named($0) != nil }
+}
+
 /// Turkish locative phrases (folded) that open a search, and where.
 private let turkishSearchPlaces: [(phrase: String, browser: String?, youtube: Bool)] = [
     ("safari'de", "safari", false), ("safaride", "safari", false), ("safari de", "safari", false),
@@ -71,11 +96,19 @@ private func parseTurkishSearch(_ lowered: String) -> OpenURLRequest? {
     guard var query = body, !query.isEmpty else { return nil }
     var browser: String?
     var youtube = false
+    if let opened = appOpenedFirst(foldAscii(query)) {
+        if let place = searchPlace(opened.app) {
+            (browser, youtube) = place
+            query = String(query.dropFirst(opened.length))
+        } else if isOtherApp(opened.app) {
+            return nil
+        }
+    }
     let foldedQuery = foldAscii(query)
     for place in turkishSearchPlaces {
         let phrase = foldAscii(place.phrase)
         if foldedQuery.hasPrefix(phrase + " ") {
-            browser = place.browser
+            browser = place.browser ?? browser
             youtube = place.youtube
             query = String(query.dropFirst(phrase.count)).trimmingCharacters(in: .whitespaces)
             break
@@ -93,6 +126,13 @@ private func parseTurkishSearch(_ lowered: String) -> OpenURLRequest? {
 private func parseEnglishSearch(_ lowered: String) -> OpenURLRequest? {
     var rest = lowered
     var browser: String?
+    var youtube = false
+    let opened = appOpenedFirst(lowered)
+    if let opened {
+        guard let place = searchPlace(opened.app) else { return nil }
+        (browser, youtube) = place
+        rest = String(rest.dropFirst(opened.length))
+    }
     // "search for cats in safari", "google cats in chrome"
     for marker in [" in ", " on ", " using "] {
         if let range = rest.range(of: marker, options: .backwards) {
@@ -104,11 +144,10 @@ private func parseEnglishSearch(_ lowered: String) -> OpenURLRequest? {
             }
         }
     }
-    var youtube = false
     var query: String?
     if rest.hasPrefix("google ") {
         query = String(rest.dropFirst(7))
-    } else if browser != nil {
+    } else if browser != nil || opened != nil {
         for prefix in ["search for ", "search ", "look up "] where rest.hasPrefix(prefix) {
             query = String(rest.dropFirst(prefix.count))
             break
@@ -134,6 +173,10 @@ private func parseEnglishSearch(_ lowered: String) -> OpenURLRequest? {
         return nil
     }
     guard !q.isEmpty else { return nil }
+    // "... and click the first result" is a step of its own, not a query.
+    if opened != nil, goalParts(q, payload: nil).dropFirst().contains(where: { SELECTION_VERBS.contains(words($0).first ?? "") }) {
+        return nil
+    }
     let template = youtube ? youtubeSearch : googleSearch
     return OpenURLRequest(url: String(format: template, searchQueryValue(q)), browser: browser)
 }

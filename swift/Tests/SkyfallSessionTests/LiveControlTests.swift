@@ -1495,6 +1495,25 @@ final class LiveHarness: @unchecked Sendable {
         #expect(harness.poster.events.filter { $0.hasPrefix("keyDown") } == ["keyDown 1", "keyDown 2"])
     }
 
+    @Test("A request for one click is done after it, without another look at the screen")
+    func oneClickDoesNotFollowUp() async throws {
+        let model = FakeModel()
+        model.decideResult = ModelDecision(index: 6, p: 0.97)
+        model.shuffledResult = ModelDecision(index: 6, p: 0.97)
+        let harness = try makeFixtureHarness(model: model)
+        harness.enableLive()
+        let followUps = CounterBox()
+        harness.driver.screenFollowUpProvider = { _, _ in
+            followUps.increment()
+            return .blocked("I can't tell what comes next")
+        }
+        harness.driver.submitRequest("Receipt fişine tıkla")
+        try await harness.collector.waitUntil(timeout: 15) { $0.lastResponse() != nil }
+        #expect(harness.collector.all.lastResponse() == .completed)
+        #expect(followUps.current == 0)
+        #expect(harness.poster.events.filter { $0.hasPrefix("mouseDown") }.count == 1)
+    }
+
     @Test("A complete instant command still stops after its plan")
     func instantCommandDoesNotFollowUp() async throws {
         let harness = try makeFixtureHarness()

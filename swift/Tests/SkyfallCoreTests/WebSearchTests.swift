@@ -35,6 +35,33 @@ import Testing
         #expect(url("search youtube for cats")?.contains("youtube.com/results") == true)
     }
 
+    @Test("Opening a browser and searching is one search in that browser", arguments: [
+        ("Safari aç ve yapay zeka nedir ara", "yapay%20zeka%20nedir", "safari"),
+        ("Safari'yi açıp yapay zeka nedir ara", "yapay%20zeka%20nedir", "safari"),
+        ("Safariyi aç, sonra yapay zeka nedir ara", "yapay%20zeka%20nedir", "safari"),
+        ("Chrome'u aç ve google'da hava durumu ara", "hava%20durumu", "chrome"),
+        ("Google'ı aç ve hava durumu ara", "hava%20durumu", nil),
+        ("open Safari and search for cats and dogs", "cats%20and%20dogs", "safari"),
+        ("open Chrome, then google mulled wine", "mulled%20wine", "chrome"),
+    ])
+    func opensAndSearches(request: String, query: String, named: String?) {
+        #expect(url(request) == "https://www.google.com/search?q=\(query)")
+        #expect(browser(request) == named)
+    }
+
+    @Test func openingYouTubeSearchesThere() {
+        #expect(url("YouTube'u aç ve kedi videoları ara") == url("YouTube'da kedi videoları ara"))
+        #expect(url("open youtube and search for cats") == url("search youtube for cats"))
+    }
+
+    @Test("An opening that is no browser is another app's search or part of the query")
+    func otherOpenings() {
+        #expect(parseWebSearch("Notlar'ı aç ve kedi ara") == nil)
+        #expect(parseWebSearch("open messages and search for Dana") == nil)
+        #expect(parseWebSearch("open Safari and search for cats and click the first result") == nil)
+        #expect(url("kutu açıp kapama oyunu ara") == "https://www.google.com/search?q=kutu%20a%C3%A7%C4%B1p%20kapama%20oyunu")
+    }
+
     @Test func otherRequestsAreNotSearches() {
         #expect(parseWebSearch("search for pizza") == nil)
         #expect(parseWebSearch("open google chrome") == nil)
