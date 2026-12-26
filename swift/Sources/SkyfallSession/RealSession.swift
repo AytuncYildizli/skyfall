@@ -722,6 +722,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private var audioEnded = false
     /// The question of a pending yes/no `ask`: the next yes/no final is its
     /// answer, not a new request.
+    /// After "Send message to Alp" opened the chat, the app it was opened in
+    /// and when: the next plain utterance is the message to type there.
+    private var messageDictationTarget: (app: String, pid: Int32, atMs: Double)?
+    /// How long a chat waits for its message.
+    let messageDictationWindowMs: Double = 90_000
     private var pendingAsk: String?
     /// The element a pending "Did you mean <label>?" ask proposes: "yes"
     /// clicks it. Nil for asks with nothing concrete to accept.
@@ -2053,9 +2058,59 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             holdFragment(stripped)
             return
         }
+        if let typed = messageDictationRequest(stripped) {
+            Logger(subsystem: "com.aytunc.yondu", category: "voice").info("route text=\(typed, privacy: .public) dictated message")
+            submitRequest(typed, asWritten: true)
+            return
+        }
         guard let admitted = admitVoice(stripped) else { return }
         Logger(subsystem: "com.aytunc.yondu", category: "voice").info("route text=\(admitted, privacy: .public) parsed=\(String(describing: parseRequest(admitted)), privacy: .public)")
         submitRequest(admitted)
+    }
+
+    /// The "type ..." request for a message dictated after its chat was
+    /// opened; nil when nothing waits for a message or this is a command.
+    func messageDictationRequest(_ text: String) -> String? {
+        guard let target = withLock({ messageDictationTarget }) else { return nil }
+        guard uptimeMs() - target.atMs <= messageDictationWindowMs else {
+            withLock { messageDictationTarget = nil }
+            return nil
+        }
+        // Another app in front: the chat is no longer where typing would land.
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != target.pid,
+            front.processIdentifier != ownPid {
+            withLock { messageDictationTarget = nil }
+            return nil
+        }
+        switch messageDictation(text) {
+        case .command:
+            withLock { messageDictationTarget = nil }
+            return nil
+        case .type(let body):
+            // Stays armed: a message can come in several sentences.
+            withLock { messageDictationTarget?.atMs = uptimeMs() }
+            return "type \(body)"
+        }
+    }
+
+    /// Tests: a chat was opened for a message, in the app in front now.
+    func armMessageDictationForTest() {
+        let front = NSWorkspace.shared.frontmostApplication
+        withLock {
+            messageDictationTarget = (front?.localizedName ?? "", front?.processIdentifier ?? 0, uptimeMs())
+        }
+    }
+
+    /// Remember that `active` opened a chat for a message whose text is
+    /// still to be said.
+    private func noteMessageChatOpened(_ active: ActiveRequest, status: ResponseStatus) {
+        guard status == .completed, active.agent == nil, opensChatForMessage(active.info.text) else { return }
+        let performed = active.withLock { $0.performedSummaries }
+        guard performed.contains(where: { $0.hasPrefix("click ") }) else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        withLock {
+            messageDictationTarget = (front?.localizedName ?? "", front?.processIdentifier ?? 0, uptimeMs())
+        }
     }
 
     /// Hands-free hears the whole room. Speech that is not a command, not
@@ -2130,6 +2185,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         guard let text else { return }
         vadDebugLog("held fragment released: \(text)")
+        if let typed = messageDictationRequest(text) {
+            Logger(subsystem: "com.aytunc.yondu", category: "voice").info("route text=\(typed, privacy: .public) dictated message")
+            submitRequest(typed, asWritten: true)
+            return
+        }
         guard let admitted = admitVoice(text) else { return }
         submitRequest(admitted)
     }
@@ -2522,6 +2582,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.paused = false
         }
         guard shouldFinish else { return }
+        noteMessageChatOpened(active, status: status)
         vadDebugLog("finish \(status): \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
         send(.responseDone(status))
         // Leave `.acting`: otherwise the bar keeps its spinner and the card

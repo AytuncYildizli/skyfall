@@ -1156,7 +1156,7 @@ public func isKeyboardIntent(_ task: String) -> Bool {
 public let FIELD_NOUNS: Set<String> = ["field", "box", "bar", "url", "address", "search"]
 
 /// Typing verbs whose object is the payload to type.
-public let TYPING_VERB_PREFIXES = ["type ", "write ", "enter ", "fill in ", "fill out ", "input ", "search for ", "look up "]
+public let TYPING_VERB_PREFIXES = ["type ", "write ", "enter ", "fill in ", "fill out ", "input ", "search for ", "look up ", "yaz ", "şunu yaz ", "bunu yaz "]
 
 /// A search request ("search for an iPhone", "look up flights"): typed into
 /// the page's own search box when there is one, then submitted.
