@@ -601,9 +601,7 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
             ("stream", .bool(false)),
         ]
         let noThinking = config.disableThinking && !thinkingRejected
-        if noThinking {
-            fields.append(("chat_template_kwargs", .object([("enable_thinking", .bool(false))])))
-        }
+        if noThinking { fields += Self.thinkingOff }
         let payload: JSONValue = .object(fields)
 
         var request = URLRequest(url: url)
@@ -618,11 +616,11 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         do {
             data = try sendSync(request, url: url)
         } catch let error as HTTPStatusError where noThinking && error.status == 400 {
-            // A server that rejects the unknown key: retry once without it and stop sending it.
+            // A server that rejects the unknown keys: retry once without them and stop sending them.
             lock.lock()
             _thinkingRejected = true
             lock.unlock()
-            fields.removeAll { $0.0 == "chat_template_kwargs" }
+            fields.removeLast(Self.thinkingOff.count)
             request.httpBody = Data(JSON.stringify(.object(fields)).utf8)
             data = try sendSync(request, url: url)
         }
@@ -635,6 +633,14 @@ public final class OpenAICompatModel: Model, @unchecked Sendable {
         let text = try OpenAICompatParser.extractAssistantText(from: data)
         if !text.isEmpty { progress?(text) }
         return (text, elapsed)
+    }
+
+    /// Servers know one of the two: the chat template's switch, or DeepSeek's.
+    private static var thinkingOff: [(String, JSONValue)] {
+        [
+            ("chat_template_kwargs", .object([("enable_thinking", .bool(false))])),
+            ("thinking", .object([("type", .string("disabled"))])),
+        ]
     }
 
     private func currentModelID() throws -> String {

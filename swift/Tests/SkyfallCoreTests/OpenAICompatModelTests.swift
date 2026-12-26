@@ -1,3 +1,4 @@
+import Network
 import XCTest
 @testable import SkyfallCore
 
@@ -75,6 +76,26 @@ final class OpenAICompatModelTests: XCTestCase {
     }
     func testThinkingIsDisabledByDefault() {
         XCTAssertTrue(OpenAICompatConfig().disableThinking)
+    }
+
+    func testRequestsTurnThinkingOffAndLeaveRoomForTheAnswer() throws {
+        let server = try ChatServer(rejects: nil)
+        let answer = try treeTextAnswer("Screen:\nTuring testi", question: "bu sayfa ne hakkında", model: server.model(), mayPass: false)
+        XCTAssertEqual(answer?.text, "tamam")
+        let sent = try XCTUnwrap(server.requests.first)
+        XCTAssertEqual((sent["thinking"] as? [String: String]), ["type": "disabled"])
+        XCTAssertEqual((sent["chat_template_kwargs"] as? [String: Bool]), ["enable_thinking": false])
+        // 40 Turkish words are up to 160 tokens.
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(sent["max_tokens"] as? Int), 256)
+    }
+
+    func testAServerThatKnowsNoThinkingSwitchIsAskedWithoutIt() throws {
+        let server = try ChatServer(rejects: "thinking")
+        let model = server.model()
+        XCTAssertEqual(try model.generate("Merhaba", maxTokens: 32), "tamam")
+        XCTAssertEqual(try model.generate("Merhaba", maxTokens: 32), "tamam")
+        XCTAssertEqual(server.requests.map { $0["thinking"] != nil }, [true, false, false])
+        XCTAssertNil(server.requests.last?["chat_template_kwargs"])
     }
 
     func testParseRouteAndDecideSingleCall() {
@@ -174,5 +195,56 @@ final class OpenAICompatModelTests: XCTestCase {
         XCTAssertEqual(parseRequest("pencereyi kapat"), .single(.closeWindow))
         XCTAssertEqual(normalizePhrase("Save tıkla"), "save")
         XCTAssertEqual(normalizePhrase("Gönder tikla"), "gönder")
+    }
+}
+
+/// A chat server on this Mac that keeps what it is sent and always says "tamam",
+/// or returns 400 while a request has the key it `rejects`.
+private final class ChatServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "chat-server")
+    private let rejected: String?
+    private var received: [[String: Any]] = []
+
+    var requests: [[String: Any]] { queue.sync { received } }
+
+    init(rejects key: String?) throws {
+        rejected = key
+        listener = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { [unowned self] connection in
+            connection.start(queue: queue)
+            read(connection, Data())
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 5) == .success else { throw SkyfallError("the test server did not start") }
+    }
+
+    deinit { listener.cancel() }
+
+    func model() -> OpenAICompatModel {
+        OpenAICompatModel(config: OpenAICompatConfig(apiBase: "http://127.0.0.1:\(listener.port!.rawValue)/v1", model: "test"))
+    }
+
+    private func read(_ connection: NWConnection, _ sofar: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, isDone, error in
+            guard let self, let data, error == nil else { return connection.cancel() }
+            let all = sofar + data
+            guard let head = all.range(of: Data("\r\n\r\n".utf8)) else { return isDone ? connection.cancel() : read(connection, all) }
+            let headers = String(decoding: all[..<head.lowerBound], as: UTF8.self).lowercased()
+            let length = headers.components(separatedBy: "content-length: ").dropFirst().first.map { Int($0.prefix { $0.isNumber }) ?? 0 } ?? 0
+            let body = all[head.upperBound...]
+            guard body.count >= length else { return read(connection, all) }
+            reply(to: try? JSONSerialization.jsonObject(with: body) as? [String: Any], on: connection)
+        }
+    }
+
+    private func reply(to request: [String: Any]?, on connection: NWConnection) {
+        if let request { received.append(request) }
+        let refused = rejected.map { request?[$0] != nil } ?? false
+        let body = request == nil ? #"{"data":[{"id":"test"}]}"# : #"{"choices":[{"message":{"content":"tamam"}}]}"#
+        let head = "HTTP/1.1 \(refused ? "400 Bad Request" : "200 OK")\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
     }
 }

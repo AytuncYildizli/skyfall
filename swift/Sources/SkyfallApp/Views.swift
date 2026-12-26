@@ -686,7 +686,7 @@ public struct SkyfallCardView: View {
     /// Changes when a part comes or goes.
     private var parts: [String] {
         [
-            snapshot.partialAnswer == nil ? "" : "answer",
+            snapshot.answerText == nil ? "" : "answer",
             snapshot.proposedAction.map { "\($0.kind)" } ?? "",
             snapshot.permission == nil ? "" : "permission",
             coveredStatus ?? "",
@@ -731,8 +731,8 @@ public struct SkyfallCardView: View {
                 // The proposed action's own body: the answer reply, the decline
                 // reason, the clarification question. Point-borne kinds (click,
                 // press, type, scroll, open) live on the pointer overlay.
-                if let partial = snapshot.partialAnswer {
-                    ActionBodyRow(icon: "text.bubble", text: partial)
+                if let text = snapshot.answerText {
+                    AnswerBodyView(text: text)
                 } else {
                     ActionBodyView(action: snapshot.proposedAction, answer: answer)
                 }
@@ -885,8 +885,29 @@ private struct CardArrow: View {
     }
 }
 
-/// The proposed action's body inside the card: the answer reply, the decline
-/// reason, or the clarification question, with Yes/No when those answer it. Point-borne kinds show
+/// The answer: what the person asked to read, so it stands out from the rows
+/// around it. One view while the model writes it and after, so the finished
+/// text does not fade in a second time.
+private struct AnswerBodyView: View {
+    var text: String
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Text(text)
+            .font(.body.weight(.medium))
+            .foregroundStyle(.primary)
+            .lineSpacing(3)
+            .lineLimit(8)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(shape.fill(Color.primary.opacity(0.08)))
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+    }
+}
+
+/// The proposed action's body inside the card: the decline reason, or the
+/// clarification question, with Yes/No when those answer it. Point-borne kinds show
 /// nothing here (the pointer overlay carries them).
 struct ActionBodyView: View {
     var action: ProposedAction?
@@ -894,8 +915,6 @@ struct ActionBodyView: View {
 
     var body: some View {
         switch action?.kind {
-        case .some(.answer):
-            ActionBodyRow(icon: "text.bubble", text: action?.text ?? "")
         case .some(.decline):
             ActionBodyRow(icon: "hand.raised", text: action?.text ?? "")
         case .some(.ask) where !isYesNoQuestion(action?.question ?? ""):

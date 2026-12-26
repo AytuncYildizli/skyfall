@@ -4500,10 +4500,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let snapshot = active.withLock {
             (
                 goal: $0.goal, history: $0.performedSummaries,
-                last: $0.lastActionSignature, changed: $0.lastStepChanged
+                last: $0.lastActionSignature, changed: $0.lastStepChanged, app: $0.expectedAppName
             )
         }
         let lastStep = snapshot.history.last ?? "the last step"
+        let finished: LiveRunOutcome = snapshot.changed == false
+            ? .blocked("I did \u{201C}\(lastStep)\u{201D}, but the screen did not change.")
+            : .done
+        if isDoneInOneStep(snapshot.goal, done: snapshot.history, appName: snapshot.app) { return finished }
         send(.statusText("Looking at the screen…"))
         let next: LiveNextStep
         if let provider = screenFollowUpProvider {
@@ -4518,9 +4522,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let decision: Decision
         switch next {
         case .complete:
-            return snapshot.changed == false
-                ? .blocked("I did \u{201C}\(lastStep)\u{201D}, but the screen did not change.")
-                : .done
+            return finished
         case .blocked(let reason):
             return .blocked(reason)
         case .act(let planned):

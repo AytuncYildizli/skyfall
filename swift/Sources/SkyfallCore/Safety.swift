@@ -92,6 +92,21 @@ public func isHighRisk(_ element: Element) -> Bool {
     return false
 }
 
+/// Words on a link that does more than open a page, beyond `OPERATION_VERBS`.
+private let committingWords = [
+    "add", "edit", "accept", "allow", "agree", "join", "follow", "subscribe", "unsubscribe", "register",
+    "sign in", "sign up", "log in", "login", "install", "download",
+    "ekle", "düzenle", "değiştir", "kabul et", "izin ver", "katıl", "takip et", "abone ol", "kaydol", "üye ol",
+    "oturum aç", "oturum açın", "giriş yap", "giriş yapın", "yükle", "indir", "yanıtla", "paylaş",
+]
+
+/// True for a link that shows another page and changes nothing: the wrong one
+/// is undone with Back.
+func onlyOpensPage(_ element: Element) -> Bool {
+    element.role == "AXLink" && !isHighRisk(element) && !labelStatesOperation(element.label)
+        && !committingWords.contains { containsPhrase(haystack: element.label, needle: $0) }
+}
+
 /// True when the request names the element: a shared content word, or an app
 /// alias the request speaks ("switch to my email" -> Mail).
 public func requestNamesElement(task: String, element: Element) -> Bool {

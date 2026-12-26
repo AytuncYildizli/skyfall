@@ -90,6 +90,118 @@ import Testing
         #expect(decision?.needsConfirmation == confirmed)
     }
 
+    private func link(_ label: String, x: Double = 190, y: Double, width: Double = 560, height: Double = 50) -> Element {
+        Element(id: "\(label) \(y)", role: "AXLink", label: label, x: x, y: y, width: width, height: height, enabled: true)
+    }
+
+    @Test("Google's own links are never the first result", arguments: [
+        "Google ana sayfasına git", "Go to Google Home", "Google Home", "Oturum açın", "Sign in",
+        "Google uygulamaları", "Google apps", "Arama ayarları", "Search settings", "Change to English",
+        "Türkçe kullanmaya devam et", "Dil ayarları", "Tümünü göster", "Show all", "Diğer sorular",
+        "People also ask", "Geri bildirim gönder", "Send feedback",
+    ])
+    func searchPageChrome(label: String) {
+        let result = link("Yapay zekâ - Vikipedi", y: 400)
+        #expect(contentLinks([link(label, y: 200), result]).map(\.label) == [result.label])
+    }
+
+    @Test("A logo, or a link beside the search box, comes after the links of the page")
+    func headerLinks() {
+        let search = Element(id: "q", role: "AXTextField", label: "Ara", x: 190, y: 126, width: 560, height: 44, enabled: true)
+        let logo = link("Doodle", x: 30, y: 60, width: 27, height: 29), account = link("Aytunç", x: 1300, y: 130, width: 90, height: 40)
+        let result = link("Yapay zekâ - Vikipedi", y: 400)
+        #expect(contentLinks([logo, search, account, result]).map(\.label) == [result.label, "Doodle", "Aytunç"])
+        #expect(contentLinks([logo]).map(\.label) == ["Doodle"])
+    }
+
+    @Test("The same article in the overview and in the list is no question: the wide one is opened")
+    func sameLinkTwice() throws {
+        let label = "Yapay zekâ - Vikipedi"
+        let page = [link(label, x: 900, y: 260, width: 240), link("Yapay zekâ nedir? - IBM", y: 420), link(label, y: 620)]
+        let model = RouteTestModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.95)
+        let decision = try decide(
+            args("Yapay zekâ Vikipedi linkine tıkla", noVision: true), page, front: safari, model: model
+        )
+        guard case .click(let element, _, _)? = decision.actions.first else {
+            Issue.record("no click: \(decision.actions)")
+            return
+        }
+        #expect(element.y == 620)
+        #expect(!decision.needsConfirmation)
+    }
+
+    @Test("Opening a link needs no second opinion, a link that does something does", arguments: [
+        ("Turing testi", true), ("Yapay zekâ - Vikipedi", true), ("Silinen öğeler nasıl bulunur", true),
+        ("Hesabı sil", false), ("Delete repository", false), ("Satın al", false), ("Checkout", false), ("Ödeme yap", false),
+        ("Gönder", false), ("Submit", false), ("Oturum aç", false), ("Sign in with Google", false), ("Log out", false),
+        ("Çıkış yap", false), ("Sepete ekle", false), ("Subscribe", false),
+    ])
+    func linkSafety(label: String, skipped: Bool) throws {
+        let model = RouteTestModel()
+        model.decideResult = ModelDecision(index: 0, p: 0.95)
+        model.shuffledResult = ModelDecision(index: nil, p: 0.9)
+        let decision = try decide(args("şuna git: \(label)", noVision: true), [link(label, y: 300)], front: safari, model: model)
+        let clicks = if case .click? = decision.actions.first { true } else { false }
+        #expect(clicks == skipped, "\(decision.actions)")
+    }
+
+    // MARK: One step and done
+
+    @Test("A click that was all of the request ends it", arguments: [
+        ("Turing testi linkine tıkla", "click Turing testi"),
+        ("Yapay zekâ Vikipedi linkine tıkla", "click Yapay zekâ - Vikipedi"),
+        ("İlk sonuca tıkla", "click İstanbul Hava Durumu - Meteoroloji"), ("ilk sonucu aç", "click MGM"),
+        ("ikinci linke tıkla", "click Hürriyet"), ("Gönder düğmesine basar mısın", "click Gönder"),
+        ("click the Turing test link", "click Turing test"), ("open the first result", "click MGM"),
+        ("Safari'yi aç", "open Safari"),
+    ])
+    func oneStep(goal: String, step: String) {
+        #expect(isDoneInOneStep(goal, done: [step], appName: "Safari"))
+    }
+
+    @Test("A request with more to it goes on", arguments: [
+        ("Turing testi linkine tıkla ve özetle", "click Turing testi"),
+        ("ilk sonucu aç, sonra aşağı kaydır", "click MGM"), ("click Inbox and click the second link", "click Inbox"),
+        ("Turing testi linkine tıkla", "click Yapay zekâ"), ("ilk sonuca tıkla", "click Show more"),
+        ("search for red shoes", "click Search"), ("Copy the newest receipts into a folder", "click Receipt 1"),
+        ("arama kutusuna ankara yaz", "click Ara"), ("Make me a note", "click New Note"),
+    ])
+    func moreSteps(goal: String, step: String) {
+        #expect(!isDoneInOneStep(goal, done: [step], appName: "Safari"))
+    }
+
+    @Test("The planner agrees that a Turkish click is done", arguments: [
+        ("Turing testi linkine tıkla", "click Turing testi"),
+        ("Yapay zekâ Vikipedi linkine tıkla", "click Yapay zekâ - Vikipedi"), ("İlk sonuca tıkla", "click MGM"),
+    ])
+    func plannerCompletes(goal: String, step: String) throws {
+        let next = try planNextStep(goal: goal, done: [step], elements: try results(), appName: "Safari", model: RouteTestModel()).step
+        let isComplete = if case .complete = next { true } else { false }
+        #expect(isComplete, "\(next)")
+    }
+
+    // MARK: What the page is about
+
+    @Test("What a page is about is answered without asking the router", arguments: [
+        "bu sayfa ne hakkında", "Bu sayfa neyle ilgili?", "sayfayı özetle", "Bu sayfayı özetler misin",
+        "what is this page about", "What's this page about?", "summarize this page", "Can you summarize the article, please?",
+    ])
+    func pageGist(task: String) throws {
+        let model = RouteTestModel()
+        model.routeDecision = RouteDecision(route: .click, p: 0.99)
+        let decision = try decide(args(task, noVision: true), try results(), front: safari, model: model)
+        #expect(answer(decision) == "fake answer", "\(decision.actions)")
+    }
+
+    @Test("Other words make it another request", arguments: [
+        "sayfayı özetle ve Dana'ya gönder", "don't summarize this page", "open the about page",
+        "hakkında sayfasını aç", "what is this", "sayfayı kapat",
+    ])
+    func notThePageGist(task: String) {
+        #expect(!asksWhatPageIsAbout(task))
+    }
+
     @Test("What comes after the first result is not dropped", arguments: [
         "ilk sonucu aç ve özetle", "open the first result and tell me what it says",
     ])

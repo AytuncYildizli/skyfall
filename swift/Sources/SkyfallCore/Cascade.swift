@@ -935,7 +935,7 @@ func safetyQuestion(
     index: Int, element: Element, model: any Model, modelElements: [ModelElement],
     args: ActArgs, note: inout String?, timings: inout Timings
 ) throws -> String? {
-    guard !args.noSafetyCheck else { return nil }
+    guard !args.noSafetyCheck, !onlyOpensPage(element) else { return nil }
     // Safety check 1: the shuffled-tree consistency check.
     let safetyStarted = DispatchTime.now()
     let shuffled = try model.decideShuffled(modelElements, task: args.task, shortlist: args.shortlist)
@@ -1299,10 +1299,13 @@ public func shortcutCandidates(keymap: Keymap, frontApp: FrontAppInfo?) -> [Shor
 public let TREE_ANSWER_MIN_CHARS = 120
 /// What an answer reads of a screen. The local engine holds 4096 tokens.
 private let TREE_ANSWER_MAX_CHARS = 6000
+/// What a page is about stands near its top; the rest only adds to the wait.
+private let PAGE_GIST_MAX_CHARS = 3000
 /// The reply of a model that finds no answer in the text.
 private let NOT_IN_TEXT = "NOT_IN_TEXT"
-/// Answer conversations cap here: about 60 words of plain text.
-public let TREE_ANSWER_MAX_OUTPUT_TOKENS = 96
+/// Answer conversations cap here. A Turkish word takes three to four tokens, so
+/// the 40 words the prompt allows end well before it.
+public let TREE_ANSWER_MAX_OUTPUT_TOKENS = 320
 
 /// When the first text of a reply arrived; it does so on the model's thread.
 private final class FirstTextClock: @unchecked Sendable {
@@ -1322,10 +1325,33 @@ func asksAboutPicture(_ task: String) -> Bool {
     return !pictures.isDisjoint(with: words(task))
 }
 
+/// "Bu sayfa ne hakkında", "summarize this page": the whole request asks for
+/// the gist of the page. Any other word makes it another request.
+func asksWhatPageIsAbout(_ task: String) -> Bool {
+    let pages: Set<String> = [
+        "page", "article", "site", "website", "webpage",
+        "sayfa", "sayfayı", "sayfada", "sayfanın", "makale", "makaleyi", "makalede", "makalenin",
+        "yazı", "yazıyı", "yazıda", "yazının", "siteyi", "sitede", "sitenin",
+    ]
+    let gists: Set<String> = [
+        "about", "summarize", "summarise", "summary",
+        "hakkında", "ilgili", "özetle", "özetler", "özet", "özeti", "özetini", "konusu", "anlatıyor", "anlatılıyor",
+    ]
+    let fillers: Set<String> = [
+        "what", "s", "is", "this", "the", "a", "of", "give", "me", "tell", "can", "you",
+        "bu", "şu", "ne", "neyle", "ile", "nedir", "neler", "bana", "kısaca", "çıkar", "ver", "mısın", "misin",
+    ]
+    let said = Set(words(withoutPoliteEnding(withoutPoliteOpening(task))))
+    return !said.isDisjoint(with: pages) && !said.isDisjoint(with: gists)
+        && said.subtracting(pages).subtracting(gists).isSubset(of: fillers)
+}
+
 /// What the screen in front says, for an answer: the app, its window, the page
 /// and the text. With `windowPid` that is the window's own text in its order,
 /// otherwise the labels of the elements.
-func screenText(_ elements: [Element], frontApp: FrontAppInfo?, windowPid: Int32?) -> String {
+func screenText(
+    _ elements: [Element], frontApp: FrontAppInfo?, windowPid: Int32?, limit: Int = TREE_ANSWER_MAX_CHARS
+) -> String {
     var lines: [String] = []
     if let frontApp {
         lines.append("App: \(frontApp.name)")
@@ -1334,11 +1360,15 @@ func screenText(_ elements: [Element], frontApp: FrontAppInfo?, windowPid: Int32
     }
     var body = ""
     if let windowPid, !keepsSecrets(name: frontApp?.name, bundleId: frontApp?.bundleId) {
-        let reading = readWindow(pid: windowPid, elements: elements, limit: TREE_ANSWER_MAX_CHARS, budgetMs: 600)
+        let reading = readWindow(pid: windowPid, elements: elements, limit: limit, budgetMs: 600)
         body = listingLines(reading.items).joined(separator: "\n")
     }
-    if body.isEmpty { body = routerSummary(elements, maxItems: 200, maxChars: TREE_ANSWER_MAX_CHARS) }
-    if !body.isEmpty { lines.append("Screen:\n\(body.prefix(TREE_ANSWER_MAX_CHARS))") }
+    if body.isEmpty { body = routerSummary(elements, maxItems: 200, maxChars: limit) }
+    if body.count > limit {
+        let cut = body.prefix(limit)
+        body = String(cut[..<(cut.lastIndex(of: "\n") ?? cut.endIndex)])
+    }
+    if !body.isEmpty { lines.append("Screen:\n\(body)") }
     return lines.joined(separator: "\n")
 }
 
@@ -1353,7 +1383,7 @@ func treeTextAnswer(
     prompt += "\(screen)\n\n"
     prompt += "Request: \(question)\n"
     prompt += "The title of a page is its window title. Search results are the links to other sites; the search engine's own tabs, tools and page numbers are not.\n"
-    prompt += "Answer in at most 60 words of plain text. Nothing else.\n"
+    prompt += "Answer in one or two short sentences of plain text, at most 40 words. Nothing else.\n"
     if mayPass { prompt += "If this text does not hold the answer, reply only \(NOT_IN_TEXT).\n" }
     prompt += "<turn|>\n"
     let started = DispatchTime.now()
@@ -1449,7 +1479,7 @@ private func ruleStages(
     // "The first result" is a place in the page, not a name: a model that
     // sees the elements ranked and shuffled cannot tell which one it is.
     let parts = goalParts(args.task, payload: nil)
-    if let part = parts.first, opensFirstResult(part), let link = elements.first(where: isContentLink) {
+    if let part = parts.first, opensFirstResult(part), let link = contentLinks(elements).first {
         timings.ruleMs = elapsedMsPublic(instantStarted)
         let (x, y) = link.center
         var decision = baseDecision(
@@ -1691,6 +1721,14 @@ private func decideStages(
     let summary = routerSummary(elements)
     let routerStarted = DispatchTime.now()
     do {
+        if asksWhatPageIsAbout(args.task) {
+            return try routeTurn(
+                .answer, activeModel, args: args, elements: elements,
+                modelElements: modelElements, phrase: phrase, summary: summary,
+                note: "rule: asks what the page is about", timings: &timings,
+                frontApp: frontApp, totalStarted: totalStarted
+            )
+        }
         let routeDecision: RouteDecision
         var precomputedClickDecision: ModelDecision? = nil
         if let compat = activeModel as? OpenAICompatModel {
@@ -2104,7 +2142,10 @@ func routeTurn(
         // Answer from the text first (faster, no image); a live capture only
         // when there is little of it and the answer is not in there. The text
         // of a browser is about everything but the picture it shows.
-        let screen = screenText(elements + args.overflow, frontApp: frontApp, windowPid: args.windowPid)
+        let screen = screenText(
+            elements + args.overflow, frontApp: frontApp, windowPid: args.windowPid,
+            limit: asksWhatPageIsAbout(args.task) ? PAGE_GIST_MAX_CHARS : TREE_ANSWER_MAX_CHARS
+        )
         let aboutPicture = asksAboutPicture(args.task)
         if !aboutPicture || args.noVision, let answer = try? treeTextAnswer(
             screen, question: args.task, model: model, mayPass: screen.count < TREE_ANSWER_MIN_CHARS,

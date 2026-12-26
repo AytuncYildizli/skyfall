@@ -1066,6 +1066,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var session: SkyfallSession?
     private var driver: (any SessionDriver)?
     private var eventTask: Task<Void, Never>?
+    private var sessionStart: Task<Void, Never>?
     private var tickTimer: Timer?
     private var subscriptions: [AnyCancellable] = []
 
@@ -1215,7 +1216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the run).
         if let requestText, !demo {
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await self?.sessionStart?.value
                 guard let self else { return }
                 self.requestSent = true
                 (self.driver as? RealSession)?.submitRequest(requestText)
@@ -1299,7 +1300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 settings.refresh()
             }
             let real = RealSession(
-                micEnabled: settings.micEnabled,
+                micEnabled: settings.micEnabled && requestText == nil,
                 modelsRoot: SkyfallCore.modelRoot(),
                 voiceEngine: settings.voiceEngine
             )
@@ -1386,16 +1387,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     // The onboarding Try-it step watches the first response
                     // while it is open.
                     self?.onboarding?.noteResponseDone()
-                    if self?.requestSent == true {
-                        print("[request] done: \(status)")
-                        // A model still loaded at exit races its own teardown.
-                        await (self?.driver as? RealSession)?.finishWarming()
-                        exit(status == .failed ? 1 : 0)
-                    }
+                    if self?.requestSent == true { self?.exitAfterRequest(status) }
                 }
             }
         }
-        Task { await newSession.start() }
+        sessionStart = Task { await newSession.start() }
+    }
+
+    /// The end of a `--request` run. A recorded answer stays up to be read;
+    /// the events after it still reach the card meanwhile.
+    private func exitAfterRequest(_ status: ResponseStatus) {
+        print("[request] done: \(status)")
+        let showsAnswer = allowCapture && store.snapshot.answerText != nil
+        Task {
+            if showsAnswer { try? await Task.sleep(for: .seconds(8)) }
+            // A model still loaded at exit races its own teardown.
+            await (driver as? RealSession)?.finishWarming()
+            exit(status == .failed ? 1 : 0)
+        }
     }
 
     /// Spoken replies: conversational proposals (answers, questions,
@@ -1460,8 +1469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// stopped. Whoever types their requests can go on with the next one.
     func closeCard() {
         if store.snapshot.response != nil {
-            store.snapshot.dismissed = true
-            (driver as? RealSession)?.dismissQuestion()
+            dismissResult()
         } else {
             closedCard.close(store.snapshot)
             stopRequest()
@@ -1471,6 +1479,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             renderPanels(snapshot: store.snapshot)
         }
+    }
+
+    /// Put the finished request's card away; the store renders the change.
+    private func dismissResult() {
+        store.snapshot.dismissed = true
+        (driver as? RealSession)?.dismissQuestion()
     }
 
     private func confirmAction() {
@@ -1717,7 +1731,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Esc in the request field belongs to the field.
         if field.isKey { return false }
         if store.snapshot.policy != .showOnly && store.snapshot.isActive() {
-            stopRequest()
+            if store.snapshot.response == nil { stopRequest() } else { dismissResult() }
             return true
         }
         let now = Date()

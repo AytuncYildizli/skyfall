@@ -86,6 +86,8 @@ public struct SessionSnapshot: Sendable {
             stay = Self.unsureLinger
         } else if proposedAction?.kind == .ask {
             stay = max(linger, 30)
+        } else if let answerText {
+            stay = max(linger, Self.answerDwell(for: answerText))
         } else {
             stay = shownOnly ? max(linger, 10) : linger
         }
@@ -99,6 +101,16 @@ public struct SessionSnapshot: Sendable {
 
     /// How long an "I'm not sure what to do about ..." card stays up.
     public static let unsureLinger: TimeInterval = 5
+
+    /// How long an answer stays up: a moment to look over, then reading speed.
+    public static func answerDwell(for text: String?) -> TimeInterval {
+        max(8, min(18, 4 + Double((text ?? "").count) / 22))
+    }
+
+    /// The answer on the card, while the model writes it and after.
+    public var answerText: String? {
+        partialAnswer ?? (proposedAction?.kind == .answer ? proposedAction?.text : nil)
+    }
 
     /// The model found nothing to do: the question asks for nothing back.
     public var isUnsureQuestion: Bool {
